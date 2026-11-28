@@ -292,10 +292,7 @@ func TestDaemon_StopsCleanlyOnASignal(t *testing.T) {
 			if !s.ended() {
 				t.Error("the event stream did not end")
 			}
-			if conn, err := net.DialTimeout("tcp", r.addr, time.Second); err == nil {
-				conn.Close()
-				t.Errorf("a connection to %s after the stop was accepted, want it refused", r.addr)
-			}
+			assertListenerClosed(t, r.addr)
 			st, err := store.Open(f.store)
 			if err != nil {
 				t.Fatalf("store.Open after the stop: %v", err)
@@ -401,5 +398,32 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// freedPortWait bounds how long assertListenerClosed waits for a freed port
+// that another test's listener took, until that test ends and lets it go.
+const freedPortWait = 30 * time.Second
+
+// assertListenerClosed fails the test unless nothing listens on addr any
+// longer, so that a connection to it is refused. Binding the address again
+// succeeds only then. A dial cannot tell: the port the listener freed may be
+// taken at once by another parallel test's listener, which accepts the
+// connection. Such a listener lets the port go when its test ends, and one
+// left open never does, so the bind is tried again until freedPortWait.
+func assertListenerClosed(t *testing.T, addr string) {
+	t.Helper()
+	deadline := time.Now().Add(freedPortWait)
+	for {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			ln.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("%s still has a listener %v after the stop, want it closed: %v", addr, freedPortWait, err)
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
