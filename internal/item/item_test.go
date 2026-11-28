@@ -210,7 +210,7 @@ func TestAbandon_CallsTheHooksClosesTheDecisionsAndAbandons(t *testing.T) {
 			it := f.in(t, r.state)
 			d := f.open(t, it.Thread, "Go on?")
 			var mu sync.Mutex
-			var order, saw []string
+			var order, saw, reasons []string
 			hook := func(name string, fail error) func(context.Context, item.Item) error {
 				return func(ctx context.Context, got item.Item) error {
 					now, err := f.items.Get(ctx, got.Number)
@@ -219,7 +219,7 @@ func TestAbandon_CallsTheHooksClosesTheDecisionsAndAbandons(t *testing.T) {
 					}
 					mu.Lock()
 					defer mu.Unlock()
-					order, saw = append(order, name), append(saw, now.State)
+					order, saw, reasons = append(order, name), append(saw, now.State), append(reasons, item.AbandonReason(ctx))
 					return fail
 				}
 			}
@@ -236,6 +236,10 @@ func TestAbandon_CallsTheHooksClosesTheDecisionsAndAbandons(t *testing.T) {
 			}
 			if !slices.Equal(order, []string{"sessions", "change"}) || !slices.Equal(saw, []string{r.state, r.state}) {
 				t.Errorf("the hooks were called in the order %v and saw %v, want [sessions change] each seeing %s", order, saw, r.state)
+			}
+			if !slices.Equal(reasons, []string{"by the person", "by the person"}) || item.AbandonReason(context.Background()) != "" {
+				t.Errorf("the hooks read the reasons %v and a context of no abandon %q, want the abandon's reason in each hook and none outside",
+					reasons, item.AbandonReason(context.Background()))
 			}
 			closed, err := f.inbox.Decision(context.Background(), d.ID)
 			if err != nil || closed.State != inbox.StateClosed || closed.ClosedReason != "item abandoned" {

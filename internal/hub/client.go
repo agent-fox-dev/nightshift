@@ -452,6 +452,119 @@ func (c *Client) RevokeToken(ctx context.Context, tokenID string) error {
 	return nil
 }
 
+// Fork is the hub's answer to a created task fork.
+type Fork struct {
+	// Workspace is the fork's workspace object; its slug is
+	// <parent>--<name>.
+	Workspace Workspace `json:"workspace"`
+	// Remote is the fork's git URL, nil when the hub has no external URL.
+	Remote *string `json:"remote"`
+}
+
+// Ref is the part of Parley's ref object nightshift reads.
+type Ref struct {
+	Name string `json:"name"`
+	// Kind is branch, tag or hub.
+	Kind string `json:"kind"`
+	SHA  string `json:"sha"`
+}
+
+// ChangeSource is the branch a change lands: Branch of the task fork
+// WorkspaceSlug, or of the change's own workspace when that is empty.
+type ChangeSource struct {
+	WorkspaceSlug string `json:"workspace_slug,omitempty"`
+	Branch        string `json:"branch"`
+}
+
+// NewChange is the body of POST /api/v1/workspaces/{slug}/changes.
+type NewChange struct {
+	Source ChangeSource `json:"source"`
+	// Title holds at most 200 characters, Intent at most 16,000.
+	Title  string `json:"title"`
+	Intent string `json:"intent"`
+	// Draft opens the change as a draft, which the hub never lands.
+	Draft bool `json:"draft"`
+	// SessionID names the agent session the change comes from; it is left
+	// out when empty.
+	SessionID string `json:"session_id,omitempty"`
+}
+
+// Change is the part of Parley's change object nightshift reads.
+type Change struct {
+	WorkspaceSlug string `json:"workspace_slug"`
+	Number        int64  `json:"number"`
+	// Ref names the change for a person, such as demo#3.
+	Ref string `json:"ref"`
+	// State is draft, open, landed or abandoned.
+	State     string       `json:"state"`
+	Title     string       `json:"title"`
+	Intent    string       `json:"intent"`
+	Source    ChangeSource `json:"source"`
+	SessionID string       `json:"session_id"`
+	Version   int          `json:"version"`
+	HeadSHA   string       `json:"head_sha"`
+}
+
+// CreateFork creates the task fork name of the workspace parent with the
+// worker credential, whose user owns it. No push to the fork opens a
+// change by itself: nightshift opens an item's change, as a draft with the
+// plan's intent. The fork gets the hub's default lifetime. A name the
+// parent already has a fork of answers 409 conflict.
+func (c *Client) CreateFork(ctx context.Context, parent, name, purpose string) (Fork, error) {
+	body := struct {
+		Name       string `json:"name"`
+		AutoChange bool   `json:"auto_change"`
+		Purpose    string `json:"purpose"`
+	}{Name: name, Purpose: purpose}
+	var f Fork
+	if err := c.sendJSON(ctx, http.MethodPost, workspacePath(parent)+"/forks", body, &f); err != nil {
+		return Fork{}, fmt.Errorf("creating the fork %s of %s: %w", name, parent, err)
+	}
+	return f, nil
+}
+
+// Ref reads the ref name, a branch name or a full ref name, of the
+// workspace slug with the worker credential. A ref the workspace lacks
+// answers 404 ref_not_found.
+func (c *Client) Ref(ctx context.Context, slug, name string) (Ref, error) {
+	// A full ref name keeps its slashes in the path.
+	parts := strings.Split(name, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	var ref Ref
+	if err := c.call(ctx, http.MethodGet, workspacePath(slug)+"/scm/refs/"+strings.Join(parts, "/"), &ref); err != nil {
+		return Ref{}, fmt.Errorf("reading the ref %s of %s: %w", name, slug, err)
+	}
+	return ref, nil
+}
+
+// OpenChange opens a change of the workspace slug with the worker
+// credential. A source branch that has an open change already answers 409
+// change_exists, whose details name it.
+func (c *Client) OpenChange(ctx context.Context, slug string, n NewChange) (Change, error) {
+	var ch Change
+	if err := c.sendJSON(ctx, http.MethodPost, workspacePath(slug)+"/changes", n, &ch); err != nil {
+		return Change{}, fmt.Errorf("opening a change of %s: %w", slug, err)
+	}
+	return ch, nil
+}
+
+// AbandonChange abandons the change number of the workspace slug with the
+// worker credential and reason. A change that is abandoned or landed
+// already answers 409 change_closed.
+func (c *Client) AbandonChange(ctx context.Context, slug string, number int64, reason string) (Change, error) {
+	body := struct {
+		Reason string `json:"reason"`
+	}{reason}
+	var ch Change
+	path := workspacePath(slug) + "/changes/" + strconv.FormatInt(number, 10) + "/abandon"
+	if err := c.sendJSON(ctx, http.MethodPost, path, body, &ch); err != nil {
+		return Change{}, fmt.Errorf("abandoning the change %d of %s: %w", number, slug, err)
+	}
+	return ch, nil
+}
+
 func sessionPath(id string) string { return "/api/v1/sessions/" + url.PathEscape(id) }
 
 // sendJSON sends body as JSON for path with the worker credential and

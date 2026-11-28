@@ -1724,6 +1724,29 @@ func TestDaemon_AbandonsAnItemInItsSession(t *testing.T) {
 	}
 }
 
+func TestDaemon_AbandoningAnItemAbandonsItsChangeOnTheHub(t *testing.T) {
+	t.Parallel()
+	f := newSessionFlow(t, 0, "")
+	r := f.start(t, nil)
+	newItems(t, r, 1, nil)
+	rec, err := r.d.Changes().EnsureFork(t.Context(), 1)
+	if err != nil {
+		t.Fatalf("EnsureFork: %v", err)
+	}
+	f.hub.Repository("acme", rec.Fork).AddCommitTo(t, rec.Branch, map[string]string{"plan.md": "a plan\n"}, "Plan the item")
+	if rec, err = r.d.Changes().OpenDraft(t.Context(), 1, "Item 1", "Because it is asked for", ""); err != nil {
+		t.Fatalf("OpenDraft: %v", err)
+	}
+
+	if status, got := r.send(t, http.MethodPost, "/api/v1/items/1/abandon", `{"reason": "not wanted"}`); status != http.StatusOK {
+		t.Fatalf("the abandon answered %d %v, want 200", status, got)
+	}
+
+	if c, ok := f.hub.Change("demo", rec.Change); !ok || c.State != "abandoned" || c.AbandonReason != "not wanted" {
+		t.Errorf("the hub's change is %+v (%v), want abandoned for the reason \"not wanted\"", c, ok)
+	}
+}
+
 func TestDaemon_AddsARemovedWorkspaceAgainUnpaused(t *testing.T) {
 	t.Parallel()
 	w := withWorkspace(t, "demo")

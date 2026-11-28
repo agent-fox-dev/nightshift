@@ -6,7 +6,9 @@
 // answers the workspace object and the sync of the workspaces it holds,
 // records agent sessions with their usage and complete, mints
 // workspace-bound tokens and revokes tokens, records each git push with its
-// credential and push options,
+// credential and push options, creates task forks whose repositories start
+// as a copy of their parent's, answers a branch's ref, opens changes and
+// abandons them,
 // holds each workspace's landing policy behind GET and PUT
 // /api/v1/workspaces/{slug}/policy, answers the forge reads of the issues
 // it is given with their comments paged, and keeps a log of every request
@@ -14,9 +16,11 @@
 package hubtest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -82,11 +86,16 @@ type Request struct {
 	Status int
 	// ErrorType is the error_type of an error answer.
 	ErrorType string
+	// Body is the body of a request under /api/v1 as it was sent; empty for
+	// any other request.
+	Body string
 }
 
 // Hub is a running fake hub.
 type Hub struct {
 	addr string
+	// dir holds the repositories of the forks the hub creates.
+	dir string
 
 	mu         sync.Mutex
 	srv        *http.Server
@@ -102,6 +111,7 @@ type Hub struct {
 	issues     map[string]map[int64]*Issue // by workspace slug and number
 	sess       sessionState
 	pushes     []Push
+	changes    map[string][]*Change // by the workspace they land in, by number
 }
 
 // New starts a fake hub on a loopback address and stops it when the test
@@ -112,7 +122,7 @@ func New(t testing.TB) *Hub {
 	if err != nil {
 		t.Fatalf("hubtest: %v", err)
 	}
-	h := &Hub{addr: ln.Addr().String(), ready: []int{http.StatusOK}, tokens: map[string]*Token{}}
+	h := &Hub{addr: ln.Addr().String(), dir: t.TempDir(), ready: []int{http.StatusOK}, tokens: map[string]*Token{}}
 	h.serve(ln)
 	t.Cleanup(h.Stop)
 	return h
@@ -174,6 +184,10 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteUsage, h.reportUsage)
 	mux.HandleFunc(RouteComplete, h.completeSession)
 	mux.HandleFunc(RouteMintToken, h.mintToken)
+	mux.HandleFunc(RouteCreateFork, h.createFork)
+	mux.HandleFunc(RouteRef, h.getRef)
+	mux.HandleFunc(RouteOpenChange, h.openChange)
+	mux.HandleFunc(RouteAbandonChange, h.abandonChange)
 	mux.HandleFunc("/git/", h.gitEndpoint)
 	mux.HandleFunc("GET /api/v1/workspaces/{slug}", h.getWorkspace)
 	mux.HandleFunc("POST /api/v1/workspaces/{slug}/sync", h.syncWorkspace)
@@ -274,8 +288,15 @@ func (h *Hub) logged(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bearer, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		_, basic, _ := r.BasicAuth()
+		var body []byte
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") && r.Body != nil {
+			// The handler reads the body again from what was read here.
+			body, _ = io.ReadAll(r.Body)
+			r.Body.Close()
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		h.mu.Lock()
-		h.requests = append(h.requests, Request{Method: r.Method, Path: r.URL.Path, Bearer: bearer, Basic: basic})
+		h.requests = append(h.requests, Request{Method: r.Method, Path: r.URL.Path, Bearer: bearer, Basic: basic, Body: string(body)})
 		idx := len(h.requests) - 1
 		h.mu.Unlock()
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), entryKey{}, idx)))

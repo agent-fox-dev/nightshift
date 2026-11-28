@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/api"
+	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
@@ -288,6 +289,11 @@ func (d *Daemon) open() error {
 	// sessions are ended and its directory is removed.
 	d.sched.RegisterWith(d.items)
 	d.sessions.RegisterWith(d.items)
+	// After the session service's hook: an abandoned item's sessions are
+	// ended before its change is abandoned, so that none pushes to a change
+	// the hub has closed.
+	d.changes = change.New(st, log, d.hub, d.items, d.inbox)
+	d.changes.RegisterWith(d.items)
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -451,6 +457,7 @@ type Daemon struct {
 	items      *item.Service
 	sessions   *session.Service
 	sched      *sched.Scheduler
+	changes    *change.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
@@ -497,6 +504,10 @@ func (d *Daemon) Sessions() *session.Service { return d.sessions }
 // the packages that drive the items register their steps and start
 // guards with it.
 func (d *Daemon) Scheduler() *sched.Scheduler { return d.sched }
+
+// Changes holds each item's task fork and change on the hub; the packages
+// that plan, implement and land an item create and read them through it.
+func (d *Daemon) Changes() *change.Service { return d.changes }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

@@ -3,11 +3,197 @@
   "spec_id": "05",
   "spec_name": "planning",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-28T22:12:43Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/change:TestEnsureFork_CreatesTheForkOnce",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            },
+            {
+              "test": "./internal/change:TestEnsureFork_TakesAForkTheHubAlreadyHoldsAsTheItems",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            },
+            {
+              "test": "./internal/hub:TestClient_ForksAWorkspaceAndOpensAndAbandonsAChangeFromTheFork",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/change:TestForget_TheNextForkIsOfTheNextGeneration",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/change:TestHead_ReadsTheItemsBranchOnTheFork",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/change:TestOpenDraft_OpensTheItemsDraftChangeOnce",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            },
+            {
+              "test": "./internal/change:TestOpenDraft_TakesAChangeTheHubAlreadyHoldsAsTheItems",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/change:TestAbandon_AbandonsTheChangeOfAnAbandonedItem",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            },
+            {
+              "test": "./internal/change:TestAbandon_ReturnsNilWhereNoChangeIsOpen",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            },
+            {
+              "test": "./internal/item:TestAbandon_CallsTheHooksClosesTheDecisionsAndAbandons",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            },
+            {
+              "test": "./internal/daemon:TestDaemon_AbandoningAnItemAbandonsItsChangeOnTheHub",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./internal/change:TestService_SendsNothingWhileTheHubIsNotAvailable",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            },
+            {
+              "test": "./internal/change:TestService_ReturnsTheHubsErrorAndStoresNothing",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            },
+            {
+              "test": "./internal/change:TestAbandon_AChangeTheHubDoesNotAbandonLeavesTheItemAbandoned",
+              "failed": {
+                "at": "2026-11-28T22:05:23Z",
+                "tree": "34f85fda19b78b689aa7092a01d172368cdeee06"
+              },
+              "passed": {
+                "at": "2026-11-28T22:12:38Z",
+                "tree": "7b7e671d55f126a56379b03673939f8732ea5219"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,

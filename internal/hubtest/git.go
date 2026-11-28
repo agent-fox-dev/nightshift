@@ -40,14 +40,11 @@ func (h *Hub) AddRepository(t testing.TB, org, slug string) *Repository {
 	if fixture.err != nil {
 		t.Fatalf("hubtest: building the repository fixture: %v", fixture.err)
 	}
-	gitBin, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatalf("hubtest: %v", err)
-	}
 	root := t.TempDir()
 	dir := filepath.Join(root, org, slug+".git")
 	for _, f := range fixture.files {
 		path := filepath.Join(dir, f.path)
+		var err error
 		if f.dir {
 			err = os.MkdirAll(path, 0o755)
 		} else {
@@ -56,6 +53,19 @@ func (h *Hub) AddRepository(t testing.TB, org, slug string) *Repository {
 		if err != nil {
 			t.Fatalf("hubtest: copying the repository fixture: %v", err)
 		}
+	}
+	if err := h.serveRepository(org, slug, root); err != nil {
+		t.Fatalf("hubtest: %v", err)
+	}
+	return h.Repository(org, slug)
+}
+
+// serveRepository makes the hub serve the bare repository at
+// <root>/<org>/<slug>.git at /git/<org>/<slug>.git.
+func (h *Hub) serveRepository(org, slug, root string) error {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return err
 	}
 	r := &Repository{
 		hub: h, org: org, slug: slug, root: root,
@@ -75,7 +85,7 @@ func (h *Hub) AddRepository(t testing.TB, org, slug string) *Repository {
 	}
 	h.repos[r.Path()] = r
 	h.mu.Unlock()
-	return r
+	return nil
 }
 
 // Repository is the repository at /git/<org>/<slug>.git, or nil.
