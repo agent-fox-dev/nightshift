@@ -1,3 +1,12 @@
+---
+version: 1.0.0
+gate_budget_seconds: 180
+amendments:
+  - version: 1.0.0
+    date: 2026-11-28
+    change: The full gate's budget is 180 seconds.
+---
+
 # Steering Directives
 
 Project-level directives for every agent and skill working on this repository.
