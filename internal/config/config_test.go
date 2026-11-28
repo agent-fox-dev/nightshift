@@ -2,9 +2,11 @@ package config_test
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/config"
 )
@@ -38,6 +40,27 @@ path = "~/x.db"
 
 [notify]
 command = "notify-send nightshift"
+
+[roles.planner]
+model = "opus"
+[roles.implementer]
+model = "sonnet"
+[roles.reviewer]
+provider = "openrouter"
+model = "gpt-5"
+
+[sessions]
+unisolated = true
+dir = "~/sessions"
+stall = "45m"
+max_tokens = 5000
+max_parallel = 2
+
+[items]
+max_sessions = 20
+
+[limits]
+daily_tokens = 7000
 ` + hubKeys
 
 	tests := []struct {
@@ -71,6 +94,20 @@ command = "notify-send nightshift"
 					ApproverToken: "parley_pat_a1_secret",
 				},
 				Notify: config.NotifyConfig{Command: "notify-send nightshift"},
+				Roles: config.RolesConfig{
+					Planner:     config.ModelRole{Model: "opus"},
+					Implementer: config.ModelRole{Model: "sonnet"},
+					Reviewer:    config.ReviewerRole{Provider: "openrouter", Model: "gpt-5"},
+				},
+				Sessions: config.SessionsConfig{
+					Unisolated:  true,
+					Dir:         filepath.Join(home, "sessions"),
+					Stall:       45 * time.Minute,
+					MaxTokens:   5000,
+					MaxParallel: 2,
+				},
+				Items:  config.ItemsConfig{MaxSessions: 20},
+				Limits: config.LimitsConfig{DailyTokens: 7000},
 			}
 			if cfg != want {
 				t.Errorf("Load = %+v, want %+v", cfg, want)
@@ -146,6 +183,147 @@ func TestLoad_RejectsBadConfiguration(t *testing.T) {
 			}
 			if got != want {
 				t.Errorf("Load error = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestLoad_BoundsTheSessionLimits(t *testing.T) {
+	t.Parallel()
+	defaults := config.Config{
+		Sessions: config.SessionsConfig{Stall: 30 * time.Minute, MaxTokens: 10000000, MaxParallel: 3},
+		Items:    config.ItemsConfig{MaxSessions: 12},
+		Limits:   config.LimitsConfig{DailyTokens: 50000000},
+	}
+	with := func(change func(*config.Config)) config.Config {
+		c := defaults
+		change(&c)
+		return c
+	}
+	tests := []struct {
+		name  string
+		lines string
+		// want is the error's text; empty when the file loads.
+		want string
+		// loaded is what the file loads as, when it does.
+		loaded config.Config
+	}{
+		{name: "max_parallel 0", lines: "[sessions]\nmax_parallel = 0\n", want: "sessions.max_parallel must be between 1 and 16"},
+		{name: "max_parallel 17", lines: "[sessions]\nmax_parallel = 17\n", want: "sessions.max_parallel must be between 1 and 16"},
+		{name: "max_parallel 1", lines: "[sessions]\nmax_parallel = 1\n", loaded: with(func(c *config.Config) { c.Sessions.MaxParallel = 1 })},
+		{name: "max_parallel 16", lines: "[sessions]\nmax_parallel = 16\n", loaded: with(func(c *config.Config) { c.Sessions.MaxParallel = 16 })},
+		{name: "max_sessions 1", lines: "[items]\nmax_sessions = 1\n", want: "items.max_sessions must be between 2 and 100"},
+		{name: "max_sessions 101", lines: "[items]\nmax_sessions = 101\n", want: "items.max_sessions must be between 2 and 100"},
+		{name: "max_sessions 2", lines: "[items]\nmax_sessions = 2\n", loaded: with(func(c *config.Config) { c.Items.MaxSessions = 2 })},
+		{name: "max_sessions 100", lines: "[items]\nmax_sessions = 100\n", loaded: with(func(c *config.Config) { c.Items.MaxSessions = 100 })},
+		{name: "stall 0s", lines: "[sessions]\nstall = \"0s\"\n", want: "sessions.stall must be greater than 0"},
+		{name: "max_tokens 0", lines: "[sessions]\nmax_tokens = 0\n", want: "sessions.max_tokens must be greater than 0"},
+		{name: "daily_tokens -1", lines: "[limits]\ndaily_tokens = -1\n", want: "limits.daily_tokens must be greater than 0"},
+		{name: "none of the keys", loaded: defaults},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			path := filepath.Join(home, "config.toml")
+			writeFile(t, path, hubKeys+tt.lines)
+
+			cfg, err := config.Load(path, home)
+			if tt.want != "" {
+				if err == nil || err.Error() != tt.want {
+					t.Errorf("Load error = %v, want %q", err, tt.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			got := config.Config{
+				Sessions: config.SessionsConfig{Stall: cfg.Sessions.Stall, MaxTokens: cfg.Sessions.MaxTokens, MaxParallel: cfg.Sessions.MaxParallel},
+				Items:    cfg.Items,
+				Limits:   cfg.Limits,
+			}
+			if got != tt.loaded {
+				t.Errorf("Load = %+v, want %+v", got, tt.loaded)
+			}
+			if cfg.Sessions.Unisolated {
+				t.Errorf("sessions.unisolated is true, want false by default")
+			}
+		})
+	}
+}
+
+func TestLoad_RefusesAStallThatIsNoDuration(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	path := filepath.Join(home, "config.toml")
+	writeFile(t, path, hubKeys+"[sessions]\nstall = \"soon\"\n")
+
+	_, err := config.Load(path, home)
+	if err == nil || !strings.Contains(err.Error(), "sessions.stall") {
+		t.Errorf("Load error = %v, want one naming sessions.stall", err)
+	}
+}
+
+func TestLoad_PlacesTheSessionsDirectoryAndTheClones(t *testing.T) {
+	t.Parallel()
+	me, err := user.Current()
+	if err != nil {
+		t.Skipf("the current user cannot be looked up: %v", err)
+	}
+	tests := []struct {
+		name  string
+		lines string
+		// dir and clones give the expected paths from the daemon's home.
+		dir, clones func(home string) string
+	}{
+		{
+			name:   "no session user",
+			lines:  "[sessions]\nunisolated = true\n",
+			dir:    func(home string) string { return filepath.Join(home, ".nightshift", "work") },
+			clones: func(home string) string { return filepath.Join(home, ".nightshift", "clones") },
+		},
+		{
+			name:   "a session user",
+			lines:  "[sessions]\nuser = \"" + me.Username + "\"\n",
+			dir:    func(string) string { return filepath.Join(me.HomeDir, "nightshift") },
+			clones: func(string) string { return filepath.Join(me.HomeDir, "nightshift", "workspaces") },
+		},
+		{
+			name:   "a session user and a directory",
+			lines:  "[sessions]\nuser = \"" + me.Username + "\"\ndir = \"~/agents\"\n",
+			dir:    func(home string) string { return filepath.Join(home, "agents") },
+			clones: func(home string) string { return filepath.Join(home, "agents", "workspaces") },
+		},
+		{
+			name:   "a session user and clones_dir",
+			lines:  "clones_dir = \"~/mine\"\n[sessions]\nuser = \"" + me.Username + "\"\n",
+			dir:    func(string) string { return filepath.Join(me.HomeDir, "nightshift") },
+			clones: func(home string) string { return filepath.Join(home, "mine") },
+		},
+		{
+			name:   "a session user that does not exist",
+			lines:  "[sessions]\nuser = \"nightshift-no-such-user\"\n",
+			dir:    func(string) string { return "" },
+			clones: func(home string) string { return filepath.Join(home, ".nightshift", "clones") },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			path := filepath.Join(home, "config.toml")
+			writeFile(t, path, tt.lines+hubKeys)
+
+			cfg, err := config.Load(path, home)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if want := tt.dir(home); cfg.Sessions.Dir != want {
+				t.Errorf("sessions.dir = %q, want %q", cfg.Sessions.Dir, want)
+			}
+			if want := tt.clones(home); cfg.ClonesDir != want {
+				t.Errorf("clones_dir = %q, want %q", cfg.ClonesDir, want)
 			}
 		})
 	}

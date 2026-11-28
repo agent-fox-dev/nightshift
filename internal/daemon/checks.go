@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"syscall"
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/session"
 )
 
 // defaultHubTimeout is how long the hub start check waits for /readyz.
@@ -30,6 +32,8 @@ func startChecks() []startCheck {
 		{"config", (*Daemon).checkConfig},
 		{"hub", (*Daemon).checkHub},
 		{"credentials", (*Daemon).checkCredentials},
+		{"roles", (*Daemon).checkRoles},
+		{"sessions", (*Daemon).checkSessions},
 	}
 }
 
@@ -91,4 +95,26 @@ func hubReason(err error) error {
 
 func (d *Daemon) checkCredentials(ctx context.Context) error {
 	return CheckCredentials(ctx, d.hub, d.cfg.Hub.WorkerToken, d.cfg.Hub.ApproverToken)
+}
+
+func (d *Daemon) checkRoles(context.Context) error { return session.CheckRoles(d.cfg.Roles) }
+
+// checkSessions makes the runner of commands as the session user and asks
+// whether that user is fit to run sessions; a user wins over unisolated.
+func (d *Daemon) checkSessions(ctx context.Context) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("cannot find the nightshiftd executable: %w", err)
+	}
+	d.users = session.NewUserRunner(d.cfg.Sessions.User, exe,
+		session.WithGrace(d.env.SessionGrace), session.WithHelperEnv(d.env.HelperEnv), session.WithRunAs(d.env.RunAs))
+	configPath := d.configPath
+	if configPath == "" {
+		configPath = config.DefaultPath(d.env.Home)
+	}
+	return session.CheckUser(ctx, session.UserCheckConfig{
+		User:       d.cfg.Sessions.User,
+		Unisolated: d.cfg.Sessions.Unisolated,
+		Files:      []string{configPath, d.cfg.TokenFile, d.cfg.Store.Path},
+	}, session.CheckDeps{Lookup: d.env.LookupUser, Run: d.users.Run, Timeout: d.env.ClaudeTimeout})
 }

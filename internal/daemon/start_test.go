@@ -2,30 +2,58 @@ package daemon_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/daemon"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
 )
 
 // files are the paths a daemon started from writeConfig's file would create.
 type files struct {
 	dir, config, token, store string
+	// tables are the configuration's [roles] and [sessions] tables.
+	tables string
 }
 
+// sessionTables are tables of three roles that pass the roles check, and
+// sessions run unisolated, as the daemons of these tests run them.
+const sessionTables = "[roles.planner]\nmodel = \"opus\"\n" +
+	"[roles.implementer]\nmodel = \"sonnet\"\n" +
+	"[roles.reviewer]\nprovider = \"anthropic\"\nmodel = \"opus\"\n" +
+	"[sessions]\nunisolated = true\n"
+
+// unisolatedWarning is the line a daemon whose sessions run unisolated
+// prints at its start.
+const unisolatedWarning = "warning: sessions run as the daemon's user and can read its credentials\n"
+
 // writeConfig writes a configuration file into a directory of the test's
-// own, with the [hub] table's lines hub, and returns its paths.
+// own, with the [hub] table's lines hub and sessionTables, and returns its
+// paths.
 func writeConfig(t *testing.T, hub string) files {
+	t.Helper()
+	return writeConfigTables(t, hub, sessionTables)
+}
+
+// writeConfigTables is writeConfig with tables in place of sessionTables.
+func writeConfigTables(t *testing.T, hub, tables string) files {
 	t.Helper()
 	dir := t.TempDir()
 	f := files{
@@ -33,17 +61,19 @@ func writeConfig(t *testing.T, hub string) files {
 		config: filepath.Join(dir, "config.toml"),
 		token:  filepath.Join(dir, "token"),
 		store:  filepath.Join(dir, "store", "store.db"),
+		tables: tables,
 	}
 	f.rewrite(t, hub)
 	return f
 }
 
 // rewrite writes f's configuration file again, with the [hub] table's lines
-// hub and the same listen address, token file and store.
+// hub and the same listen address, token file, store and tables.
 func (f files) rewrite(t *testing.T, hub string) {
 	t.Helper()
 	content := "listen = \"127.0.0.1:0\"\n" +
 		"token_file = \"" + f.token + "\"\n" +
+		f.tables +
 		"[store]\npath = \"" + f.store + "\"\n" +
 		"[hub]\n" + hub
 	if err := os.WriteFile(f.config, []byte(content), 0o600); err != nil {
@@ -57,11 +87,21 @@ func hubLines(endpoint, worker, approver string) string {
 }
 
 // run runs the daemon on f's configuration and returns its exit code and
-// stderr.
+// stderr. A daemon that starts although the test expects it not to stops
+// at once, on a SIGTERM waiting for it, so that the test ends and reports
+// it.
 func run(t *testing.T, f files, env daemon.Env) (int, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	env.Home, env.Stdout, env.Stderr = f.dir, &stdout, &stderr
+	if env.HelperEnv == nil {
+		env.HelperEnv = helperEnv
+	}
+	if env.Signals == nil {
+		signals := make(chan os.Signal, 1)
+		signals <- syscall.SIGTERM
+		env.Signals = signals
+	}
 	code := daemon.Run([]string{"--config", f.config}, env)
 	return code, stderr.String()
 }
@@ -252,6 +292,9 @@ func TestRun_FailuresAfterTheChecksServeNothing(t *testing.T) {
 			signals <- syscall.SIGTERM
 
 			code, stderr := run(t, f, daemon.Env{Signals: signals})
+			// The checks passed, so the warning of unisolated sessions
+			// comes first.
+			stderr = strings.TrimPrefix(stderr, unisolatedWarning)
 
 			if code != 1 {
 				t.Errorf("exit code = %d, want 1", code)
@@ -268,6 +311,184 @@ func TestRun_FailuresAfterTheChecksServeNothing(t *testing.T) {
 func configWith(t *testing.T, h *hubtest.Hub, listen, token, store string) string {
 	t.Helper()
 	worker, approver := h.GoodTokens()
-	return fmt.Sprintf("listen = %q\ntoken_file = %q\n[store]\npath = %q\n[hub]\n", listen, token, store) +
+	return fmt.Sprintf("listen = %q\ntoken_file = %q\n%s[store]\npath = %q\n[hub]\n", listen, token, sessionTables, store) +
 		hubLines(h.URL(), worker, approver)
+}
+
+// roleTables are sessionTables without the [sessions] table.
+const roleTables = "[roles.planner]\nmodel = \"opus\"\n" +
+	"[roles.implementer]\nmodel = \"sonnet\"\n" +
+	"[roles.reviewer]\nprovider = \"anthropic\"\nmodel = \"opus\"\n"
+
+// runAsLog is a run-as function that starts the test binary as the session
+// helper directly, without sudo, and records the user of every start.
+type runAsLog struct {
+	mu    sync.Mutex
+	users []string
+}
+
+func (l *runAsLog) runAs(user, exe string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.users = append(l.users, user)
+	return []string{exe, session.HelperArg}
+}
+
+func (l *runAsLog) started() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.users)
+}
+
+// agentLookup knows one user, agent, who is not the daemon's.
+func agentLookup(name string) (*user.User, error) {
+	if name != "agent" {
+		return nil, user.UnknownUserError(name)
+	}
+	return &user.User{Username: "agent", Uid: strconv.Itoa(os.Getuid() + 1000), HomeDir: "/home/agent"}, nil
+}
+
+// isolatedEnv is an Env whose session user agent passes the sessions check:
+// the helper is started directly, and on its PATH a fake test answers that
+// no file can be read, as for another user.
+func isolatedEnv(t *testing.T, runAs *runAsLog) daemon.Env {
+	t.Helper()
+	bin := sessiontest.Bin(t, map[string]string{"claude": sessiontest.FakeClaude, "test": "#!/bin/sh\nexit 1\n"})
+	return daemon.Env{RunAs: runAs.runAs, LookupUser: agentLookup, HelperEnv: sessiontest.Env(sessiontest.PathWith(bin))}
+}
+
+// isolatedTables configure the session user agent, whose directory is in
+// the daemon's home.
+const isolatedTables = roleTables + "[sessions]\nuser = \"agent\"\ndir = \"~/sessions\"\n"
+
+func TestRun_RolesAndSessionsChecksRefuseTheStart(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, tables, want string
+	}{
+		{
+			name:   "a reviewer without a model",
+			tables: strings.Replace(sessionTables, "provider = \"anthropic\"\nmodel = \"opus\"\n", "provider = \"anthropic\"\n", 1),
+			want:   "roles: reviewer names no model\n",
+		},
+		{
+			name:   "no session user and not unisolated",
+			tables: roleTables,
+			want:   "sessions: no user configured; set [sessions].user or [sessions].unisolated\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := hubtest.New(t)
+			worker, approver := h.GoodTokens()
+			f := writeConfigTables(t, hubLines(h.URL(), worker, approver), tt.tables)
+			var runAs runAsLog
+
+			code, stderr := run(t, f, daemon.Env{RunAs: runAs.runAs})
+
+			if code != 1 {
+				t.Errorf("exit code = %d, want 1", code)
+			}
+			if stderr != tt.want {
+				t.Errorf("stderr = %q, want %q", stderr, tt.want)
+			}
+			if started := runAs.started(); len(started) != 0 {
+				t.Errorf("the session helper was started for %q, want never", started)
+			}
+			assertNothingCreated(t, f)
+		})
+	}
+}
+
+func TestRun_ReportsHowTheSessionsAreIsolated(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		tables string
+		env    func(t *testing.T, runAs *runAsLog) daemon.Env
+		// isolation is the status's member; empty when the start fails.
+		isolation   string
+		wantWarning bool
+	}{
+		{
+			name:        "unisolated with claude",
+			tables:      sessionTables,
+			env:         func(*testing.T, *runAsLog) daemon.Env { return daemon.Env{} },
+			isolation:   "unisolated",
+			wantWarning: true,
+		},
+		{
+			name:   "unisolated without claude",
+			tables: sessionTables,
+			env: func(t *testing.T, _ *runAsLog) daemon.Env {
+				return daemon.Env{HelperEnv: sessiontest.Env(t.TempDir())}
+			},
+		},
+		{
+			name:      "a session user",
+			tables:    isolatedTables,
+			env:       isolatedEnv,
+			isolation: "user",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := hubtest.New(t)
+			worker, approver := h.GoodTokens()
+			f := writeConfigTables(t, hubLines(h.URL(), worker, approver), tt.tables)
+			var runAs runAsLog
+			env := tt.env(t, &runAs)
+
+			if tt.isolation == "" {
+				code, stderr := run(t, f, env)
+				if code != 1 || strings.Count(stderr, "\n") != 1 || !strings.HasPrefix(stderr, `sessions: claude is not available to "`) {
+					t.Errorf("exit code %d, stderr %q; want 1 and one line of the sessions check naming claude", code, stderr)
+				}
+				assertNothingCreated(t, f)
+				return
+			}
+			r := startDaemon(t, f, env)
+			code, stdout, stderr := r.status("--json")
+			if code != 0 {
+				t.Fatalf("nightshift status --json exit code = %d (stderr %q)", code, stderr)
+			}
+			var body struct {
+				Isolation string `json:"isolation"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &body); err != nil {
+				t.Fatalf("status body %q: %v", stdout, err)
+			}
+			if body.Isolation != tt.isolation {
+				t.Errorf("status isolation = %q, want %q", body.Isolation, tt.isolation)
+			}
+			want := 0
+			if tt.wantWarning {
+				want = 1
+			}
+			if n := strings.Count(r.stderr.String(), unisolatedWarning); n != want {
+				t.Errorf("stderr %q holds the warning %d times, want %d", r.stderr.String(), n, want)
+			}
+		})
+	}
+}
+
+func TestRun_RunsTheDaemonsCommandsThroughTheSessionHelper(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	f := writeConfigTables(t, hubLines(h.URL(), worker, approver), isolatedTables)
+	var runAs runAsLog
+	r := startDaemon(t, f, isolatedEnv(t, &runAs))
+	before := len(runAs.started())
+
+	res, err := r.d.Runner().Run(t.Context(), command.Spec{Dir: t.TempDir(), Line: "echo $GREETING", Timeout: 10 * time.Second, TailLines: 5, Env: []string{"GREETING=hello"}})
+
+	if err != nil || res.ExitCode != 0 || !slices.Equal(res.Tail, []string{"hello"}) {
+		t.Errorf("Run = %+v, %v; want hello and exit code 0", res, err)
+	}
+	if started := runAs.started()[before:]; !slices.Equal(started, []string{"agent"}) {
+		t.Errorf("after the start the helper was started for %q, want once for agent", started)
+	}
 }

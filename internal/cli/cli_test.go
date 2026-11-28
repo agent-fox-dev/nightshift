@@ -183,6 +183,18 @@ func TestStatus_PrintsTheDaemonsState(t *testing.T) {
 				"workspace demo: green, 0 tokens today\nworkspace web: held, 12 tokens today\n",
 		},
 		{
+			name: "unisolated sessions",
+			body: `{"version":"1.2.3","hub":{"endpoint":"https://hub.example","reachable":true,"unreachable_since":null,"credential_error":"worker token: 401 unauthenticated"},"isolation":"unisolated","sessions":[],` +
+				`"workspaces":[{"slug":"demo","state":"green","tokens_used_today":0}]}`,
+			want: "nightshiftd 1.2.3\nhub: https://hub.example reachable\nworker token: 401 unauthenticated\n" +
+				"sessions: unisolated\nworkspace demo: green, 0 tokens today\n",
+		},
+		{
+			name: "sessions of a session user",
+			body: `{"version":"1.2.3","hub":{"endpoint":"https://hub.example","reachable":true,"unreachable_since":null,"credential_error":null},"isolation":"user","sessions":[],"workspaces":[]}`,
+			want: "nightshiftd 1.2.3\nhub: https://hub.example reachable\n",
+		},
+		{
 			name: "json",
 			body: reachableStatus,
 			json: true,

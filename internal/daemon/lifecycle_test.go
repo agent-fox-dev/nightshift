@@ -21,6 +21,8 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/daemon"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 )
 
@@ -29,18 +31,40 @@ import (
 // send a real signal to a daemon process.
 const daemonConfigEnv = "NIGHTSHIFT_TEST_DAEMON_CONFIG"
 
+// helperEnv is the environment the daemons of these tests start the session
+// helper with: its PATH finds a fake claude, never the machine's.
+var helperEnv []string
+
 func TestMain(m *testing.M) {
+	// The daemon starts the test binary as its session helper.
+	if len(os.Args) > 1 && os.Args[1] == session.HelperArg {
+		os.Exit(daemon.Run(os.Args[1:], daemon.Env{Stdout: os.Stdout, Stderr: os.Stderr}))
+	}
+	bin, err := os.MkdirTemp("", "nightshift-bin-")
+	if err == nil {
+		err = sessiontest.WriteBin(bin, map[string]string{"claude": sessiontest.FakeClaude})
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	helperEnv = sessiontest.Env(sessiontest.PathWith(bin))
+	var code int
 	if config := os.Getenv(daemonConfigEnv); config != "" {
-		os.Exit(daemon.Run([]string{"--config", config}, daemon.Env{
-			Home:   filepath.Dir(config),
-			Stdout: os.Stdout,
-			Stderr: os.Stderr,
+		code = daemon.Run([]string{"--config", config}, daemon.Env{
+			Home:      filepath.Dir(config),
+			Stdout:    os.Stdout,
+			Stderr:    os.Stderr,
+			HelperEnv: helperEnv,
 			// The test learns the address the daemon listens on from this
 			// line.
 			Started: func(d *daemon.Daemon) { fmt.Printf("listening %s\n", d.Addr()) },
-		}))
+		})
+	} else {
+		code = m.Run()
 	}
-	os.Exit(m.Run())
+	os.RemoveAll(bin)
+	os.Exit(code)
 }
 
 // hubState is the hub member of GET /api/v1/status.
@@ -158,7 +182,9 @@ func TestDaemon_ReloadTakesOnlyTokensThatPassTheCheck(t *testing.T) {
 
 			err := r.d.Reload(t.Context())
 
-			if got := r.stderr.String(); got != tt.wantStderr {
+			// The daemon of these tests runs its sessions unisolated, which
+			// it warns of at its start.
+			if got := strings.TrimPrefix(r.stderr.String(), unisolatedWarning); got != tt.wantStderr {
 				t.Errorf("stderr = %q, want %q", got, tt.wantStderr)
 			}
 			if (err == nil) != (newWorker != "") {

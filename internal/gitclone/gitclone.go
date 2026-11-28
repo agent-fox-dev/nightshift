@@ -1,8 +1,9 @@
 // Package gitclone brings a clone of a hub repository to a commit: it
 // clones the repository when the directory holds none, fetches into the
 // clone when it does, and checks the commit out detached with nothing an
-// earlier use left. Every git command runs through a command.Runner, as
-// the daemon's user or the identity the runner was given.
+// earlier use left. Every git command, and every change to the clone's
+// directory, runs through a command.Runner, as the daemon's user or the
+// identity the runner was given.
 package gitclone
 
 import (
@@ -67,7 +68,11 @@ func Sync(ctx context.Context, opts Options) error {
 	}
 	if err := s.bring(ctx, fresh); err != nil {
 		if fresh {
-			os.RemoveAll(opts.Dir)
+			// Removed also when ctx ended the clone, so that no half-made
+			// clone is left.
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			opts.Runner.RemoveAll(cleanup, opts.Dir)
+			cancel()
 		}
 		return s.clean(err)
 	}
@@ -80,37 +85,54 @@ type syncer struct {
 }
 
 // prepare leaves opts.Dir an existing directory that is either empty or a
-// clone of opts.URL, and reports whether it is empty.
+// clone of opts.URL, and reports whether it is empty. The directory is
+// looked at, made and removed through the runner, as the user git runs
+// as, who owns it and may be another than the daemon's.
 func (s *syncer) prepare(ctx context.Context) (fresh bool, err error) {
-	entries, err := os.ReadDir(s.opts.Dir)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return true, os.MkdirAll(s.opts.Dir, 0o755)
-	case err != nil:
+	dir, url := command.Quote(s.opts.Dir), command.Quote(s.opts.URL)
+	// Only a directory that is itself a clone, not one inside another,
+	// is fetched into.
+	probe := "if [ ! -e " + dir + " ]; then echo missing; " +
+		"elif [ ! -d " + dir + " ]; then echo file; " +
+		"elif [ -z \"$(ls -A " + dir + ")\" ]; then echo empty; " +
+		"elif [ -d " + dir + "/.git ] && [ \"$(git -C " + dir + " remote get-url origin 2>/dev/null)\" = " + url + " ]; then echo clone; " +
+		"else echo other; fi"
+	spec := s.spec(probe)
+	spec.Dir = "/"
+	res, err := s.opts.Runner.Run(ctx, spec)
+	if err != nil {
 		return false, fmt.Errorf("gitclone: %w", err)
-	case len(entries) == 0:
+	}
+	state := ""
+	if len(res.Tail) > 0 {
+		state = res.Tail[len(res.Tail)-1]
+	}
+	switch state {
+	case "missing":
+		return true, s.mkdir(ctx)
+	case "empty":
 		return true, nil
+	case "clone":
+		return false, s.reset(ctx)
+	case "other":
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if err := s.opts.Runner.RemoveAll(ctx, s.opts.Dir); err != nil {
+			return false, fmt.Errorf("gitclone: %w", err)
+		}
+		return true, s.mkdir(ctx)
+	case "file":
+		return false, fmt.Errorf("gitclone: %s is not a directory", s.opts.Dir)
 	}
-	if s.isCloneOfURL(ctx) {
-		return false, s.reset()
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if err := os.RemoveAll(s.opts.Dir); err != nil {
-		return false, fmt.Errorf("gitclone: removing %s: %w", s.opts.Dir, err)
-	}
-	return true, os.MkdirAll(s.opts.Dir, 0o755)
+	return false, fmt.Errorf("gitclone: cannot look at %s: %s", s.opts.Dir, state)
 }
 
-// isCloneOfURL reports whether opts.Dir is itself a clone, not a directory
-// inside another one, whose origin is opts.URL.
-func (s *syncer) isCloneOfURL(ctx context.Context) bool {
-	if info, err := os.Stat(filepath.Join(s.opts.Dir, ".git")); err != nil || !info.IsDir() {
-		return false
+func (s *syncer) mkdir(ctx context.Context) error {
+	if err := s.opts.Runner.MkdirAll(ctx, s.opts.Dir); err != nil {
+		return fmt.Errorf("gitclone: %w", err)
 	}
-	res, err := s.opts.Runner.Run(ctx, s.spec("git remote get-url origin"))
-	return err == nil && res.ExitCode == 0 && len(res.Tail) > 0 && res.Tail[len(res.Tail)-1] == s.opts.URL
+	return nil
 }
 
 // reset gives a kept clone back the configuration a fresh one has and no
@@ -118,15 +140,21 @@ func (s *syncer) isCloneOfURL(ctx context.Context) bool {
 // written into its .git: a hook, a filter, a proxy or a URL rewrite there
 // would run with, or send away, the credential the next git command
 // carries.
-func (s *syncer) reset() error {
+func (s *syncer) reset(ctx context.Context) error {
 	gitDir := filepath.Join(s.opts.Dir, ".git")
-	if err := os.RemoveAll(filepath.Join(gitDir, "hooks")); err != nil {
-		return fmt.Errorf("gitclone: removing the clone's hooks: %w", err)
-	}
 	config := "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n" +
 		"[remote \"origin\"]\n\turl = " + s.opts.URL + "\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
-	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte(config), 0o644); err != nil {
-		return fmt.Errorf("gitclone: resetting the clone's configuration: %w", err)
+	line := "rm -rf -- " + command.Quote(filepath.Join(gitDir, "hooks")) +
+		" && printf '%s' " + command.Quote(config) + " > " + command.Quote(filepath.Join(gitDir, "config"))
+	res, err := s.opts.Runner.Run(ctx, command.Spec{Dir: "/", Line: line, Timeout: s.opts.Timeout, TailLines: tailLines})
+	if err == nil && (res.TimedOut || res.ExitCode != 0) {
+		err = fmt.Errorf("exited %d", res.ExitCode)
+		if len(res.Tail) > 0 {
+			err = errors.New(res.Tail[len(res.Tail)-1])
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("gitclone: resetting the clone's hooks and configuration: %w", err)
 	}
 	return nil
 }
@@ -138,7 +166,7 @@ func (s *syncer) bring(ctx context.Context, fresh bool) error {
 	if fresh {
 		// No template: nothing of the machine's git templates, hooks
 		// among them, comes into the clone.
-		steps = append(steps, "git init -q --template=", "git remote add origin "+quote(s.opts.URL))
+		steps = append(steps, "git init -q --template=", "git remote add origin "+command.Quote(s.opts.URL))
 	}
 	steps = append(steps, "git fetch -q --prune --tags origin")
 	for _, line := range steps {
@@ -146,7 +174,7 @@ func (s *syncer) bring(ctx context.Context, fresh bool) error {
 			return err
 		}
 	}
-	commit := quote(s.opts.Commit + "^{commit}")
+	commit := command.Quote(s.opts.Commit + "^{commit}")
 	res, err := s.opts.Runner.Run(ctx, s.spec("git cat-file -e "+commit))
 	if err != nil {
 		return fmt.Errorf("gitclone: git cat-file: %w", err)
@@ -245,8 +273,3 @@ type redacted struct {
 
 func (r redacted) Error() string { return r.text }
 func (r redacted) Unwrap() error { return r.cause }
-
-// quote quotes s for sh, so that no character of it is the shell's.
-func quote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}

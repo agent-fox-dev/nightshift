@@ -83,6 +83,9 @@ func startDaemon(t *testing.T, f files, env daemon.Env) *runningDaemon {
 	started := make(chan *daemon.Daemon, 1)
 	env.Home, env.Stdout, env.Stderr, env.Signals = f.dir, r.stdout, r.stderr, r.signals
 	env.Started = func(d *daemon.Daemon) { started <- d }
+	if env.HelperEnv == nil {
+		env.HelperEnv = helperEnv
+	}
 	go func() {
 		defer close(r.done)
 		r.code = daemon.Run([]string{"--config", f.config}, env)
@@ -344,7 +347,8 @@ func TestDaemon_FirstStartAnswersTheStatus(t *testing.T) {
 	if code != 0 {
 		t.Errorf("nightshift status exit code = %d, want 0 (stderr %q)", code, stderr)
 	}
-	if want := "nightshiftd " + buildinfo.Version + "\nhub: " + h.URL() + " reachable\n"; stdout != want {
+	// The daemons of these tests run their sessions unisolated.
+	if want := "nightshiftd " + buildinfo.Version + "\nhub: " + h.URL() + " reachable\nsessions: unisolated\n"; stdout != want {
 		t.Errorf("nightshift status printed %q, want %q", stdout, want)
 	}
 	info, err := os.Stat(f.token)

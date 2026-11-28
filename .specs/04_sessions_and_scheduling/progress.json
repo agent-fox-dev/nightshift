@@ -3,11 +3,191 @@
   "spec_id": "04",
   "spec_name": "sessions_and_scheduling",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-28T15:58:19Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/session:TestCheckRoles_NamesTheFirstRoleThatCannotRun",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            },
+            {
+              "test": "./internal/daemon:TestRun_RolesAndSessionsChecksRefuseTheStart",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/config:TestLoad_BoundsTheSessionLimits",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/session:TestCheckUser_ReportsTheFirstQuestionThatFails",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            },
+            {
+              "test": "./internal/daemon:TestRun_RolesAndSessionsChecksRefuseTheStart/no_session_user_and_not_unisolated",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/session:TestCheckUser_ReportsTheFirstQuestionThatFails",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestRun_ReportsHowTheSessionsAreIsolated",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            },
+            {
+              "test": "./internal/cli:TestStatus_PrintsTheDaemonsState/unisolated_sessions",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./internal/session:TestHelperArgv_StartsTheHelperThroughSudoForAUser",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            },
+            {
+              "test": "./internal/session:TestUserRunner_RunsTheCommandWithOnlyTheEnvironmentGiven",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            },
+            {
+              "test": "./internal/session:TestUserRunner_IdentityRunsTheCommandsOfACommandRunnerThroughTheHelper",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            },
+            {
+              "test": "./internal/daemon:TestRun_RunsTheDaemonsCommandsThroughTheSessionHelper",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.7",
+          "tests": [
+            {
+              "test": "./internal/session:TestUserRunner_EndsTheCommandsProcessGroup",
+              "failed": {
+                "at": "2026-11-28T15:50:35Z",
+                "tree": "d9ba6bd82773310a826eeeef98d80f225ed2b7c3"
+              },
+              "passed": {
+                "at": "2026-11-28T15:58:18Z",
+                "tree": "cd23ec3a4defae6c93511ad96230111321aef338"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,

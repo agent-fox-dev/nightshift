@@ -42,7 +42,8 @@ type StatusSource func(ctx context.Context) (any, error)
 var statusLists = []string{"sessions", "workspaces"}
 
 // SetStatusSource makes src the source of the status member named member,
-// "sessions" or "workspaces".
+// such as "sessions", "workspaces" or "isolation". A member other than the
+// two lists is in the status only while it has a source.
 func (s *Server) SetStatusSource(member string, src StatusSource) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

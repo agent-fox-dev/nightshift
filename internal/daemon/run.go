@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"os/user"
 	"sync"
 	"syscall"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
+	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
@@ -78,6 +80,25 @@ type Env struct {
 	// before the API serves, so that a test registers what a later package
 	// would, such as a decision kind and its handlers.
 	Wire func(*Daemon)
+
+	// Stdin is what the session helper reads its command from; nil means
+	// the process's standard input.
+	Stdin io.Reader
+	// RunAs gives the argument list that starts the session helper as the
+	// session user; nil means session.HelperArgv, which starts it with
+	// sudo. A test starts the helper directly.
+	RunAs session.RunAs
+	// HelperEnv is the environment the session helper is started with;
+	// nil means the daemon's own.
+	HelperEnv []string
+	// LookupUser looks the session user up; nil means user.Lookup.
+	LookupUser func(name string) (*user.User, error)
+	// SessionGrace is how long the helper waits after SIGTERM before it
+	// kills what remains of a command; zero means 10 seconds.
+	SessionGrace time.Duration
+	// ClaudeTimeout bounds claude --version in the sessions start check;
+	// zero means 30 seconds.
+	ClaudeTimeout time.Duration
 }
 
 // Run runs the daemon with the command-line arguments args (without the
@@ -86,6 +107,15 @@ type Env struct {
 // error. Once serving, it runs until SIGTERM or SIGINT, reloading its hub
 // tokens on SIGHUP, and rides out an outage of the hub.
 func Run(args []string, env Env) int {
+	// The helper reads its command from its standard input and takes no
+	// flags: sudo starts it with this argument alone.
+	if len(args) > 0 && args[0] == session.HelperArg {
+		stdin := env.Stdin
+		if stdin == nil {
+			stdin = os.Stdin
+		}
+		return session.HelperMain(stdin, env.Stdout, env.Stderr)
+	}
 	fs := flag.NewFlagSet("nightshiftd", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	configPath := fs.String("config", "", "the configuration `file` (default ~/.nightshift/config.toml)")
@@ -106,6 +136,9 @@ func Run(args []string, env Env) int {
 	d := &Daemon{env: env, configPath: *configPath, stderr: &lockedWriter{w: env.Stderr}}
 	if !d.runStartChecks(context.Background()) {
 		return 1
+	}
+	if d.users.User() == "" {
+		fmt.Fprintln(env.Stderr, "warning: sessions run as the daemon's user and can read its credentials")
 	}
 
 	// Listen for the signals before serving, so that none sent once the
@@ -190,10 +223,18 @@ func (d *Daemon) open() error {
 	}
 	d.store, d.log, d.ln = st, log, ln
 	d.api = api.New(token, api.HubReporterFunc(d.hubState), api.WithErrorLog(d.stderr))
-	// One runner for every command the daemon runs, so that the identity
-	// another package gives it applies to all of them.
+	// One runner for every command the daemon runs, so that every one of
+	// them runs through the helper as the session user.
 	d.runner = &command.Runner{}
+	d.runner.SetIdentity(d.users.Identity())
+	d.api.SetStatusSource("isolation", func(context.Context) (any, error) {
+		if d.users.User() == "" {
+			return "unisolated", nil
+		}
+		return "user", nil
+	})
 	d.workspaces = workspace.New(st, d.hub, d.runner, d.cfg.ClonesDir)
+	d.workspaces.DefaultDailyTokens = d.cfg.Limits.DailyTokens
 	d.workspaces.Mount(d.api)
 	d.notifier = notify.New(d.cfg.Notify.Command, d.stderr)
 	d.inbox = inbox.New(st, log, d.clock(), d.workspaces, inbox.WithLog(d.stderr), inbox.WithNotifier(d.notifier))
@@ -301,6 +342,7 @@ type Daemon struct {
 	ln         net.Listener
 	api        *api.Server
 	runner     *command.Runner
+	users      *session.UserRunner
 	workspaces *workspace.Service
 	inbox      *inbox.Inbox
 	items      *item.Service
@@ -326,8 +368,12 @@ func (d *Daemon) Log() *event.Log { return d.log }
 
 // Runner runs every shell command of the daemon: the health commands and
 // git of the workspaces, and the commands of the packages built after
-// them.
+// them, all through the helper as the session user.
 func (d *Daemon) Runner() *command.Runner { return d.runner }
+
+// Users runs commands and reads, writes and removes files as the session
+// user, or as the daemon's user when sessions are unisolated.
+func (d *Daemon) Users() *session.UserRunner { return d.users }
 
 // Workspaces is the service of the registered workspaces.
 func (d *Daemon) Workspaces() *workspace.Service { return d.workspaces }

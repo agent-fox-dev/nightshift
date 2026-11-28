@@ -248,12 +248,22 @@ func (s *Service) Remove(ctx context.Context, slug string) error {
 	// The workspace is gone once its row is, so a clone that cannot be
 	// removed does not fail the removal: it is a stray one, which the next
 	// start removes.
-	os.RemoveAll(s.cloneDir(slug))
+	s.removeClone(ctx, slug)
 	unlockClone()
 	for _, fn := range removed {
 		fn(ctx, slug)
 	}
 	return nil
+}
+
+// removeClone removes the clone of slug through the runner, as the user
+// git ran as, who owns it; also once ctx has ended, so that a refused or
+// removed workspace leaves no clone. A failure leaves a stray clone, which
+// the next start removes.
+func (s *Service) removeClone(ctx context.Context, slug string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	s.runner.RemoveAll(ctx, s.cloneDir(slug))
 }
 
 // cloneDir is the directory of the clone of slug.
@@ -383,7 +393,7 @@ func (s *Service) RemoveStrayClones(ctx context.Context) error {
 		if keep[e.Name()] || !e.IsDir() || !isClone(dir) {
 			continue
 		}
-		errs = append(errs, os.RemoveAll(dir))
+		errs = append(errs, s.runner.RemoveAll(ctx, dir))
 	}
 	return errors.Join(errs...)
 }

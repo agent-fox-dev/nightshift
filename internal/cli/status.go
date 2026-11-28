@@ -38,6 +38,8 @@ func runStatus(c *Call, args []string) int {
 			UnreachableSince *string `json:"unreachable_since"`
 			CredentialError  *string `json:"credential_error"`
 		} `json:"hub"`
+		// Isolation is "user" or "unisolated".
+		Isolation  string `json:"isolation"`
 		Workspaces []struct {
 			Slug            string `json:"slug"`
 			State           string `json:"state"`
@@ -59,6 +61,9 @@ func runStatus(c *Call, args []string) int {
 	}
 	if st.Hub.CredentialError != nil {
 		fmt.Fprintln(c.Stdout, *st.Hub.CredentialError)
+	}
+	if st.Isolation == "unisolated" {
+		fmt.Fprintln(c.Stdout, "sessions: unisolated")
 	}
 	for _, w := range st.Workspaces {
 		fmt.Fprintf(c.Stdout, "workspace %s: %s, %d tokens today\n", w.Slug, w.State, w.TokensUsedToday)
