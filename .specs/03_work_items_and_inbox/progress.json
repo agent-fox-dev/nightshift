@@ -3,7 +3,7 @@
   "spec_id": "03",
   "spec_name": "work_items_and_inbox",
   "schema_version": 3,
-  "updated_at": "2026-11-28T15:09:29Z",
+  "updated_at": "2026-11-28T15:11:02Z",
   "tasks": [
     {
       "id": 1,
@@ -988,7 +988,45 @@
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_AnswersADecisionAboutATextItemAcrossARestart",
+              "passed": {
+                "at": "2026-11-28T15:11:00Z",
+                "tree": "cd139c2218cc3ace759c30f267ed4b8a1c938e28"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_ImportsAnIssueAbandonsItAndRemovesItsWorkspace",
+              "passed": {
+                "at": "2026-11-28T15:11:00Z",
+                "tree": "cd139c2218cc3ace759c30f267ed4b8a1c938e28"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_NotesEachHubOutageOnceItHasLastedTheThreshold",
+              "passed": {
+                "at": "2026-11-28T15:11:00Z",
+                "tree": "cd139c2218cc3ace759c30f267ed4b8a1c938e28"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
