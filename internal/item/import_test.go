@@ -2,13 +2,17 @@ package item_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -261,6 +265,47 @@ func TestImportSpec_StoresThePackageAsAnItem(t *testing.T) {
 			t.Errorf("the clone %s is at %q (%v), want the head %s", clone, out, err, head)
 		}
 	})
+}
+
+func TestImportSpec_KeepsTheWorkerTokenFromTheCommandsItRuns(t *testing.T) {
+	t.Parallel()
+	wf := newWorkspaceFixture(t)
+	files, err := specFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf.repos["demo"].AddCommit(t, files, "Add the packages")
+	before := len(wf.hub.MintedTokens())
+	var mu sync.Mutex
+	var seen []string
+	wf.runner.SetIdentity(func(cmd *exec.Cmd) (func(), error) {
+		mu.Lock()
+		seen = append(seen, cmd.Env...)
+		mu.Unlock()
+		cmd.Env = append(os.Environ(), cmd.Env...)
+		return nil, nil
+	})
+
+	a := wf.importing(map[string]any{"workspace": "demo", "spec": "04"})
+
+	if a.status != http.StatusCreated {
+		t.Fatalf("POST /api/v1/items/import answered %d %s, want 201", a.status, a.raw)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	basic := base64.StdEncoding.EncodeToString([]byte("x:" + wf.worker))
+	for _, kv := range seen {
+		if strings.Contains(kv, wf.worker) || strings.Contains(kv, basic) {
+			t.Errorf("a command was given the worker token in %s", strings.SplitN(kv, "=", 2)[0])
+		}
+	}
+	minted := wf.hub.MintedTokens()[before:]
+	if len(minted) != 1 {
+		t.Fatalf("the import minted %d tokens, want 1", len(minted))
+	}
+	if tok := minted[0]; tok.Workspace != "demo" || !slices.Equal(tok.Permissions, []string{"git:read"}) || !tok.Revoked {
+		t.Errorf("the fetch's token = %+v, want one bound to demo, holding git:read alone, revoked after the fetch", tok)
+	}
 }
 
 func TestImportSpec_RefusesAndStoresNothing(t *testing.T) {

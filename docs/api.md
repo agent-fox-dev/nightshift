@@ -202,7 +202,10 @@ nothing:
    out`, each with the member `output`, the last 50 lines the command wrote
    to standard output and standard error; `health command could not be
    started: <error>`, `cannot clone <slug>: <error>`, or `cannot clone
-   <slug>: the hub reports no git URL`.
+   <slug>: the hub reports no git URL`. The clone is fetched with a token
+   the daemon mints for that fetch on the workspace (`git:read`) and
+   revokes after it, not with the worker token; a mint the hub refuses, or
+   a token it could not revoke, is a `cannot clone <slug>: <error>` too.
 
 With `adopt_policy: true` a policy that lacks the checks does not refuse
 the registration: once the health command passed, the daemon appends the
@@ -410,8 +413,9 @@ and `change_request` otherwise.
 
 A package is looked up in `.specs/` of the tip of the default branch: the
 hub's `head_sha` of the workspace is brought into the clone
-`<clones_dir>/<slug>.import`, and the package with that number is loaded
-and validated. Its kind is `spec` and `plan_approval` is `true`.
+`<clones_dir>/<slug>.import`, fetched with a token minted for that fetch
+and revoked after it, and the package with that number is loaded and
+validated. Its kind is `spec` and `plan_approval` is `true`.
 
 The refusals, none of which stores anything:
 

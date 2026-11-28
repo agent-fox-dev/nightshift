@@ -383,6 +383,60 @@ func (c *Client) MintWorkspaceToken(ctx context.Context, slug string, t NewToken
 	return tok, nil
 }
 
+// fetchRevokeTimeout bounds each try to revoke a fetch's token, and
+// fetchRevokeTries is how many are made.
+const (
+	fetchRevokeTimeout = 15 * time.Second
+	fetchRevokeTries   = 3
+)
+
+// WithFetchToken mints a token for one git fetch of the workspace slug,
+// bound to it and holding git:read alone, calls fetch with its text and
+// revokes it when fetch returns, also when ctx has ended by then. git may
+// run as a user who must not read the worker token, and every process of
+// that user can read what git is given (ADR 05); what it is given here
+// reads one repository and is dead once the fetch is over.
+//
+// The error is fetch's, or the mint's, or, when the token could not be
+// revoked, one that names the token so that a person can revoke it.
+func (c *Client) WithFetchToken(ctx context.Context, slug string, fetch func(token string) error) error {
+	// The hub's shortest lifetime, which bounds a token left unrevoked.
+	tok, err := c.MintWorkspaceToken(ctx, slug, NewToken{
+		Name: "nightshift fetch of " + slug, Permissions: []string{"git:read"}, Expires: 30,
+	})
+	if err != nil {
+		return err
+	}
+	err = fetch(tok.Secret)
+	revokeErr := c.revokeFetchToken(context.WithoutCancel(ctx), tok.TokenID)
+	switch {
+	case revokeErr == nil:
+		return err
+	case err == nil:
+		return fmt.Errorf("the fetch's token %s is still valid: %w", tok.TokenID, revokeErr)
+	}
+	return fmt.Errorf("%w (and the fetch's token %s is still valid: %v)", err, tok.TokenID, revokeErr)
+}
+
+// revokeFetchToken revokes the token, trying again while the hub gives no
+// answer.
+func (c *Client) revokeFetchToken(ctx context.Context, tokenID string) error {
+	var err error
+	for try := 0; try < fetchRevokeTries; try++ {
+		if try > 0 {
+			time.Sleep(time.Second)
+		}
+		rctx, cancel := context.WithTimeout(ctx, fetchRevokeTimeout)
+		err = c.RevokeToken(rctx, tokenID)
+		cancel()
+		var he *Error
+		if err == nil || errors.As(err, &he) {
+			return err
+		}
+	}
+	return err
+}
+
 // RevokeToken revokes the token tokenID with the worker credential;
 // revoking a revoked token changes nothing.
 func (c *Client) RevokeToken(ctx context.Context, tokenID string) error {

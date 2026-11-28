@@ -474,16 +474,21 @@ type workspaceFixture struct {
 	repos      map[string]*hubtest.Repository
 	workspaces *workspace.Service
 	clones     string
+	// worker is the worker token, and runner runs git and the health
+	// commands.
+	worker string
+	runner *command.Runner
 }
 
 func newWorkspaceFixture(t *testing.T) *workspaceFixture {
 	t.Helper()
 	h := hubtest.New(t)
 	worker, approver := h.GoodTokens()
-	wf := &workspaceFixture{hub: h, repos: map[string]*hubtest.Repository{}, clones: filepath.Join(t.TempDir(), "clones")}
+	runner := &command.Runner{}
+	wf := &workspaceFixture{hub: h, repos: map[string]*hubtest.Repository{}, clones: filepath.Join(t.TempDir(), "clones"),
+		worker: worker, runner: runner}
 	st := openStore(t, storetest.Path(t))
 	hc := hub.New(h.URL(), worker, approver)
-	runner := &command.Runner{}
 	wf.workspaces = workspace.New(st, hc, runner, wf.clones)
 	for _, slug := range []string{"demo", "other"} {
 		wf.repos[slug] = h.AddWorkspace(t, hubtest.Workspace{Slug: slug})

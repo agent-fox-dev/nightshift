@@ -270,8 +270,8 @@ func (s *Service) removeClone(ctx context.Context, slug string) {
 func (s *Service) cloneDir(slug string) string { return filepath.Join(s.clonesDir, slug) }
 
 // RunHealth brings the clone of the registered workspace slug to commit,
-// fetching from the git URL stored at its registration with the worker
-// token, and runs the workspace's health command there with its health
+// fetching from the git URL stored at its registration with a token
+// minted for that fetch, and runs the workspace's health command there with its health
 // timeout, keeping the last tailLines lines of output. A command that ran
 // is a Result whatever its exit; an error is a clone that failed ("cannot
 // clone <slug>: …"), a command that could not start ("health command could
@@ -304,12 +304,15 @@ func (e *startError) Error() string {
 func (s *Service) runHealth(ctx context.Context, w Workspace, commit string, tailLines int) (command.Result, error) {
 	defer s.clones.lock(w.Slug)()
 	dir := s.cloneDir(w.Slug)
-	err := gitclone.Sync(ctx, gitclone.Options{
-		URL:    w.GitURL,
-		Token:  s.hub.Secret(hub.Worker),
-		Dir:    dir,
-		Commit: commit,
-		Runner: s.runner,
+	// The token is revoked before the health command, foreign code, runs.
+	err := s.hub.WithFetchToken(ctx, w.Slug, func(token string) error {
+		return gitclone.Sync(ctx, gitclone.Options{
+			URL:    w.GitURL,
+			Token:  token,
+			Dir:    dir,
+			Commit: commit,
+			Runner: s.runner,
+		})
 	})
 	if err != nil {
 		if ctx.Err() != nil {

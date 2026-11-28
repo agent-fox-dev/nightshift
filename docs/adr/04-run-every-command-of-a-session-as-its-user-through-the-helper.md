@@ -39,6 +39,6 @@ command line can be read by any user who lists processes.
 user without a password. The daemon still lists the workspaces' clone
 directory and reads the import clone as its own user, so those directories
 must stay readable by it. git of the workspaces' clones runs as the session
-user with the worker token in its environment, which another process of that
-user, such as a running session, can read while git runs; that exposure is
-tracked as an open defect.
+user, so another process of that user, such as a running session, can read
+what git is given while it runs: it is given a token minted for the one
+fetch, never the worker token (ADR 05).

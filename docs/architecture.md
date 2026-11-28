@@ -26,7 +26,7 @@ exit code. That is how the tests run both programs in-process.
 | `internal/event` | the event log: gapless `seq`, 7-day retention, subscribers with a bounded buffer, and `Tx`, a store transaction whose events commit with it |
 | `internal/cli` | `nightshift`: global flags, the command table, the request function and its exit codes, `nightshift workspace`, `item`, `inbox`, `thread`, `decision`, `decide` and `watch` |
 | `internal/command` | runs a shell command line (`sh -c`) in a directory with a timeout, in a process group of its own, keeping the last lines of its output |
-| `internal/gitclone` | brings a clone of a hub repository to a commit, the credential passed to git only through its environment |
+| `internal/gitclone` | brings a clone of a hub repository to a commit, the credential, a token minted for the fetch or the session, passed to git only through its environment |
 | `internal/policy` | the hub's landing policy: its document, which requirements lack nightshift's three checks, adopting them, the sensitive rules, the next rule name, and reading and writing it on the hub |
 | `internal/workspace` | the registered workspaces: registration through its five checks, settings, state, removal, protection of paths, the health run, and their API routes |
 | `internal/inbox` | the threads with their entries and unread marks, the decisions with the registry of their kinds, the dispatch of answers to their handlers, the reminders, the hub watch, and their API routes |
@@ -267,7 +267,7 @@ checks in order with the worker token: `hub.Client.Workspace` (the owner,
 by `access`), the `sync_enabled` setting, `hub.Client.Sync` (the default
 branch's result), `policy.Read` and `policy.Missing`, then the health
 command: `gitclone.Sync` brings `<clones_dir>/<slug>` to the default
-branch's `local_sha` and `command.Runner.Run` runs the command there with
+branch's `local_sha`, with a token minted for that fetch, and `command.Runner.Run` runs the command there with
 the workspace's timeout, keeping 50 lines. With `adopt_policy`,
 `policy.Adopt` and `policy.Write` follow the health command, so that a
 refused registration leaves the hub's policy as it was. Only then is the
@@ -290,8 +290,12 @@ again, so that nothing the command left behind runs on. It waits for the
 shell's exit without reaping it (`waitid` with `WNOWAIT` on Linux, a
 kqueue's `NOTE_EXIT` on macOS and the BSDs) and reaps it only after that
 kill: until then the shell's process id, which is the group's, cannot be
-given to another group. git runs through the same runner; the token reaches
-it only as an `http.extraHeader` in `GIT_CONFIG_*` variables of its
+given to another group. git runs through the same runner, as the session
+user, so it is never given the worker token: a fetch of a workspace's clone
+or of its import clone uses a token `hub.Client.WithFetchToken` mints for
+it, bound to the workspace with `git:read` alone, and revokes once git has
+returned, before the health command runs (ADR 05). The token reaches git
+only as an `http.extraHeader` in `GIT_CONFIG_*` variables of its
 environment, never on a command line, in the remote's URL or in the clone's
 configuration, and it is stripped from every error text. Every git command
 runs with `core.hooksPath=/dev/null` and `core.fsmonitor=false`, and a kept
