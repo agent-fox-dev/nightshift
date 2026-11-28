@@ -272,8 +272,16 @@ func (i *Inbox) MarkRead(ctx context.Context, id int64) (Thread, error) {
 // read in the same transaction, so that what is marked read is what was
 // returned. An unknown thread is ErrNotFound.
 func (i *Inbox) Read(ctx context.Context, id int64) (Thread, []Entry, error) {
+	th, entries, _, err := i.read(ctx, id)
+	return th, entries, err
+}
+
+// read is Read with the thread's decisions, oldest first, read in the
+// same transaction.
+func (i *Inbox) read(ctx context.Context, id int64) (Thread, []Entry, []Decision, error) {
 	var th Thread
 	var entries []Entry
+	var list []Decision
 	err := i.log.Tx(ctx, func(tx *event.Tx) error {
 		var err error
 		if th, err = thread(ctx, tx, id); err != nil {
@@ -282,12 +290,15 @@ func (i *Inbox) Read(ctx context.Context, id int64) (Thread, []Entry, error) {
 		if entries, err = threadEntries(ctx, tx, id); err != nil {
 			return err
 		}
+		if list, err = decisions(ctx, tx, `d.thread_id = ? ORDER BY d.opened_at, d.id`, id); err != nil {
+			return err
+		}
 		return markRead(tx, th)
 	})
 	if err != nil {
-		return Thread{}, nil, err
+		return Thread{}, nil, nil, err
 	}
-	return th, entries, nil
+	return th, entries, list, nil
 }
 
 // markRead clears the unread mark of th, when it has one, with its event.
@@ -371,15 +382,12 @@ func (i *Inbox) Threads(ctx context.Context, q Query) (Page, error) {
 			return Page{}, err
 		}
 	}
-	// A thread is in the action view while a decision of it is open, and
-	// the inbox opens no decision yet.
-	if view == ViewAction {
-		return Page{Threads: []Thread{}}, nil
-	}
-
 	where, args := []string{"1"}, []any{}
-	if view == ViewUnread {
+	switch view {
+	case ViewUnread:
 		where = append(where, "first_unread_seq IS NOT NULL")
+	case ViewAction:
+		where = append(where, "EXISTS (SELECT 1 FROM decisions d WHERE d.thread_id = threads.id AND d.state = 'open')")
 	}
 	if q.Workspace != "" {
 		where, args = append(where, "workspace = ?"), append(args, q.Workspace)

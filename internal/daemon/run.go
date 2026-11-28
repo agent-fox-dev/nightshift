@@ -115,6 +115,7 @@ func Run(args []string, env Env) int {
 	// reload, run until the shutdown stops them, before the store closes.
 	d.prune(context.Background())
 	d.removeStrayClones(context.Background())
+	d.startInbox()
 	loops, stopLoops := context.WithCancel(context.Background())
 	var background sync.WaitGroup
 	background.Go(func() { d.pruneLoop(loops, orDefault(env.PruneInterval, pruneInterval)) })
@@ -170,9 +171,31 @@ func (d *Daemon) open() error {
 	d.runner = &command.Runner{}
 	d.workspaces = workspace.New(st, d.hub, d.runner, d.cfg.ClonesDir)
 	d.workspaces.Mount(d.api)
-	d.inbox = inbox.New(st, log, d.clock(), d.workspaces)
+	d.inbox = inbox.New(st, log, d.clock(), d.workspaces, inbox.WithLog(d.stderr))
 	d.inbox.Mount(d.api)
 	return nil
+}
+
+// startInbox runs the inbox's loop: at once the answers a stopped daemon
+// left are carried out and the reminders due written, then it goes on
+// until the shutdown step inbox stops it, before the store closes. The
+// packages have registered their decision kinds and handlers by then.
+func (d *Daemon) startInbox() {
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.inbox.Run(ctx)
+	}()
+	d.OnShutdown("inbox", func(stepCtx context.Context) error {
+		stop()
+		select {
+		case <-done:
+			return nil
+		case <-stepCtx.Done():
+			return stepCtx.Err()
+		}
+	})
 }
 
 // removeStrayClones removes the clones a registration cut off by a crash

@@ -3,9 +3,11 @@ package inbox_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/api"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
@@ -64,23 +67,213 @@ func (r registered) List(context.Context) ([]workspace.Workspace, error) {
 // workspaces demo and other registered, mounted on an API server.
 type fixture struct {
 	clock *clock
+	store *store.Store
 	log   *event.Log
 	inbox *inbox.Inbox
 	srv   *api.Server
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T, settings ...inbox.Setting) *fixture {
 	t.Helper()
-	st := storetest.Open(t)
-	c := &clock{now: t0}
+	return openFixture(t, storetest.Path(t), &clock{now: t0}, settings...)
+}
+
+// openFixture is the fixture over the store file at path, closed when the
+// test ends if the test has not closed it, so that a test can open one
+// file twice as a restart does.
+func openFixture(t *testing.T, path string, c *clock, settings ...inbox.Setting) *fixture {
+	t.Helper()
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
 	log, err := event.Open(st, c.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{clock: c, log: log, inbox: inbox.New(st, log, c.Now, registered{"demo", "other"})}
+	f := &fixture{clock: c, store: st, log: log, inbox: inbox.New(st, log, c.Now, registered{"demo", "other"}, settings...)}
 	f.srv = api.New(clientToken, api.HubReporterFunc(func() api.HubState { return api.HubState{} }))
 	f.inbox.Mount(f.srv)
 	return f
+}
+
+// declareTest declares the decision kind test: yes goes on, no sends it
+// back and needs a comment.
+func (f *fixture) declareTest(t *testing.T) {
+	t.Helper()
+	err := f.inbox.RegisterKind(inbox.Kind{Name: "test", Options: []inbox.Option{
+		{Key: "yes", Does: "goes on"},
+		{Key: "no", Does: "sends it back", CommentRequired: true},
+	}})
+	if err != nil {
+		t.Fatalf("RegisterKind(test): %v", err)
+	}
+}
+
+// open opens a decision of the kind test on the thread th at the clock's
+// time, recommending yes.
+func (f *fixture) open(t *testing.T, th int64, question string) inbox.Decision {
+	t.Helper()
+	d, err := f.inbox.Open(context.Background(), inbox.OpenRequest{Kind: "test", Thread: th, Question: question, Recommended: "yes"})
+	if err != nil {
+		t.Fatalf("Open(%d, %q): %v", th, question, err)
+	}
+	return d
+}
+
+// answer answers the decision id.
+func (f *fixture) answer(t *testing.T, id int64, a inbox.Answer) inbox.Decision {
+	t.Helper()
+	d, err := f.inbox.Answer(context.Background(), id, a)
+	if err != nil {
+		t.Fatalf("Answer(%d, %+v): %v", id, a, err)
+	}
+	return d
+}
+
+// decision is the decision id as the inbox reads it.
+func (f *fixture) decision(t *testing.T, id int64) inbox.Decision {
+	t.Helper()
+	d, err := f.inbox.Decision(context.Background(), id)
+	if err != nil {
+		t.Fatalf("Decision(%d): %v", id, err)
+	}
+	return d
+}
+
+// entries is the entries of the thread id.
+func (f *fixture) entries(t *testing.T, id int64) []inbox.Entry {
+	t.Helper()
+	entries, err := f.inbox.Entries(context.Background(), id)
+	if err != nil {
+		t.Fatalf("Entries(%d): %v", id, err)
+	}
+	return entries
+}
+
+// lastEntry is the newest entry of the thread id.
+func (f *fixture) lastEntry(t *testing.T, id int64) inbox.Entry {
+	t.Helper()
+	entries := f.entries(t, id)
+	if len(entries) == 0 {
+		t.Fatalf("thread %d has no entry", id)
+	}
+	return entries[len(entries)-1]
+}
+
+// entriesOf counts the entries of kind in the thread id.
+func (f *fixture) entriesOf(t *testing.T, id int64, kind string) int {
+	t.Helper()
+	n := 0
+	for _, e := range f.entries(t, id) {
+		if e.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// lastEvent is the newest event of the log.
+func (f *fixture) lastEvent(t *testing.T) event.Event {
+	t.Helper()
+	events := f.eventsAfter(t, 0)
+	if len(events) == 0 {
+		t.Fatal("the log holds no event")
+	}
+	return events[len(events)-1]
+}
+
+// pending is the inbox's count of answers not carried out.
+func (f *fixture) pending(t *testing.T) int {
+	t.Helper()
+	n, err := f.inbox.Pending(context.Background())
+	if err != nil {
+		t.Fatalf("Pending: %v", err)
+	}
+	return n
+}
+
+// run runs the inbox's loop until the test ends, and fails the test when
+// the loop does not return within a second of its context's end.
+func (f *fixture) run(t *testing.T) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.inbox.Run(ctx)
+	}()
+	stop = func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("Run did not return within a second of its context's end")
+		}
+	}
+	t.Cleanup(cancel)
+	return stop
+}
+
+// eventually fails the test unless cond holds within 5 seconds.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("not within 5 seconds: %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// errHub is the error of a recorder's failing calls.
+var errHub = errors.New("hub unavailable")
+
+// recorder is a handler that records the decisions it is called with and
+// fails its first fails calls with errHub.
+type recorder struct {
+	fails  int
+	called chan inbox.Decision
+	mu     sync.Mutex
+	seen   []inbox.Decision
+}
+
+func newRecorder(fails int) *recorder {
+	return &recorder{fails: fails, called: make(chan inbox.Decision, 100)}
+}
+
+func (r *recorder) handle(_ context.Context, d inbox.Decision) error {
+	r.mu.Lock()
+	r.seen = append(r.seen, d)
+	n := len(r.seen)
+	r.mu.Unlock()
+	r.called <- d
+	if n <= r.fails {
+		return errHub
+	}
+	return nil
+}
+
+// calls is the number of calls so far.
+func (r *recorder) calls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.seen)
+}
+
+// wait returns the decision of the next call, failing the test unless it
+// comes within 5 seconds.
+func (r *recorder) wait(t *testing.T) inbox.Decision {
+	t.Helper()
+	select {
+	case d := <-r.called:
+		return d
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler was not called within 5 seconds")
+		return inbox.Decision{}
+	}
 }
 
 // itemThreads creates, in one transaction, an item thread for each item
@@ -140,8 +333,11 @@ type answer struct {
 	raw    string
 }
 
-func (f *fixture) do(method, path string) answer {
-	req := httptest.NewRequest(method, path, nil)
+func (f *fixture) do(method, path string) answer { return f.send(method, path, "") }
+
+// send is do with body as the request's body.
+func (f *fixture) send(method, path, body string) answer {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+clientToken)
 	rec := httptest.NewRecorder()
 	f.srv.ServeHTTP(rec, req)

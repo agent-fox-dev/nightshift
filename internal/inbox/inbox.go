@@ -1,8 +1,9 @@
 // Package inbox keeps the threads the person reads: one per work item, one
 // per registered workspace and one for the daily brief, each a list of
-// entries with a mark of what is new since the person last opened it. The
-// packages that act on items and workspaces write to it; the API serves
-// it.
+// entries with a mark of what is new since the person last opened it, and
+// the decisions that wait in them for the person's answer. The packages
+// that act on items and workspaces write to it and declare the kinds of
+// decision they open; the API serves it.
 package inbox
 
 import (
@@ -10,6 +11,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
+	"sync"
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
@@ -47,6 +50,32 @@ func init() {
 			text TEXT NOT NULL,
 			PRIMARY KEY (thread_id, seq)
 		)`,
+		// A decision keeps the options it was opened with, as JSON, so that
+		// it reads the same after a later registration. carried_out,
+		// failure_noted and next_attempt are the dispatch's state of an
+		// answer; last_reminder is the time of its newest reminder.
+		`CREATE TABLE decisions (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			kind TEXT NOT NULL,
+			state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'closed')),
+			thread_id INTEGER NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
+			question TEXT NOT NULL,
+			evidence TEXT NOT NULL,
+			options TEXT NOT NULL,
+			blocks TEXT NOT NULL,
+			opened_at INTEGER NOT NULL,
+			answer_option TEXT,
+			answer_comment TEXT,
+			answer_record INTEGER,
+			answered_at INTEGER,
+			carried_out INTEGER NOT NULL DEFAULT 0,
+			failure_noted INTEGER NOT NULL DEFAULT 0,
+			next_attempt INTEGER,
+			closed_reason TEXT,
+			last_reminder INTEGER
+		)`,
+		`CREATE INDEX decisions_thread ON decisions (thread_id, opened_at, id)`,
+		`CREATE INDEX decisions_state ON decisions (state, opened_at, id)`,
 	)
 }
 
@@ -86,29 +115,75 @@ type Workspaces interface {
 	List(ctx context.Context) ([]workspace.Workspace, error)
 }
 
-// Option configures an Inbox.
-type Option func(*Inbox)
+// Setting configures an Inbox.
+type Setting func(*Inbox)
 
-// WithPageSize makes a page of Threads hold n threads.
-func WithPageSize(n int) Option { return func(i *Inbox) { i.pageSize = n } }
+// WithPageSize makes a page of Threads and of Decisions hold n.
+func WithPageSize(n int) Setting { return func(i *Inbox) { i.pageSize = n } }
+
+// WithRetryInterval makes a handler that failed be called again d later,
+// instead of DefaultRetryInterval.
+func WithRetryInterval(d time.Duration) Setting { return func(i *Inbox) { i.retry = d } }
+
+// WithReminderPeriod makes an open decision get a reminder every d,
+// instead of DefaultReminderPeriod.
+func WithReminderPeriod(d time.Duration) Setting { return func(i *Inbox) { i.period = d } }
+
+// WithReminderInterval makes Run look for the reminders due every d,
+// instead of DefaultReminderInterval.
+func WithReminderInterval(d time.Duration) Setting {
+	return func(i *Inbox) { i.remindEvery = d }
+}
+
+// WithLog makes Run write the errors of its passes to w, one line each;
+// without it they are dropped.
+func WithLog(w io.Writer) Setting { return func(i *Inbox) { i.logger = w } }
 
 // Inbox is the threads kept in a store. Its methods are safe for
 // concurrent use. Every write goes through the event log's transaction, so
 // that a change and its event are kept together and the inbox's writers
 // run one at a time.
 type Inbox struct {
-	db       *sql.DB
-	log      *event.Log
-	clock    func() time.Time
-	ws       Workspaces
-	pageSize int
+	db          *sql.DB
+	log         *event.Log
+	clock       func() time.Time
+	ws          Workspaces
+	pageSize    int
+	retry       time.Duration
+	period      time.Duration
+	remindEvery time.Duration
+	logger      io.Writer
+
+	// mu guards the registry of decision kinds and their handlers.
+	mu       sync.RWMutex
+	kinds    map[string]Kind
+	handlers map[handlerKey]Handler
+
+	// dispatching makes dispatch passes run one at a time, so that one
+	// answer is not handed to two calls of its handler at once.
+	dispatching sync.Mutex
+	// wake asks Run for a dispatch pass; it holds one request at most.
+	wake chan struct{}
 }
 
 // New returns the inbox kept in st, which appends its events to log,
 // takes the time of its entries from clock and the registered workspaces
 // from ws.
-func New(st *store.Store, log *event.Log, clock func() time.Time, ws Workspaces, opts ...Option) *Inbox {
-	i := &Inbox{db: st.DB(), log: log, clock: clock, ws: ws, pageSize: DefaultPageSize}
+func New(st *store.Store, log *event.Log, clock func() time.Time, ws Workspaces, opts ...Setting) *Inbox {
+	i := &Inbox{
+		db:          st.DB(),
+		log:         log,
+		clock:       clock,
+		ws:          ws,
+		pageSize:    DefaultPageSize,
+		retry:       DefaultRetryInterval,
+		period:      DefaultReminderPeriod,
+		remindEvery: DefaultReminderInterval,
+		logger:      io.Discard,
+		kinds:       map[string]Kind{},
+		handlers:    map[handlerKey]Handler{},
+		wake:        make(chan struct{}, 1),
+	}
 	for _, opt := range opts {
 		opt(i)
 	}
