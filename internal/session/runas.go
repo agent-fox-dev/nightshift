@@ -38,6 +38,18 @@ type Command struct {
 	Env []string
 	// Input is the command's standard input; nil gives it none.
 	Input []byte
+	// Review, when set, makes the helper run a review in Dir instead of
+	// Argv.
+	Review *Review
+}
+
+// Review is a reviewer's agent run: the provider and the model it runs on,
+// its one prompt, and the variables its provider may read.
+type Review struct {
+	Provider string            `json:"provider"`
+	Model    string            `json:"model"`
+	Prompt   string            `json:"prompt"`
+	Vars     map[string]string `json:"vars,omitempty"`
 }
 
 // Outcome is how a command run through the helper ended.
@@ -113,10 +125,11 @@ func (u *UserRunner) User() string { return u.user }
 // helper is the helper's process, not started, with the request for c on
 // its standard input still to be written.
 func (u *UserRunner) helper(c Command) (*exec.Cmd, []byte, error) {
-	if len(c.Argv) == 0 {
+	if len(c.Argv) == 0 && c.Review == nil {
 		return nil, nil, errors.New("session: the command is empty")
 	}
-	data, err := json.Marshal(request{Argv: c.Argv, Dir: c.Dir, Env: c.Env, Input: c.Input, GraceMS: u.grace.Milliseconds()})
+	data, err := json.Marshal(request{Argv: c.Argv, Dir: c.Dir, Env: c.Env, Input: c.Input, GraceMS: u.grace.Milliseconds(),
+		Review: c.Review})
 	if err != nil {
 		return nil, nil, fmt.Errorf("session: %w", err)
 	}

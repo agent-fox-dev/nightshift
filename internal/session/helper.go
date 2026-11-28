@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/agent-fox-dev/agentkit-go/core"
+
 	"github.com/agent-fox-dev/nightshift/internal/command"
 )
 
@@ -44,6 +46,22 @@ type request struct {
 	// GraceMS is the time between SIGTERM and SIGKILL, in milliseconds;
 	// zero is DefaultGrace.
 	GraceMS int64 `json:"grace_ms,omitempty"`
+	// Review, when set, is run in Dir instead of Argv.
+	Review *Review `json:"review,omitempty"`
+}
+
+// HelperOption configures HelperMain.
+type HelperOption func(*helperConfig)
+
+// helperConfig is what the options of HelperMain set.
+type helperConfig struct {
+	client core.ProviderClient
+}
+
+// WithProviderClient makes a review call client instead of the provider
+// its request names, as a test's scripted provider.
+func WithProviderClient(client core.ProviderClient) HelperOption {
+	return func(c *helperConfig) { c.client = client }
 }
 
 // HelperMain is the helper: nightshiftd started with HelperArg, as the
@@ -53,7 +71,8 @@ type request struct {
 // and PATH as the helper has them, PWD, the variables given and nothing
 // else. The command's output goes to stdout and stderr, and the helper
 // exits with the command's exit code (128 plus the signal's number for a
-// command a signal ended), or 127 when it cannot start it.
+// command a signal ended), or 127 when it cannot start it. A request that
+// carries a review is run by the helper itself instead (see runReview).
 //
 // When stdin reaches its end before the command has exited, because the
 // daemon ended the command or the daemon itself ended, the helper sends
@@ -61,7 +80,7 @@ type request struct {
 // grace, and exits: a daemon cannot signal a process of another user, and
 // no command outlives the daemon. When the command exits by itself, what
 // it left running in its group is killed before the helper exits.
-func HelperMain(stdin io.Reader, stdout, stderr io.Writer) int {
+func HelperMain(stdin io.Reader, stdout, stderr io.Writer, opts ...HelperOption) int {
 	// A daemon that ended closed the helper's output too; a write there
 	// must fail rather than kill the helper before it ends the command.
 	// A signal that is handled, unlike one that is ignored, is not passed
@@ -74,13 +93,20 @@ func HelperMain(stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: reading the command: %v\n", HelperArg, err)
 		return startFailed
 	}
-	if len(req.Argv) == 0 {
-		fmt.Fprintf(stderr, "%s: the command is empty\n", HelperArg)
-		return startFailed
+	var cfg helperConfig
+	for _, opt := range opts {
+		opt(&cfg)
 	}
 	grace := DefaultGrace
 	if req.GraceMS > 0 {
 		grace = time.Duration(req.GraceMS) * time.Millisecond
+	}
+	if req.Review != nil {
+		return runReview(req, io.MultiReader(dec.Buffered(), stdin), stdout, stderr, grace, cfg.client)
+	}
+	if len(req.Argv) == 0 {
+		fmt.Fprintf(stderr, "%s: the command is empty\n", HelperArg)
+		return startFailed
 	}
 	dir := req.Dir
 	if dir == "" {

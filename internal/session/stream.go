@@ -45,8 +45,9 @@ func (u claudeUsage) usage() Usage {
 		CacheCreationTokens: u.CacheCreationInputTokens, CacheReadTokens: u.CacheReadInputTokens}
 }
 
-// streamEvent is the part of an event of claude's stream that is read:
-// an assistant event's message and its usage, and the result event.
+// streamEvent is the part of an event of a session's stream that is
+// read: an assistant event's message and its usage, the result event, and
+// the usage so far a review reports after each turn.
 type streamEvent struct {
 	Type    string `json:"type"`
 	Message struct {
@@ -66,11 +67,19 @@ type streamState struct {
 	// messages is the usage of each assistant message, by id: claude
 	// repeats a message's usage with each of its content blocks.
 	messages map[string]Usage
-	stderr   []byte
+	// total is the last usage so far a review reported.
+	total  Usage
+	stderr []byte
+	// limited is set once the count reached the token limit, which
+	// limitUsage is the count at; stalled once the stall time ran out.
+	limited    bool
+	limitUsage Usage
+	stalled    bool
 }
 
 // usage is the session's tokens: the assistant messages' summed, replaced
-// by the result event's totals when those are greater.
+// by a review's usage so far or the result event's totals when those are
+// greater.
 func (st *streamState) usage() Usage {
 	var sum Usage
 	for _, u := range st.messages {
@@ -78,6 +87,9 @@ func (st *streamState) usage() Usage {
 		sum.OutputTokens += u.OutputTokens
 		sum.CacheCreationTokens += u.CacheCreationTokens
 		sum.CacheReadTokens += u.CacheReadTokens
+	}
+	if st.total.Tokens() > sum.Tokens() {
+		sum = st.total
 	}
 	if st.result != nil && st.result.Usage != nil {
 		if total := st.result.Usage.usage(); total.Tokens() > sum.Tokens() {
@@ -100,12 +112,18 @@ func (st *streamState) take(line []byte) {
 		}
 	case "result":
 		st.result = &ev
+	case "usage":
+		if ev.Usage != nil {
+			st.total = ev.Usage.usage()
+		}
 	}
 }
 
 // follow appends every line of p's standard output to the session's
 // stream as it arrives and its standard error to the file beside it, and
-// returns, once p has ended, what the output said.
+// returns, once p has ended, what the output said. It ends p when it
+// writes nothing for the stall time, or when its count reaches the token
+// limit.
 func (s *Service) follow(p *Process, id string) (*streamState, error) {
 	defer p.Stdout().Close()
 	defer p.Stderr().Close()
@@ -132,18 +150,24 @@ func (s *Service) follow(p *Process, id string) (*streamState, error) {
 
 	var mu sync.Mutex
 	var reading sync.WaitGroup
+	stall := watchStall(s.d.Stall, p.End)
 	reading.Go(func() {
 		in := bufio.NewReader(p.Stdout())
 		for {
 			line, err := in.ReadBytes('\n')
 			if len(line) > 0 {
+				stall.touch()
 				if line[len(line)-1] != '\n' {
 					line = append(line, '\n')
 				}
 				stream.Write(line)
 				mu.Lock()
 				st.take(line)
+				over := st.overLimit(s.d.MaxTokens)
 				mu.Unlock()
+				if over {
+					p.End()
+				}
 			}
 			if err != nil {
 				return
@@ -155,6 +179,7 @@ func (s *Service) follow(p *Process, id string) (*streamState, error) {
 		for {
 			n, err := p.Stderr().Read(buf)
 			if n > 0 {
+				stall.touch()
 				errFile.Write(buf[:n])
 				mu.Lock()
 				if keep := stderrKept - len(st.stderr); keep > 0 {
@@ -168,6 +193,7 @@ func (s *Service) follow(p *Process, id string) (*streamState, error) {
 		}
 	})
 	outcome, err := p.Wait()
+	st.stalled = stall.stop()
 	read := make(chan struct{})
 	go func() {
 		reading.Wait()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,9 +15,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/agent-fox-dev/agentkit-go/tools"
 
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -199,40 +205,132 @@ echo b > b.txt && git add b.txt && git commit -q -m unpushed
 
 func TestRun_CompletesWithTheResultFileOnceAccepted(t *testing.T) {
 	t.Parallel()
+	tests := []struct {
+		name, role, script string
+		turns              []sessiontest.Turn
+		check              func(t *testing.T, res session.RunResult)
+	}{
+		{name: "an implementer writes its result file", role: session.RoleImplementer, script: completes,
+			check: func(t *testing.T, res session.RunResult) {
+				if string(res.ResultFile) != `{"outcome":"written"}` {
+					t.Errorf("result file = %q, want the bytes written", res.ResultFile)
+				}
+			}},
+		{name: "a reviewer objects", role: session.RoleReviewer,
+			turns: []sessiontest.Turn{{Text: `Here: {"verdict":"object","findings":[{"text":"t","file":"a.go","line":3}]} done`}},
+			check: func(t *testing.T, res session.RunResult) {
+				want := &session.Verdict{Verdict: "object", Findings: []session.Finding{{Text: "t", File: "a.go", Line: 3}}}
+				if !reflect.DeepEqual(res.Verdict, want) {
+					t.Errorf("verdict = %+v, want %+v", res.Verdict, want)
+				}
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.claude.Script(t, tt.script)
+			f.faux.Script(t, tt.turns...)
+			spec := f.spec(t, tt.role)
+			var mu sync.Mutex
+			var accepted []session.RunResult
+			var streamAtAccept string
+			spec.Accept = func(_ context.Context, res session.RunResult) error {
+				data, _ := os.ReadFile(res.StreamPath)
+				mu.Lock()
+				defer mu.Unlock()
+				accepted = append(accepted, res)
+				streamAtAccept = string(data)
+				return nil
+			}
+
+			res, err := f.svc.Run(context.Background(), spec)
+
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if res.Outcome != session.Completed || res.Reason != "" {
+				t.Fatalf("outcome = %s, %q; want completed", res.Outcome, res.Reason)
+			}
+			tt.check(t, res)
+			if _, err := os.Stat(res.StreamPath); err != nil {
+				t.Errorf("stream: %v", err)
+			}
+			if len(accepted) != 1 || accepted[0].ID != res.ID || string(accepted[0].ResultFile) != string(res.ResultFile) ||
+				!reflect.DeepEqual(accepted[0].Verdict, res.Verdict) {
+				t.Errorf("accept saw %+v, want the result once", accepted)
+			}
+			if !strings.Contains(streamAtAccept, `"type":"result"`) {
+				t.Errorf("at the accept the stream was %q, want the process's whole output", streamAtAccept)
+			}
+		})
+	}
+}
+
+func TestRun_ReviewsTheCommitInAFreshContext(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.claude.Script(t, completes)
-	spec := f.spec(t, session.RoleImplementer)
-	var mu sync.Mutex
-	var accepted []session.RunResult
-	var streamAtAccept string
-	spec.Accept = func(_ context.Context, res session.RunResult) error {
-		data, _ := os.ReadFile(res.StreamPath)
-		mu.Lock()
-		defer mu.Unlock()
-		accepted = append(accepted, res)
-		streamAtAccept = string(data)
-		return nil
+	if res := f.run(t, f.spec(t, session.RoleImplementer)); res.Outcome != session.Completed {
+		t.Fatalf("the implementer session: %s, %q; want completed", res.Outcome, res.Reason)
+	}
+	cloneHead := git(t, f.clone(), "rev-parse", "HEAD")
+	cloneStatus := git(t, f.clone(), "status", "--porcelain", "--untracked-files=all")
+	reviewed := f.forkRepo.Head(t)
+	f.forkRepo.AddCommit(t, map[string]string{"README.md": "# changed after the review's commit\n"}, "later")
+	f.faux.Script(t,
+		sessiontest.Turn{ToolCall: &sessiontest.ToolCall{ID: "1", Name: "read_file", Args: `{"path":"README.md"}`}},
+		sessiontest.Turn{Text: `{"verdict":"agree","findings":[]}`})
+	spec := f.spec(t, session.RoleReviewer)
+	spec.Commit, spec.Prompt = reviewed, "review this"
+
+	res := f.run(t, spec)
+
+	if res.Outcome != session.Completed {
+		t.Fatalf("outcome = %s, %q; want completed", res.Outcome, res.Reason)
+	}
+	if res.Verdict == nil || res.Verdict.Verdict != session.VerdictAgree {
+		t.Errorf("verdict = %+v, want agree", res.Verdict)
+	}
+	reqs := f.faux.Requests(t)
+	if len(reqs) != 2 {
+		t.Fatalf("the provider got %d requests, want 2: %+v", len(reqs), reqs)
+	}
+	if want := []sessiontest.Message{{Role: "user", Text: "review this"}}; !reflect.DeepEqual(reqs[0].Messages, want) {
+		t.Errorf("the first request's messages = %+v, want the prompt alone", reqs[0].Messages)
+	}
+	// read_file beside the six navigation tools: a review reads files, and
+	// tools.FileNavigationTools does not name it.
+	gotTools := slices.Sorted(slices.Values(reqs[0].Tools))
+	wantTools := slices.Sorted(slices.Values(append([]string{"read_file"}, tools.FileNavigationTools()...)))
+	if !slices.Equal(gotTools, wantTools) {
+		t.Errorf("the tools offered = %q, want %q", gotTools, wantTools)
+	}
+	var read string
+	for _, m := range reqs[1].Messages {
+		if m.Role == "tool_result" {
+			read += m.Text
+		}
+	}
+	if !strings.Contains(read, "The fake hub's repository.") || strings.Contains(read, "changed after") {
+		t.Errorf("read_file returned %q, want README.md as it is at the commit", read)
+	}
+	if _, err := os.Stat(filepath.Join(f.itemDir(f.item.Number), "review", res.ID)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the review's clone: %v, want it removed", err)
+	}
+	if head, status := git(t, f.clone(), "rev-parse", "HEAD"), git(t, f.clone(), "status", "--porcelain", "--untracked-files=all"); head != cloneHead || status != cloneStatus {
+		t.Errorf("the item's clone is at %s with %q, want it unchanged at %s with %q", head, status, cloneHead, cloneStatus)
 	}
 
-	res, err := f.svc.Run(context.Background(), spec)
-
-	if err != nil {
-		t.Fatalf("Run: %v", err)
+	f.faux.Script(t, sessiontest.Turn{Text: `{"verdict":"agree","findings":[]}`})
+	again := f.spec(t, session.RoleReviewer)
+	again.Prompt = "review again"
+	if res := f.run(t, again); res.Outcome != session.Completed {
+		t.Fatalf("the second review: %s, %q; want completed", res.Outcome, res.Reason)
 	}
-	if res.Outcome != session.Completed || res.Reason != "" {
-		t.Errorf("outcome = %s, %q; want completed", res.Outcome, res.Reason)
-	}
-	if string(res.ResultFile) != `{"outcome":"written"}` {
-		t.Errorf("result file = %q, want the bytes written", res.ResultFile)
-	}
-	if _, err := os.Stat(res.StreamPath); err != nil {
-		t.Errorf("stream: %v", err)
-	}
-	if len(accepted) != 1 || accepted[0].ID != res.ID || string(accepted[0].ResultFile) != string(res.ResultFile) {
-		t.Errorf("accept saw %+v, want the result once", accepted)
-	}
-	if !strings.Contains(streamAtAccept, `"type":"result"`) {
-		t.Errorf("at the accept the stream was %q, want the process's whole output", streamAtAccept)
+	second := f.faux.Requests(t)[len(reqs):]
+	if want := []sessiontest.Message{{Role: "user", Text: "review again"}}; len(second) == 0 || !reflect.DeepEqual(second[0].Messages, want) {
+		t.Errorf("the second review's requests = %+v, want the first to hold its prompt alone", second)
 	}
 }
 
@@ -270,6 +368,10 @@ func TestRun_FailsWithTheReason(t *testing.T) {
 		name   string
 		setup  func(f *fixture)
 		script string
+		// role is the session's, an implementer when empty; a reviewer
+		// answers with turns.
+		role   string
+		turns  []sessiontest.Turn
 		accept error
 		want   string
 		// prefix makes want the start of the reason.
@@ -301,6 +403,12 @@ func TestRun_FailsWithTheReason(t *testing.T) {
 			script: `printf 'x{' > "$(arg result)"` + "\n" + emit(resultLine(false, "done")), want: "no result"},
 		{name: "the accept function refuses",
 			script: completes, accept: errors.New("tasks still open\ndetail"), want: "tasks still open"},
+		{name: "the reviewer gives no verdict object", role: session.RoleReviewer,
+			turns: []sessiontest.Turn{{Text: "looks fine"}}, want: "no verdict"},
+		{name: "the reviewer gives another verdict", role: session.RoleReviewer,
+			turns: []sessiontest.Turn{{Text: `{"verdict":"maybe","findings":[]}`}}, want: "no verdict"},
+		{name: "the reviewer objects without a finding", role: session.RoleReviewer,
+			turns: []sessiontest.Turn{{Text: `{"verdict":"object","findings":[]}`}}, want: "no verdict"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -310,7 +418,12 @@ func TestRun_FailsWithTheReason(t *testing.T) {
 				tt.setup(f)
 			}
 			f.claude.Script(t, tt.script)
-			spec := f.spec(t, session.RoleImplementer)
+			f.faux.Script(t, tt.turns...)
+			role := tt.role
+			if role == "" {
+				role = session.RoleImplementer
+			}
+			spec := f.spec(t, role)
 			var mu sync.Mutex
 			accepts := 0
 			spec.Accept = func(context.Context, session.RunResult) error {
@@ -454,5 +567,120 @@ func TestFlushReports_SendsWhatTheHubDidNotTakeOnce(t *testing.T) {
 				t.Errorf("the session's token is not revoked")
 			}
 		})
+	}
+}
+
+func TestEndItem_EndsTheItemsSessionsAndRemovesItsDirectory(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tests := []struct {
+		name string
+		// end ends an item of f and returns the session it ran, if any.
+		end func(t *testing.T, f *fixture) *session.RunResult
+	}{
+		{"an abandon while a session runs", func(t *testing.T, f *fixture) *session.RunResult {
+			f.claude.Script(t, `echo $$ > "$rec/pid"
+echo '{"type":"system"}'
+exec sleep 30`)
+			spec := f.spec(t, session.RoleImplementer)
+			ran := make(chan session.RunResult, 1)
+			go func() {
+				res, _ := f.svc.Run(ctx, spec)
+				ran <- res
+			}()
+			pid := waitForPID(t, f)
+			if _, err := f.items.Abandon(ctx, f.item.Number, "not wanted"); err != nil {
+				t.Fatalf("Abandon: %v", err)
+			}
+			var res session.RunResult
+			select {
+			case res = <-ran:
+			default:
+				t.Fatal("the abandon returned before the session ended")
+			}
+			if res.Outcome != session.Interrupted {
+				t.Errorf("outcome = %s, %q; want interrupted", res.Outcome, res.Reason)
+			}
+			if !gone(pid) {
+				t.Errorf("the session's process %d remains", pid)
+			}
+			if s, _ := f.hub.Session(res.ID); s.Status != "failed" || s.ErrorMessage != "interrupted" {
+				t.Errorf("hub session = %s, %q; want failed, interrupted", s.Status, s.ErrorMessage)
+			}
+			return &res
+		}},
+		{"done after a completed session", func(t *testing.T, f *fixture) *session.RunResult {
+			it, fork := f.newItem(t)
+			f.claude.Script(t, completes)
+			spec := f.spec(t, session.RoleImplementer)
+			spec.Item, spec.Fork = it.Number, fork
+			res := f.run(t, spec)
+			if res.Outcome != session.Completed {
+				t.Fatalf("outcome = %s, %q; want completed", res.Outcome, res.Reason)
+			}
+			if _, err := os.Stat(f.itemDir(it.Number)); err != nil {
+				t.Fatalf("the item's directory before it is done: %v", err)
+			}
+			for _, to := range []string{item.StateReady, item.StateImplementing, item.StateReviewing, item.StateLanding,
+				item.StateVerifying, item.StatePublishing, item.StateDone} {
+				if _, err := f.items.Transition(ctx, it.Number, to, ""); err != nil {
+					t.Fatalf("Transition to %s: %v", to, err)
+				}
+			}
+			f.item = it
+			return &res
+		}},
+		{"an abandon of an item that never had a session", func(t *testing.T, f *fixture) *session.RunResult {
+			it, _ := f.newItem(t)
+			if _, err := f.items.Abandon(ctx, it.Number, "not wanted"); err != nil {
+				t.Fatalf("Abandon: %v", err)
+			}
+			f.item = it
+			return nil
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.svc.RegisterWith(f.items)
+
+			res := tt.end(t, f)
+
+			if _, err := os.Stat(f.itemDir(f.item.Number)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the item's directory: %v, want it removed", err)
+			}
+			if failed := f.entries(t, "abandon_hook_failed"); len(failed) != 0 {
+				t.Errorf("abandon hooks failed: %+v", failed)
+			}
+			if res != nil {
+				if _, err := os.Stat(res.StreamPath); err != nil {
+					t.Errorf("the session's stream: %v, want it kept", err)
+				}
+			}
+		})
+	}
+}
+
+// waitForPID waits until the fixture's fake claude recorded its process
+// id, and returns it.
+func waitForPID(t *testing.T, f *fixture) int {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if calls := f.claude.Calls(t); len(calls) > 0 && strings.HasSuffix(calls[0].Record("pid"), "\n") {
+			return recordedPID(t, calls[0])
+		}
+	}
+	t.Fatal("the fake claude did not start")
+	return 0
+}
+
+func TestProviderVars_KeepsOnlyTheProvidersVariables(t *testing.T) {
+	t.Parallel()
+	got := session.ProviderVars([]string{"ANTHROPIC_API_KEY=a", "OPENROUTER_API_KEY=o=x", "OLLAMA_HOST=h",
+		"HOME=/home/d", "PATH=/bin", "MY_ANTHROPIC_KEY=no", "AWS_SECRET_ACCESS_KEY=s", "broken"})
+	want := map[string]string{"ANTHROPIC_API_KEY": "a", "OPENROUTER_API_KEY": "o=x", "OLLAMA_HOST": "h"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ProviderVars = %v, want %v", got, want)
 	}
 }

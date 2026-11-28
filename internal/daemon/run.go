@@ -253,9 +253,12 @@ func (d *Daemon) open() error {
 	d.sessions = session.NewService(session.Deps{
 		Store: st, Log: log, Hub: d.hub, Items: d.items, Inbox: d.inbox, Users: d.users,
 		Roles: d.cfg.Roles, Dir: d.cfg.Sessions.Dir, Streams: filepath.Join(filepath.Dir(d.cfg.Store.Path), "streams"),
-		Stall: d.cfg.Sessions.Stall, Clock: d.clock(), Logger: d.stderr,
+		Stall: d.cfg.Sessions.Stall, MaxTokens: d.cfg.Sessions.MaxTokens, Git: d.runner,
+		Clock: d.clock(), Logger: d.stderr,
 	})
 	d.sessions.Mount(d.api)
+	// An item that is abandoned or done keeps no session and no directory.
+	d.sessions.RegisterWith(d.items)
 	return nil
 }
 

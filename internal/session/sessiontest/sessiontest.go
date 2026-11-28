@@ -23,10 +23,20 @@ func IsHelper() bool { return len(os.Args) > 1 && os.Args[1] == session.HelperAr
 
 // Main runs the session helper when the test binary was started as one,
 // and m's tests otherwise. A package whose tests start the helper calls it
-// from its TestMain.
+// from its TestMain. A helper whose environment names a Faux's directory
+// runs its reviews on that scripted provider.
 func Main(m *testing.M) {
 	if IsHelper() {
-		os.Exit(session.HelperMain(os.Stdin, os.Stdout, os.Stderr))
+		var opts []session.HelperOption
+		if dir := os.Getenv(FauxEnv); dir != "" {
+			client, err := fauxClient(dir)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			opts = append(opts, session.WithProviderClient(client))
+		}
+		os.Exit(session.HelperMain(os.Stdin, os.Stdout, os.Stderr, opts...))
 	}
 	os.Exit(m.Run())
 }
@@ -54,15 +64,17 @@ func Bin(t testing.TB, scripts map[string]string) string {
 }
 
 // Env is the test process's environment with PATH set to path: the
-// environment a helper is started with in a test.
+// environment a helper is started with in a test. A helper built with the
+// race detector exits at once rather than a second after its command, so
+// that it does not look stalled.
 func Env(path string) []string {
 	env := []string{"PATH=" + path}
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "PATH=") {
+		if !strings.HasPrefix(kv, "PATH=") && !strings.HasPrefix(kv, "GORACE=") {
 			env = append(env, kv)
 		}
 	}
-	return env
+	return append(env, "GORACE=atexit_sleep_ms=0")
 }
 
 // PathWith is the test process's PATH with dirs in front of it.

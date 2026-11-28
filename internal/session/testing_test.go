@@ -10,11 +10,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
@@ -95,7 +98,8 @@ func (b *syncBuffer) String() string {
 // fixture is a session service over a copy of the store template and a
 // fake hub holding the workspace demo, an item of demo and the item's
 // fork with a repository of its own. Sessions are unisolated, the helper
-// being this test binary, and the claude they run is a fake.
+// being this test binary, the claude they run is a fake and their reviews
+// run on a scripted provider.
 type fixture struct {
 	hub      *hubtest.Hub
 	store    *store.Store
@@ -107,13 +111,16 @@ type fixture struct {
 	fork     string
 	forkRepo *hubtest.Repository
 	claude   *sessiontest.Claude
+	faux     *sessiontest.Faux
 	svc      *session.Service
 	dir      string
 	clock    *clock
 	logged   *syncBuffer
 }
 
-func newFixture(t *testing.T) *fixture {
+// newFixture is a fixture whose service is built from the dependencies
+// after each of opts changed them.
+func newFixture(t *testing.T, opts ...func(*session.Deps)) *fixture {
 	t.Helper()
 	ctx := context.Background()
 	h := hubtest.New(t)
@@ -142,22 +149,67 @@ func newFixture(t *testing.T) *fixture {
 	forkRepo := h.AddWorkspace(t, hubtest.Workspace{Slug: fork, Kind: "fork"})
 
 	claude := sessiontest.NewClaude(t)
+	fx := sessiontest.NewFaux(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	users := session.NewUserRunner("", exe, session.WithGrace(grace),
-		session.WithHelperEnv(sessiontest.Env(sessiontest.PathWith(claude.Bin()))))
+		session.WithHelperEnv(append(sessiontest.Env(sessiontest.PathWith(claude.Bin())), fx.Env())))
+	git := &command.Runner{}
+	git.SetIdentity(users.Identity())
 	f := &fixture{
 		hub: h, store: st, storeDir: filepath.Dir(path), log: log, inbox: in, items: items, item: it,
-		fork: fork, forkRepo: forkRepo, claude: claude, dir: t.TempDir(), clock: c, logged: &syncBuffer{},
+		fork: fork, forkRepo: forkRepo, claude: claude, faux: fx, dir: t.TempDir(), clock: c, logged: &syncBuffer{},
 	}
-	f.svc = session.NewService(session.Deps{
+	deps := session.Deps{
 		Store: st, Log: log, Hub: hub.New(h.URL(), worker, approver), Items: items, Inbox: in, Users: users,
 		Roles: roles, Dir: f.dir, Streams: filepath.Join(f.storeDir, "streams"), Stall: 30 * time.Minute,
+		Git: git, Environ: func() []string { return []string{"ANTHROPIC_API_KEY=test-key", "PATH=/nowhere"} },
 		Clock: c.Now, Logger: f.logged,
-	})
+	}
+	for _, opt := range opts {
+		opt(&deps)
+	}
+	f.svc = session.NewService(deps)
 	return f
+}
+
+// newItem is another item of demo, with its fork.
+func (f *fixture) newItem(t *testing.T) (item.Item, string) {
+	t.Helper()
+	it, err := f.items.Create(context.Background(), item.NewItem{Workspace: "demo", Text: "Another item"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork := fmt.Sprintf("demo--i%d", it.Number)
+	f.hub.AddWorkspace(t, hubtest.Workspace{Slug: fork, Kind: "fork"})
+	return it, fork
+}
+
+// itemDir is the directory of the item n under sessions.dir.
+func (f *fixture) itemDir(n int64) string { return filepath.Join(f.dir, "items", fmt.Sprint(n)) }
+
+// gone waits until no process has the id pid, and reports whether that
+// happened within two seconds.
+func gone(pid int) bool {
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if syscall.Kill(pid, 0) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// recordedPID is the process id a fake claude's script wrote to
+// "$rec/pid".
+func recordedPID(t *testing.T, call sessiontest.Call) int {
+	t.Helper()
+	pid, err := strconv.Atoi(strings.TrimSpace(call.Record("pid")))
+	if err != nil {
+		t.Fatalf("the fake claude recorded no process id: %v", err)
+	}
+	return pid
 }
 
 // spec is a session of role for the fixture's item on the branch item-<N>,

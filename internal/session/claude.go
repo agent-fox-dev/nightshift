@@ -220,9 +220,10 @@ func (r *run) runClaude(ctx context.Context) (outcome, reason string) {
 		return Failed, r.reasonOf(err)
 	}
 	r.usage = st.usage()
+	if outcome, reason, ok := r.bounded(st); ok {
+		return outcome, reason
+	}
 	switch {
-	case st.outcome.Ended:
-		return Interrupted, "interrupted"
 	case st.result != nil && st.result.IsError:
 		if line := r.reason(st.result.Result); line != "" {
 			return Failed, line

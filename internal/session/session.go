@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
@@ -134,6 +136,14 @@ type Deps struct {
 	// Stall is how long a session may write nothing; zero is
 	// config.DefaultStall.
 	Stall time.Duration
+	// MaxTokens is how many tokens a session may use; zero is
+	// config.DefaultMaxTokens.
+	MaxTokens int64
+	// Git runs the git of a reviewer's clone as the session user.
+	Git *command.Runner
+	// Environ is the daemon's environment, whose provider variables a
+	// reviewer gets; nil is os.Environ.
+	Environ func() []string
 	// Clock is the time of the sessions' start and end; nil is time.Now.
 	Clock func() time.Time
 	// Logger receives what the service cannot report otherwise; nil
@@ -147,6 +157,9 @@ type Service struct {
 	db *sql.DB
 	// flushing makes the reports of the hub go out one sender at a time.
 	flushing sync.Mutex
+	// mu guards running, the sessions running for each item.
+	mu      sync.Mutex
+	running map[int64]map[*run]struct{}
 }
 
 // NewService returns a service running sessions with d.
@@ -160,7 +173,13 @@ func NewService(d Deps) *Service {
 	if d.Stall <= 0 {
 		d.Stall = config.DefaultStall
 	}
-	return &Service{d: d, db: d.Store.DB()}
+	if d.MaxTokens <= 0 {
+		d.MaxTokens = config.DefaultMaxTokens
+	}
+	if d.Environ == nil {
+		d.Environ = os.Environ
+	}
+	return &Service{d: d, db: d.Store.DB(), running: map[int64]map[*run]struct{}{}}
 }
 
 func init() {
@@ -221,6 +240,10 @@ type run struct {
 	prompt     string
 	usage      Usage
 	res        RunResult
+	// cancel ends the session's context, and done is closed once the
+	// session has ended and its end is recorded.
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // Run runs the session spec asks for until it ends, and returns how it
@@ -231,16 +254,95 @@ func (s *Service) Run(ctx context.Context, spec Spec) (RunResult, error) {
 	if err != nil {
 		return RunResult{}, err
 	}
-	r := &run{s: s, spec: spec, id: id, started: s.now()}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	r := &run{s: s, spec: spec, id: id, started: s.now(), cancel: cancel, done: make(chan struct{})}
 	r.res = RunResult{ID: id, StreamPath: s.streamPath(id)}
+	s.track(r)
+	defer s.untrack(r)
 	outcome, reason := Failed, ""
 	if err := r.start(ctx); err != nil {
 		reason = r.reasonOf(err)
 	} else {
 		outcome, reason = r.work(ctx)
 	}
+	// A session ended by an interrupt, or by its caller, did not fail,
+	// wherever it was when that came.
+	if outcome != Completed && ctx.Err() != nil {
+		outcome, reason = Interrupted, "interrupted"
+	}
 	r.end(ctx, outcome, reason)
 	return r.res, nil
+}
+
+// track records r as a running session of its item.
+func (s *Service) track(r *run) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running[r.spec.Item] == nil {
+		s.running[r.spec.Item] = map[*run]struct{}{}
+	}
+	s.running[r.spec.Item][r] = struct{}{}
+}
+
+// untrack records that r has ended.
+func (s *Service) untrack(r *run) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.running[r.spec.Item], r)
+	if len(s.running[r.spec.Item]) == 0 {
+		delete(s.running, r.spec.Item)
+	}
+	close(r.done)
+}
+
+// Interrupt ends the running sessions of the item n, each recorded as
+// interrupted and reported to the hub as failed with "interrupted", and
+// waits until their ends are recorded or ctx ends.
+func (s *Service) Interrupt(ctx context.Context, n int64) error {
+	s.mu.Lock()
+	var runs []*run
+	for r := range s.running[n] {
+		r.cancel()
+		runs = append(runs, r)
+	}
+	s.mu.Unlock()
+	for _, r := range runs {
+		select {
+		case <-r.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// EndItem ends the item n's running sessions, as Interrupt does, then
+// removes the item's directory, its clone and its sessions' files, as the
+// session user. The streams of its sessions are kept.
+func (s *Service) EndItem(ctx context.Context, n int64) error {
+	if err := s.Interrupt(ctx, n); err != nil {
+		return err
+	}
+	if s.d.Dir == "" || n <= 0 {
+		return nil
+	}
+	return s.d.Users.RemoveAll(ctx, s.itemDir(n))
+}
+
+// RegisterWith makes items end an item's sessions and remove its
+// directory when the item is abandoned, before the abandon goes on, or
+// once it is done.
+func (s *Service) RegisterWith(items *item.Service) {
+	items.OnAbandon("sessions", func(ctx context.Context, it item.Item) error {
+		return s.EndItem(ctx, it.Number)
+	})
+	items.OnChange(func(ctx context.Context, before, after item.Item) error {
+		if after.State != item.StateDone || before.State == item.StateDone {
+			return nil
+		}
+		return s.EndItem(ctx, after.Number)
+	})
 }
 
 // start reads the item, makes the prompt, registers the session on the
@@ -312,12 +414,6 @@ func (r *run) work(ctx context.Context) (outcome, reason string) {
 		return r.review(ctx)
 	}
 	return r.runClaude(ctx)
-}
-
-// review runs a reviewer session. Reviews do not run in this version of
-// the service yet.
-func (r *run) review(context.Context) (outcome, reason string) {
-	return Failed, "reviewer sessions cannot run yet"
 }
 
 // sessionEvent is the data of session.started and session.ended.
