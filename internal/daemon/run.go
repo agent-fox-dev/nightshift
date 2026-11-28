@@ -105,6 +105,9 @@ type Env struct {
 	// ClaudeTimeout bounds claude --version in the sessions start check;
 	// zero means 30 seconds.
 	ClaudeTimeout time.Duration
+	// HelperOptions are given to the session helper when Run runs as one,
+	// so that a test runs its reviews on a scripted provider.
+	HelperOptions []session.HelperOption
 }
 
 // Run runs the daemon with the command-line arguments args (without the
@@ -120,7 +123,7 @@ func Run(args []string, env Env) int {
 		if stdin == nil {
 			stdin = os.Stdin
 		}
-		return session.HelperMain(stdin, env.Stdout, env.Stderr)
+		return session.HelperMain(stdin, env.Stdout, env.Stderr, env.HelperOptions...)
 	}
 	fs := flag.NewFlagSet("nightshiftd", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)

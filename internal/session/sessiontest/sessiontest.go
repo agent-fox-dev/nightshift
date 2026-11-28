@@ -27,18 +27,29 @@ func IsHelper() bool { return len(os.Args) > 1 && os.Args[1] == session.HelperAr
 // runs its reviews on that scripted provider.
 func Main(m *testing.M) {
 	if IsHelper() {
-		var opts []session.HelperOption
-		if dir := os.Getenv(FauxEnv); dir != "" {
-			client, err := fauxClient(dir)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			opts = append(opts, session.WithProviderClient(client))
+		opts, err := HelperOptions()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
 		}
 		os.Exit(session.HelperMain(os.Stdin, os.Stdout, os.Stderr, opts...))
 	}
 	os.Exit(m.Run())
+}
+
+// HelperOptions are the options of a helper started by a test: the
+// scripted provider of the Faux whose directory its environment names, or
+// none.
+func HelperOptions() ([]session.HelperOption, error) {
+	dir := os.Getenv(FauxEnv)
+	if dir == "" {
+		return nil, nil
+	}
+	client, err := fauxClient(dir)
+	if err != nil {
+		return nil, err
+	}
+	return []session.HelperOption{session.WithProviderClient(client)}, nil
 }
 
 // WriteBin writes each script of scripts, by name, into dir as an

@@ -134,6 +134,11 @@ type Scheduler struct {
 	guards  []namedGuard
 	// stepping holds each item's running step.
 	stepping map[int64]stepRun
+	// stepEnds counts the steps that returned, and endedAt is the count at
+	// the return of each item's last step, so that a pass does not call a
+	// step again on an item it listed before that step changed it.
+	stepEnds uint64
+	endedAt  map[int64]uint64
 	// pausedItems and pausedWorkspaces are the pause flags as the store
 	// holds them; onPause and onResume are the hooks of a hold and a
 	// release.
@@ -195,7 +200,7 @@ func New(c Config) (*Scheduler, error) {
 	base, stop := context.WithCancel(context.Background())
 	s := &Scheduler{
 		c: c, db: c.Store.DB(), base: base, stop: stop, wake: make(chan struct{}, 1),
-		stepFns: map[string]StepFunc{}, stepping: map[int64]stepRun{}, answers: map[answerKey]inbox.Handler{},
+		stepFns: map[string]StepFunc{}, stepping: map[int64]stepRun{}, endedAt: map[int64]uint64{}, answers: map[answerKey]inbox.Handler{},
 	}
 	if err := s.loadPauses(context.Background()); err != nil {
 		stop()
@@ -329,6 +334,9 @@ func (s *Scheduler) pass(ctx context.Context) {
 	if available {
 		s.flush()
 	}
+	s.mu.Lock()
+	listed := s.stepEnds
+	s.mu.Unlock()
 	items, err := s.c.Items.List(ctx, item.Filter{})
 	if err != nil {
 		if ctx.Err() == nil {
@@ -340,7 +348,7 @@ func (s *Scheduler) pass(ctx context.Context) {
 	for _, it := range items {
 		byNumber[it.Number] = it
 	}
-	s.callSteps(items)
+	s.callSteps(items, listed)
 	s.startRequests(ctx, byNumber, available)
 }
 
@@ -358,8 +366,10 @@ func (s *Scheduler) flush() {
 
 // callSteps calls, each in a goroutine of its own, the step of every item
 // whose state has one, that waits on no decision, that no pause holds and
-// whose step does not run.
-func (s *Scheduler) callSteps(items []item.Item) {
+// whose step does not run. An item whose step returned after the items
+// were listed, when listed steps had returned, is left to the next pass: the
+// step may have changed it, and the list shows it as it was before.
+func (s *Scheduler) callSteps(items []item.Item, listed uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.base.Err() != nil {
@@ -373,6 +383,10 @@ func (s *Scheduler) callSteps(items []item.Item) {
 		if _, ok := s.stepping[it.Number]; ok {
 			continue
 		}
+		if s.endedAt[it.Number] > listed {
+			continue
+		}
+		delete(s.endedAt, it.Number)
 		ctx, cancel := context.WithCancel(s.base)
 		run := stepRun{cancel: cancel, done: make(chan struct{})}
 		s.stepping[it.Number] = run
@@ -381,6 +395,8 @@ func (s *Scheduler) callSteps(items []item.Item) {
 				cancel()
 				s.mu.Lock()
 				delete(s.stepping, it.Number)
+				s.stepEnds++
+				s.endedAt[it.Number] = s.stepEnds
 				s.mu.Unlock()
 				close(run.done)
 			}()

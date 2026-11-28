@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
@@ -288,5 +290,81 @@ func TestRunSession_StartsNothingWhileTheHubIsUnavailable(t *testing.T) {
 	waitFor(t, "the waiting sessions start", func() bool { return len(f.runner.started()) == 3 })
 	if got := f.runner.started(); !slices.Equal(slices.Sorted(slices.Values(got[1:])), []int64{y.Number, z.Number}) {
 		t.Errorf("the sessions of %v started, want X's, then Y's and Z's", got)
+	}
+}
+
+// stalledItems is an item service whose next List, once stalled, reads the
+// items and then waits until it is released before it answers.
+type stalledItems struct {
+	sched.Items
+	mu              sync.Mutex
+	listed, release chan struct{}
+}
+
+func (s *stalledItems) stallNext(listed, release chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listed, s.release = listed, release
+}
+
+func (s *stalledItems) List(ctx context.Context, f item.Filter) ([]item.Item, error) {
+	items, err := s.Items.List(ctx, f)
+	s.mu.Lock()
+	listed, release := s.listed, s.release
+	s.listed, s.release = nil, nil
+	s.mu.Unlock()
+	if listed != nil {
+		close(listed)
+		<-release
+	}
+	return items, err
+}
+
+func TestPass_LeavesAnItemWhoseStepReturnedAfterTheListToTheNextPass(t *testing.T) {
+	t.Parallel()
+	var items *stalledItems
+	f := newFixture(t, 1, func(c *sched.Config) {
+		items = &stalledItems{Items: c.Items}
+		c.Items = items
+	})
+	it := f.in(t, item.StateReady)
+	var calls atomic.Int32
+	moveOn := make(chan struct{})
+	f.sched.RegisterStep(item.StateReady, func(ctx context.Context, got item.Item) error {
+		calls.Add(1)
+		<-moveOn
+		_, err := f.items.Transition(ctx, got.Number, item.StateImplementing, "")
+		return err
+	})
+	f.sched.Pass(t.Context())
+	if calls.Load() == 0 {
+		f.passUntil(t, "the step is called", func() bool { return calls.Load() == 1 })
+	}
+
+	// A pass lists the item as ready while its step runs; the step moves it
+	// on and returns before that pass looks at the steps.
+	listed, release := make(chan struct{}), make(chan struct{})
+	items.stallNext(listed, release)
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		f.sched.Pass(t.Context())
+	}()
+	<-listed
+	close(moveOn)
+	for deadline := time.Now().Add(5 * time.Second); f.sched.Stepping(it.Number); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the step did not return within 5s")
+		}
+	}
+	close(release)
+	<-passed
+	f.sched.Pass(t.Context())
+
+	if got := calls.Load(); got != 1 {
+		t.Errorf("the step of ready was called %d times, want once: the item had moved on to implementing", got)
+	}
+	if state := f.get(t, it.Number).State; state != item.StateImplementing {
+		t.Errorf("the item is %s, want implementing", state)
 	}
 }

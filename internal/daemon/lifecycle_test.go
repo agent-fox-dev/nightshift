@@ -41,7 +41,12 @@ var helperEnv []string
 func TestMain(m *testing.M) {
 	// The daemon starts the test binary as its session helper.
 	if len(os.Args) > 1 && os.Args[1] == session.HelperArg {
-		os.Exit(daemon.Run(os.Args[1:], daemon.Env{Stdout: os.Stdout, Stderr: os.Stderr}))
+		opts, err := sessiontest.HelperOptions()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(daemon.Run(os.Args[1:], daemon.Env{Stdout: os.Stdout, Stderr: os.Stderr, HelperOptions: opts}))
 	}
 	bin, err := os.MkdirTemp("", "nightshift-bin-")
 	if err == nil {
