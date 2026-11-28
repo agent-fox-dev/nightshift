@@ -77,12 +77,32 @@ bin/nightshift workspace show demo
 
 `git` and `sh` must be installed on the daemon's machine.
 
+## Work items and the inbox
+
+Every piece of work is a work item with a number, a state and a thread you
+can read: typed as text, imported from an issue of the forge, or imported
+as an active spec package of the default branch.
+
+```sh
+bin/nightshift item new demo --text "Add a greeting endpoint"
+bin/nightshift item import demo --issue 7
+bin/nightshift item list
+```
+
+Where nightshift cannot go on by itself it asks you through a decision with
+fixed options, which waits in the inbox until you answer it; nothing is
+decided for you. `nightshift inbox` shows the decisions waiting for you
+(`Action`) and the threads with something new (`Unread`); `nightshift
+decide <id> --option <key>` answers one, and `nightshift watch` follows
+what happens. Set `[notify] command` to be told when you are needed
+([docs/configuration.md](docs/configuration.md)).
+
 ## Documentation
 
 - [docs/cli.md](docs/cli.md): both programs, their flags, exit codes and signals
 - [docs/configuration.md](docs/configuration.md): the configuration file and the start checks
 - [docs/api.md](docs/api.md): the HTTP API
-- [docs/architecture.md](docs/architecture.md): packages, the start sequence, workspaces and extension points
+- [docs/architecture.md](docs/architecture.md): packages, the start sequence, work items and the inbox, workspaces and extension points
 - [docs/adr/](docs/adr/): the decisions the code follows
 
 ## Development
