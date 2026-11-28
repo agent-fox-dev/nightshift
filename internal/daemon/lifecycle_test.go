@@ -23,6 +23,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
@@ -47,6 +48,10 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		os.Exit(daemon.Run(os.Args[1:], daemon.Env{Stdout: os.Stdout, Stderr: os.Stderr, HelperOptions: opts}))
+	}
+	// The daemon starts the test binary to activate an approved package.
+	if len(os.Args) > 1 && os.Args[1] == plan.ActivateArg {
+		os.Exit(daemon.Run(os.Args[1:], daemon.Env{Stdout: os.Stdout, Stderr: os.Stderr}))
 	}
 	bin, err := os.MkdirTemp("", "nightshift-bin-")
 	if err == nil {

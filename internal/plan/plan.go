@@ -61,6 +61,9 @@ func init() {
 		// The findings of the person are numbered per item, also once the
 		// planner was given them and they are pending no longer.
 		`ALTER TABLE plans ADD COLUMN person_findings INTEGER NOT NULL DEFAULT 0`,
+		// A plan that came back to the person after it was approved says so
+		// in its decision, with or without further evidence.
+		`ALTER TABLE plans ADD COLUMN reopened INTEGER NOT NULL DEFAULT 0`,
 	)
 }
 
@@ -202,6 +205,9 @@ type Plan struct {
 	Decision int64
 	Answer   *Answer
 	Evidence []Evidence
+	// Reopened is whether the plan came back to the person after it was
+	// approved, until they answer again.
+	Reopened bool
 }
 
 // SessionRunner asks for a session and waits for its end; the scheduler
@@ -304,9 +310,9 @@ func read(ctx context.Context, q querier, n int64) (Plan, error) {
 	var number int
 	var findings, pending, parts, answer, evidence string
 	err := q.QueryRowContext(ctx, `SELECT requested, no_plan_approval, number, package_dir, head, phase, round, verdict,
-			findings, pending, parts, decision, answer, evidence, person_findings FROM plans WHERE item = ?`, n).
+			findings, pending, parts, decision, answer, evidence, person_findings, reopened FROM plans WHERE item = ?`, n).
 		Scan(&p.Requested, &p.NoPlanApproval, &number, &p.PackageDir, &p.Head, &p.Phase, &p.Round, &p.Verdict,
-			&findings, &pending, &parts, &p.Decision, &answer, &evidence, &p.PersonFindings)
+			&findings, &pending, &parts, &p.Decision, &answer, &evidence, &p.PersonFindings, &p.Reopened)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
 	}
@@ -381,15 +387,16 @@ func write(ctx context.Context, tx *event.Tx, workspace string, p Plan) error {
 		answer = string(raw)
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO plans (item, workspace, requested, no_plan_approval, number, package_dir, head, phase,
-			round, verdict, findings, pending, parts, decision, answer, evidence, person_findings)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			round, verdict, findings, pending, parts, decision, answer, evidence, person_findings, reopened)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (item) DO UPDATE SET workspace = excluded.workspace, requested = excluded.requested,
 			no_plan_approval = excluded.no_plan_approval, number = excluded.number, package_dir = excluded.package_dir,
 			head = excluded.head, phase = excluded.phase, round = excluded.round, verdict = excluded.verdict,
 			findings = excluded.findings, pending = excluded.pending, parts = excluded.parts, decision = excluded.decision,
-			answer = excluded.answer, evidence = excluded.evidence, person_findings = excluded.person_findings`,
+			answer = excluded.answer, evidence = excluded.evidence, person_findings = excluded.person_findings,
+			reopened = excluded.reopened`,
 		p.Item, workspace, p.Requested, p.NoPlanApproval, number, p.PackageDir, p.Head, p.Phase, p.Round, p.Verdict,
-		lists[0], lists[1], lists[2], p.Decision, answer, lists[3], p.PersonFindings)
+		lists[0], lists[1], lists[2], p.Decision, answer, lists[3], p.PersonFindings, p.Reopened)
 	if err != nil {
 		return fmt.Errorf("item %d: storing its plan: %w", p.Item, err)
 	}

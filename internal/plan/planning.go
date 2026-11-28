@@ -26,7 +26,8 @@ const stepPlan = "plan"
 // reviewer's session, and in PhaseRevise the planner's revision that
 // answers the findings. In PhaseEnded the item moves on: to the person
 // where the plan needs their approval or the reviewer objected to the
-// end. While the hub is not available it does nothing.
+// end, and to ready, its package activated, where it needs none and the
+// reviewer agreed. While the hub is not available it does nothing.
 func (s *Service) StepPlanning(ctx context.Context, it item.Item) error {
 	if it.State != item.StatePlanning || !s.hub.Available(hub.Worker) {
 		return nil
@@ -65,22 +66,43 @@ func (s *Service) StepPlanning(ctx context.Context, it item.Item) error {
 	return nil
 }
 
-// reasonForApproval is the reason of the move to awaiting_approval of an
-// item whose plan goes before the person.
-const reasonForApproval = "plan ready for approval"
+const (
+	// reasonForApproval is the reason of the move to awaiting_approval of
+	// an item whose plan goes before the person.
+	reasonForApproval = "plan ready for approval"
+	// reasonAtCreation is the reason of the move to ready of an item whose
+	// plan needs no approval, and what its thread says of the approval.
+	reasonAtCreation = "plan approved at creation"
+)
 
 // ended is the step of a plan whose rounds are over, for which no session
 // is asked. A plan that needs the person's approval, and any plan the
 // reviewer objected to the end, goes before the person: the item moves to
-// awaiting_approval, whose step opens the plan decision.
+// awaiting_approval, whose step opens the plan decision. A plan that
+// needs no approval and that the reviewer agreed to waits for no one: its
+// package is activated as an approval activates it, and the item is
+// ready. A package that cannot be activated as it is goes before the
+// person all the same, with the failure.
+//
+// A daemon that died between the push of the activation and the item's
+// move finds the package active at its next call and only moves the item.
 func (s *Service) ended(ctx context.Context, it item.Item, p Plan) error {
 	if (it.PlanApproval && !p.NoPlanApproval) || p.Verdict != session.VerdictAgree {
 		_, err := s.items.Transition(ctx, it.Number, item.StateAwaitingApproval, reasonForApproval)
 		return err
 	}
-	// A plan that needs no approval and that the reviewer agreed to waits
-	// for no one.
-	return nil
+	act, err := s.activate(ctx, it, p)
+	if err != nil {
+		return err
+	}
+	if act.Refused {
+		return s.activationFailed(ctx, it, act.Output)
+	}
+	rec, err := s.changes.Get(ctx, it.Number)
+	if err != nil {
+		return err
+	}
+	return s.approved(ctx, it, reasonAtCreation+": "+rec.ChangeURL, reasonAtCreation)
 }
 
 // draft is the step of a plan with no accepted package. A branch that

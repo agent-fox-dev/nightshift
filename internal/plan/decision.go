@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/session"
@@ -125,9 +126,11 @@ func (s *Service) prepare(ctx context.Context, n int64) error {
 // stored it carries the answer out; with no decision open for the plan it
 // opens one; otherwise the person has not answered yet, and it does
 // nothing. A decision that was closed without an answer is forgotten, and
-// the person is asked again.
+// the person is asked again. While the hub is not available it does
+// nothing: a decision shows what the hub says of the plan's paths, and
+// every answer ends in a request to it.
 func (s *Service) StepAwaiting(ctx context.Context, it item.Item) error {
-	if it.State != item.StateAwaitingApproval {
+	if it.State != item.StateAwaitingApproval || !s.hub.Available(hub.Worker) {
 		return nil
 	}
 	p, err := s.Get(ctx, it.Number)
@@ -173,9 +176,9 @@ func (s *Service) StepAwaiting(ctx context.Context, it item.Item) error {
 
 // ask opens the plan decision of it, with what the plan p holds as its
 // evidence, and records it with the plan. approve is recommended for a
-// plan the reviewer agreed to; revise for one it objected to the end and
-// for one that comes back with further evidence, such as an activation
-// that failed. An open plan decision the plan does not know of, which a
+// plan the reviewer agreed to; revise for one it objected to the end, for
+// one that comes back with further evidence, such as an activation that
+// failed, and for one that was re-opened after its approval. An open plan decision the plan does not know of, which a
 // daemon that died after opening it left, is taken as the plan's. When
 // the evidence cannot be built, nothing is opened.
 func (s *Service) ask(ctx context.Context, it item.Item, p Plan) error {
@@ -192,7 +195,7 @@ func (s *Service) ask(ctx context.Context, it item.Item, p Plan) error {
 			return err
 		}
 		recommended := OptionApprove
-		if p.Verdict != session.VerdictAgree || len(p.Evidence) > 0 {
+		if p.Verdict != session.VerdictAgree || len(p.Evidence) > 0 || p.Reopened {
 			recommended = OptionRevise
 		}
 		d, err := s.inbox.Open(ctx, inbox.OpenRequest{
@@ -393,14 +396,14 @@ func (s *Service) approved(ctx context.Context, it item.Item, text, reason strin
 }
 
 // settled stores that the answer to the plan decision of it was carried
-// out: the plan holds no answer, no decision and no further evidence,
-// after change, when not nil, altered it.
+// out: the plan holds no answer, no decision and no further evidence, and
+// is re-opened no longer, after change, when not nil, altered it.
 func (s *Service) settled(ctx context.Context, it item.Item, change func(p *Plan)) error {
 	_, err := s.update(ctx, it, func(_ *event.Tx, p *Plan) error {
 		if change != nil {
 			change(p)
 		}
-		p.Answer, p.Decision, p.Evidence = nil, 0, nil
+		p.Answer, p.Decision, p.Evidence, p.Reopened = nil, 0, nil, false
 		return nil
 	})
 	return err

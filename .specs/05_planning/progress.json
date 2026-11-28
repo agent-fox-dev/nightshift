@@ -3,7 +3,7 @@
   "spec_id": "05",
   "spec_name": "planning",
   "schema_version": 3,
-  "updated_at": "2026-11-28T23:01:54Z",
+  "updated_at": "2026-11-28T23:23:30Z",
   "tasks": [
     {
       "id": 1,
@@ -904,7 +904,111 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/plan:TestSteps_ReadyAnAgreedPlanThatNeedsNoApprovalAndAskThePersonOtherwise",
+              "failed": {
+                "at": "2026-11-28T23:08:00Z",
+                "tree": "ce0bf7acd4a3f4eef0d13d38f803691212e8118b"
+              },
+              "passed": {
+                "at": "2026-11-28T23:23:26Z",
+                "tree": "5ee92d5a652d63b6f93191076168867cc4d7a177"
+              }
+            },
+            {
+              "test": "./internal/plan:TestSteps_AskThePersonWhenAPlanThatNeedsNoApprovalCannotBeActivated",
+              "failed": {
+                "at": "2026-11-28T23:08:00Z",
+                "tree": "ce0bf7acd4a3f4eef0d13d38f803691212e8118b"
+              },
+              "passed": {
+                "at": "2026-11-28T23:23:26Z",
+                "tree": "5ee92d5a652d63b6f93191076168867cc4d7a177"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/plan:TestSteps_ReadyAnAgreedPlanThatNeedsNoApprovalAndAskThePersonOtherwise",
+              "failed": {
+                "at": "2026-11-28T23:08:00Z",
+                "tree": "ce0bf7acd4a3f4eef0d13d38f803691212e8118b"
+              },
+              "passed": {
+                "at": "2026-11-28T23:23:26Z",
+                "tree": "5ee92d5a652d63b6f93191076168867cc4d7a177"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/plan:TestReopen_AsksThePersonAgainWithTheFirstEvidenceAndWhatIsAdded",
+              "failed": {
+                "at": "2026-11-28T23:08:00Z",
+                "tree": "ce0bf7acd4a3f4eef0d13d38f803691212e8118b"
+              },
+              "passed": {
+                "at": "2026-11-28T23:23:26Z",
+                "tree": "5ee92d5a652d63b6f93191076168867cc4d7a177"
+              }
+            },
+            {
+              "test": "./internal/plan:TestReopen_RefusesAnItemWithoutAKeptPackageOrInAStateThatDoesNotAllowIt",
+              "failed": {
+                "at": "2026-11-28T23:08:00Z",
+                "tree": "ce0bf7acd4a3f4eef0d13d38f803691212e8118b"
+              },
+              "passed": {
+                "at": "2026-11-28T23:23:26Z",
+                "tree": "5ee92d5a652d63b6f93191076168867cc4d7a177"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./internal/plan:TestService_ContinuesAPlanFromTheStoreAfterARestart",
+              "failed": {
+                "at": "2026-11-28T23:08:00Z",
+                "tree": "ce0bf7acd4a3f4eef0d13d38f803691212e8118b"
+              },
+              "passed": {
+                "at": "2026-11-28T23:23:26Z",
+                "tree": "5ee92d5a652d63b6f93191076168867cc4d7a177"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.5",
+          "tests": [
+            {
+              "test": "./internal/plan:TestSteps_DoNothingWhileTheHubIsNotAvailable",
+              "failed": {
+                "at": "2026-11-28T23:08:00Z",
+                "tree": "ce0bf7acd4a3f4eef0d13d38f803691212e8118b"
+              },
+              "passed": {
+                "at": "2026-11-28T23:23:26Z",
+                "tree": "5ee92d5a652d63b6f93191076168867cc4d7a177"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 7,

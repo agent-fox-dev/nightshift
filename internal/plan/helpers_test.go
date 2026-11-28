@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -75,6 +76,8 @@ type fakeSessions struct {
 	requests []sched.Request
 	results  []session.RunResult
 	script   []func(req sched.Request) (session.RunResult, error)
+	// otherwise answers a request nothing is scripted for, when set.
+	otherwise func(req sched.Request) (session.RunResult, error)
 }
 
 // then scripts the next session asked for.
@@ -95,6 +98,8 @@ func (s *fakeSessions) RunSession(ctx context.Context, req sched.Request) (sessi
 	var run func(sched.Request) (session.RunResult, error)
 	if len(s.script) > 0 {
 		run, s.script = s.script[0], s.script[1:]
+	} else {
+		run = s.otherwise
 	}
 	s.mu.Unlock()
 	if run == nil {
@@ -173,10 +178,17 @@ type fixture struct {
 	tree     *branchTree
 	svc      *plan.Service
 	srv      *api.Server
-	// store is the store the services keep their state in, and clones the
-	// directory the plan service keeps its clones of the forks in.
+	// store is the store the services keep their state in, a file at
+	// path, and clones the directory the plan service keeps its clones of
+	// the forks in.
 	store  *store.Store
+	path   string
 	clones string
+	// approver is the approver token, and opts what the test made of the
+	// service's configuration: both are what a service opened again over
+	// the same store is given.
+	approver string
+	opts     []func(*plan.Config)
 	// activation is what activates an approved package unless an option
 	// makes the service activate it itself.
 	activation *stubActivation
@@ -257,11 +269,23 @@ func newFixture(t *testing.T, opts ...func(*plan.Config)) *fixture {
 	t.Helper()
 	h := hubtest.New(t)
 	worker, approver := h.GoodTokens()
-	f := &fixture{hub: h, worker: worker, client: hub.New(h.URL(), worker, approver), sessions: &fakeSessions{}, tree: &branchTree{},
-		activation: &stubActivation{}}
+	f := &fixture{hub: h, worker: worker, approver: approver, sessions: &fakeSessions{}, tree: &branchTree{dir: t.TempDir()},
+		activation: &stubActivation{}, path: storetest.Path(t), clones: filepath.Join(t.TempDir(), "clones"), opts: opts}
 	f.repo = h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
-	f.tree.dir = t.TempDir()
-	st := storetest.Open(t)
+	f.start(t)
+	return f
+}
+
+// start opens the store file of f and makes the services over it, as a
+// daemon does at its start.
+func (f *fixture) start(t *testing.T) {
+	t.Helper()
+	st, err := store.Open(f.path)
+	if err != nil {
+		t.Fatalf("opening the store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	f.client = hub.New(f.hub.URL(), f.worker, f.approver)
 	log, err := event.Open(st, time.Now)
 	if err != nil {
 		t.Fatal(err)
@@ -274,9 +298,9 @@ func newFixture(t *testing.T, opts ...func(*plan.Config)) *fixture {
 	f.changes = change.New(st, log, f.client, f.items, f.inbox)
 	f.changes.RegisterWith(f.items)
 	cfg := plan.Config{Store: st, Log: log, Items: f.items, Inbox: f.inbox, Changes: f.changes, Hub: f.client,
-		Sessions: f.sessions, Runner: &command.Runner{}, ClonesDir: filepath.Join(t.TempDir(), "clones"), Tree: f.tree.read,
+		Sessions: f.sessions, Runner: &command.Runner{}, ClonesDir: f.clones, Tree: f.tree.read,
 		Activate: f.activation.run}
-	for _, opt := range opts {
+	for _, opt := range f.opts {
 		opt(&cfg)
 	}
 	f.svc = plan.New(cfg)
@@ -289,7 +313,65 @@ func newFixture(t *testing.T, opts ...func(*plan.Config)) *fixture {
 	f.inbox.Mount(f.srv)
 	f.items.Mount(f.srv)
 	f.svc.Mount(f.srv)
-	return f
+}
+
+// restarted closes the store of f, as a daemon that stops does, and
+// returns the services a daemon started next has: opened over the same
+// store file, against the same hub, with the same clones and nothing kept
+// in memory. Its sessions are a scheduler of its own, which answers what
+// nothing is scripted for as f's does.
+func (f *fixture) restarted(t *testing.T) *fixture {
+	t.Helper()
+	if err := f.store.Close(); err != nil {
+		t.Fatalf("closing the store: %v", err)
+	}
+	g := &fixture{hub: f.hub, repo: f.repo, worker: f.worker, approver: f.approver,
+		sessions: &fakeSessions{otherwise: f.sessions.otherwise}, tree: f.tree, activation: f.activation,
+		path: f.path, clones: f.clones, opts: f.opts}
+	g.start(t)
+	return g
+}
+
+// loseHub makes the client's monitor mark the hub unreachable, as a
+// request that got no answer does, and brings the hub back, so that a
+// request sent all the same would be logged.
+func (f *fixture) loseHub(t *testing.T) {
+	t.Helper()
+	f.hub.Stop()
+	if err := f.client.Ready(context.Background()); err == nil {
+		t.Fatal("Ready of a stopped hub returned nil")
+	}
+	f.hub.Start(t)
+	if f.client.Available(hub.Worker) {
+		t.Fatal("the hub is available to the worker token after a request without an answer")
+	}
+}
+
+// findHub has the client's monitor probe the hub, which answers again.
+func (f *fixture) findHub(t *testing.T) {
+	t.Helper()
+	if err := f.client.Monitor().Probe(context.Background()); err != nil {
+		t.Fatalf("the probe of the hub that is back: %v", err)
+	}
+	if !f.client.Available(hub.Worker) {
+		t.Fatal("the hub is not available to the worker token after it answered")
+	}
+}
+
+// plans is every plan decision of item n, whatever its state.
+func (f *fixture) plans(t *testing.T, n int64) []inbox.Decision {
+	t.Helper()
+	page, err := f.inbox.Decisions(context.Background(), inbox.DecisionQuery{All: true})
+	if err != nil {
+		t.Fatalf("the decisions: %v", err)
+	}
+	var out []inbox.Decision
+	for _, d := range page.Decisions {
+		if d.Item == n && d.Kind == plan.DecisionKind {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // text creates an item of kind from a text in the workspace ws, after
@@ -984,3 +1066,49 @@ func writeUnder(t *testing.T, files map[string]string, prefix string) string {
 
 // branchOf is the branch of item n on its fork.
 func branchOf(n int64) string { return fmt.Sprintf("item-%d", n) }
+
+// toRest calls the step of the state item n is in, again and again, until
+// a call changes neither the item's state nor its plan nor its open
+// decisions, and returns the item. A step's error fails the test.
+func (f *fixture) toRest(t *testing.T, n int64) item.Item {
+	t.Helper()
+	ctx := context.Background()
+	for range 40 {
+		before, plan, open := f.get(t, n), f.stored(t, n), len(f.open(t, n))
+		var err error
+		switch before.State {
+		case item.StateNew:
+			err = f.svc.StepNew(ctx, before)
+		case item.StatePlanning:
+			err = f.svc.StepPlanning(ctx, before)
+		case item.StateAwaitingApproval:
+			err = f.svc.StepAwaiting(ctx, before)
+		default:
+			return before
+		}
+		if err != nil {
+			t.Fatalf("the step of %s for item %d = %v, want nil", before.State, n, err)
+		}
+		after := f.get(t, n)
+		if after.State == before.State && reflect.DeepEqual(f.stored(t, n), plan) && len(f.open(t, n)) == open {
+			return after
+		}
+	}
+	t.Fatalf("item %d did not come to rest within forty steps; it is %s", n, f.get(t, n).State)
+	return item.Item{}
+}
+
+// toVerifying are the moves that take a ready item to verifying.
+var toVerifying = []string{item.StateImplementing, item.StateReviewing, item.StateLanding, item.StateVerifying}
+
+// sent is the requests the hub saw with method for a path that ends in
+// suffix.
+func (f *fixture) sent(method, suffix string) []hubtest.Request {
+	var out []hubtest.Request
+	for _, r := range f.hub.Requests() {
+		if r.Method == method && strings.HasSuffix(r.Path, suffix) {
+			out = append(out, r)
+		}
+	}
+	return out
+}

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -27,10 +29,12 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/policy"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
+	"github.com/agent-fox-dev/spec/afspec"
 )
 
 // startTimeout bounds how long startDaemon waits for the daemon to listen
@@ -1787,5 +1791,521 @@ func TestDaemon_AddsARemovedWorkspaceAgainUnpaused(t *testing.T) {
 
 	if status, got := r.request(t, http.MethodGet, "/api/v1/workspaces/demo"); status != http.StatusOK || got["paused"] != false {
 		t.Errorf("GET /api/v1/workspaces/demo answered %d %v, want 200 with paused false", status, got)
+	}
+}
+
+// planIntent is the intent of the packages the planner of a planning flow
+// writes.
+const planIntent = "Greet the person by name."
+
+// planRevisions is how many revisions of one package a planning flow's
+// planner can write.
+const planRevisions = 4
+
+// planPackage builds through afspec the draft package <id>_<name>, which
+// validates and whose tasks touch deploy/config.yaml and api/greet.go, and
+// returns its files by their path in a repository. A revision above 0
+// names itself in the package's PRD, so that every revision differs from
+// the one before in its prd.md and is a package that validates as the
+// first is.
+func planPackage(id, name string, revision int) (map[string]string, error) {
+	root, err := os.MkdirTemp("", "nightshift-plan-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(root)
+	spec := afspec.CreateSpec(id, name)
+	spec.Title, spec.CreatedAt, spec.Source = "Greeting", "2026-11-28T00:00:00Z", "docs/prd/greeting.md"
+	spec.PRDBody = "# Greeting\n\n## Intent\n\n" + planIntent + "\n\n## Goals\n\n- Say hello.\n"
+	if revision > 0 {
+		spec.PRDBody += fmt.Sprintf("- Follow the findings of revision %d.\n", revision)
+	}
+	spec.PRDBody += "\n## Non-goals\n\n- Say more.\n"
+	rationale := "a person likes to be greeted"
+	req, err := afspec.AddRequirement(*spec.Requirements, afspec.Requirement{Id: "REQ-1", Title: "Greeting", Rationale: &rationale,
+		Criteria: []afspec.Criterion{afspec.EventDrivenCriterion("REQ-1.1", "a person asks", "greeter", "say hello").
+			WithContract("the text hello").WithCheck(afspec.CheckKindUnit, nil, "assert greet() == 'hello'")}})
+	if err != nil {
+		return nil, err
+	}
+	req, err = afspec.AddExecutionPath(req, afspec.ExecutionPath{Id: "PATH-1", Title: "A greeting",
+		Steps: []afspec.PathStep{{Actor: "person", Action: "asks"}, {Actor: "greeter", Action: "says hello"}},
+		Smoke: afspec.Smoke{RealComponents: []string{"greeter"}, EndState: []string{"hello is printed"}}})
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := afspec.AddTask(*spec.Tasks, afspec.Task{Id: 1, Title: "Greet", Criteria: []string{"REQ-1"},
+		Steps: []string{"write greet"}, Touches: []string{"deploy/config.yaml", "api/greet.go"}})
+	if err != nil {
+		return nil, err
+	}
+	tasks.TestCommands = afspec.TestCommands{AllTests: "go test ./...", Linter: "go vet ./..."}
+	spec.Requirements, spec.Tasks = &req, &tasks
+	dir := filepath.Join(root, ".specs", id+"_"+name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := spec.Save(dir); err != nil {
+		return nil, err
+	}
+	files := map[string]string{}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		content, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return nil, err
+		}
+		files[path.Join(".specs", id+"_"+name, e.Name())] = string(content)
+	}
+	return files, nil
+}
+
+// planPackages are the packages of the planning flows, built once per
+// test process: 01_a, which the default branch of demo holds, and for
+// each of the numbers 02 and 03 the package <number>_greeting as its
+// planner writes it first, under "<number>/0", and as each revision
+// leaves it, under "<number>/<revision>".
+var planPackages = sync.OnceValues(func() (map[string]map[string]string, error) {
+	out := map[string]map[string]string{}
+	var err error
+	if out["01"], err = planPackage("01", "a", 0); err != nil {
+		return nil, err
+	}
+	for _, id := range []string{"02", "03"} {
+		for revision := 0; revision <= planRevisions; revision++ {
+			if out[fmt.Sprintf("%s/%d", id, revision)], err = planPackage(id, "greeting", revision); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+})
+
+// plannerScript is the fake claude of a planning flow, which does what
+// af-spec does under a controller, with the packages under @plan@/fix.
+// For a prompt with --number it writes the package of that number into
+// .specs; for one with --findings it leaves the findings file in its
+// record as "findings", writes the next revision of the package the
+// prompt names and replies to every finding of the file. It commits,
+// pushes the branch checked out and writes the result file the prompt
+// names, with the outcome written and what the test left for this call in
+// @plan@/extra-<call>. Last, it gives the reviews that follow this call
+// the answer the test left for them in @plan@/reviews-<call>.json.
+const plannerScript = `set -e
+plan=@plan@
+echo '{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":20,"cache_read_input_tokens":900}}}'
+result=$(arg result)
+number=$(arg number || true)
+findings=$(arg findings || true)
+extra=
+if [ -n "$number" ]; then
+	cp -R "$plan/fix/$number/0/.specs" .
+elif [ -n "$findings" ]; then
+	cp "$findings" "$rec/findings"
+	package=$(set -- $prompt; echo "$2")
+	name=${package##*/}
+	number=${name%%_*}
+	revision=$(( $(cat "$plan/revisions-$number" 2>/dev/null || echo 0) + 1 ))
+	echo "$revision" > "$plan/revisions-$number"
+	cp -R "$plan/fix/$number/$revision/.specs" .
+	replies=$(grep -o '"id":"[^"]*"' "$findings" | sed 's/.*/{&,"action":"changed","text":"revised as asked"}/' | paste -sd, -)
+	extra=",\"replies\":[$replies]"
+fi
+if [ -f "$plan/extra-$n" ]; then extra="$extra$(cat "$plan/extra-$n")"; fi
+git add -A .specs
+git commit -q -m "Plan the item"
+git push -q origin HEAD 2> "$rec/push.err"
+if [ -f "$plan/reviews-$n.json" ]; then cp "$plan/reviews-$n.json" @faux@/script.json; fi
+printf '{"skill":"af-spec","mode":"unattended","outcome":"written","branch":"%s","head":"%s","pushed":true%s}' \
+	"$(git rev-parse --abbrev-ref HEAD)" "$(git rev-parse HEAD)" "$extra" > "$result"
+echo '{"type":"result","is_error":false,"result":"done"}'`
+
+// planFlow is a session flow whose daemon plans its items: the default
+// branch of demo holds the package 01_a, the hub has no fork yet, the fake
+// claude is plannerScript, and the reviewer answers what the test
+// scripts.
+type planFlow struct {
+	sessionFlow
+	// dir holds the planner's packages and what the test leaves for its
+	// calls.
+	dir string
+}
+
+// agrees and objects are the reviewer's answers.
+var (
+	agrees  = sessiontest.Turn{Text: `{"verdict":"agree","findings":[]}`}
+	objects = sessiontest.Turn{Text: `{"verdict":"object","findings":[{"text":"Name the person"}]}`}
+)
+
+// newPlanFlow makes a planning flow whose reviewer answers every review
+// with first, until reviewsAfter says otherwise.
+func newPlanFlow(t *testing.T, first sessiontest.Turn) planFlow {
+	t.Helper()
+	f := planFlow{sessionFlow: newSessionFlow(t, 0, ""), dir: t.TempDir()}
+	packages, err := planPackages()
+	if err != nil {
+		t.Fatalf("building the planner's packages: %v", err)
+	}
+	f.repo.AddCommit(t, packages["01"], "Add the package 01_a")
+	for key, files := range packages {
+		if key == "01" {
+			continue
+		}
+		for name, content := range files {
+			file := filepath.Join(f.dir, "fix", filepath.FromSlash(key), filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	faux := strings.TrimPrefix(f.faux.Env(), sessiontest.FauxEnv+"=")
+	f.claude.Script(t, strings.NewReplacer("@plan@", "'"+f.dir+"'", "@faux@", "'"+faux+"'").Replace(plannerScript))
+	f.faux.Script(t, first)
+	return f
+}
+
+// reviewsAfter makes the reviews that start after the planner's call
+// number call, counted from 1 over the flow, answer with turn.
+func (f planFlow) reviewsAfter(t *testing.T, call int, turn sessiontest.Turn) {
+	t.Helper()
+	data, err := json.Marshal([]sessiontest.Turn{turn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, fmt.Sprintf("reviews-%d.json", call)), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// resultOf adds members, the text of JSON members with the comma before
+// each, to the result file of the planner's call number call.
+func (f planFlow) resultOf(t *testing.T, call int, members string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.dir, fmt.Sprintf("extra-%d", call)), []byte(members), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// plans starts the flow's daemon, which plans its items, with demo
+// registered.
+func (f planFlow) plans(t *testing.T) *runningDaemon {
+	t.Helper()
+	r := f.startWith(t, daemon.Env{})
+	registerWorkspace(t, r, "demo")
+	return r
+}
+
+// prompts is the prompt of each call of the flow's fake claude, in order.
+func (f planFlow) prompts(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for _, call := range f.claude.Calls(t) {
+		prompt := ""
+		if len(call.Args) > 1 {
+			prompt = call.Args[1]
+		}
+		out = append(out, prompt)
+	}
+	return out
+}
+
+// planned waits until the flow's planner was started calls times, one
+// wait for each start, so that a flow of many sessions is given the time
+// of each and not that of one.
+func (f planFlow) planned(t *testing.T, r *runningDaemon, calls int) {
+	t.Helper()
+	for n := 1; n <= calls; n++ {
+		eventually(t, r, fmt.Sprintf("the planner's start number %d", n), func() bool { return len(f.claude.Calls(t)) >= n })
+	}
+}
+
+// packageOn is the package in dir at the head of branch of the fork as
+// the hub's repository holds it.
+func (f planFlow) packageOn(t *testing.T, fork, branch, dir string) *afspec.Spec {
+	t.Helper()
+	repo := f.hub.Repository("acme", fork).Dir()
+	git := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %s in the repository of %s: %v", strings.Join(args, " "), fork, err)
+		}
+		return string(out)
+	}
+	root := filepath.Join(t.TempDir(), path.Base(dir))
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range strings.Fields(git("ls-tree", "-r", "--name-only", "refs/heads/"+branch, dir)) {
+		if err := os.WriteFile(filepath.Join(root, path.Base(name)), []byte(git("show", "refs/heads/"+branch+":"+name)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spec, err := afspec.LoadSpec(root)
+	if err != nil {
+		t.Fatalf("loading %s at the head of %s of %s: %v", dir, branch, fork, err)
+	}
+	return spec
+}
+
+// planDecision waits for an open plan decision of item n that is not the
+// decision not, and returns its id as `nightshift inbox --action` lists
+// it.
+func planDecision(t *testing.T, r *runningDaemon, n int64, not string) string {
+	t.Helper()
+	id := ""
+	eventually(t, r, fmt.Sprintf("a plan decision of item %d in the inbox", n), func() bool {
+		_, stdout, _ := r.nightshift("inbox", "--action")
+		for line := range strings.Lines(stdout) {
+			fields := strings.Fields(line)
+			if len(fields) > 4 && fields[1] == plan.DecisionKind && strings.Contains(line, fmt.Sprintf(" demo item %d ", n)) && fields[0] != not {
+				id = fields[0]
+				return true
+			}
+		}
+		return false
+	})
+	return id
+}
+
+// itemShows waits until `nightshift item show` of item n prints want.
+func itemShows(t *testing.T, r *runningDaemon, n int64, want string) {
+	t.Helper()
+	eventually(t, r, fmt.Sprintf("item %d to show %q", n, want), func() bool {
+		_, stdout, _ := r.nightshift("item", "show", strconv.FormatInt(n, 10))
+		return strings.Contains(stdout, want)
+	})
+}
+
+// sessionsBy counts the hub's sessions by their archetype.
+func sessionsBy(h *hubtest.Hub) map[string]int {
+	out := map[string]int{}
+	for _, s := range h.Sessions() {
+		out[s.Archetype]++
+	}
+	return out
+}
+
+func TestDaemon_PlansAChangeRequestHasItReviewedAndActivatesItOnApproval(t *testing.T) {
+	t.Parallel()
+	f := newPlanFlow(t, agrees)
+	f.hub.SetPolicy("demo", hubtest.Policy{Rules: []hubtest.Rule{{Name: "deploy", Paths: []string{"deploy/**"}, Require: hubtest.Requirement{Approvals: 1}}}})
+	f.hub.SetEvaluation("demo", hubtest.Evaluated{Rule: "deploy", Approvals: 1})
+	r := f.plans(t)
+
+	if code, _, stderr := r.nightshift("item", "new", "demo", "--text", "Add a greeting endpoint"); code != 0 {
+		t.Fatalf("item new exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+	f.planned(t, r, 1)
+	id := planDecision(t, r, 1, "")
+
+	if _, ok := f.hub.Fork(forkOf(1)); !ok {
+		t.Errorf("the hub holds no fork %s", forkOf(1))
+	}
+	changes := f.hub.Changes("demo")
+	if len(changes) != 1 {
+		t.Fatalf("the hub holds the changes %+v of demo, want the item's one", changes)
+	}
+	c := changes[0]
+	if c.Source != (hubtest.ChangeSource{WorkspaceSlug: forkOf(1), Branch: "item-1"}) || c.State != "draft" ||
+		c.Title != "Add a greeting endpoint" || c.Intent != planIntent {
+		t.Errorf("the hub's change is %+v, want a draft from item-1 of %s with the item's title and the package's intent", c, forkOf(1))
+	}
+	if prompts := f.prompts(t); len(prompts) != 1 || !strings.Contains(prompts[0], "--number 02 ") {
+		t.Errorf("the planner was started with the prompts %q, want one with --number 02", prompts)
+	}
+	code, shown, stderr := r.nightshift("decision", "show", id)
+	if code != 0 {
+		t.Fatalf("decision show exit code = %d (stderr %q)", code, stderr)
+	}
+	for _, want := range []string{
+		"decision " + id + " (plan) open\n",
+		"option approve: ", "option revise: ", "option abandon: ",
+		// The package as one document, with its intent and its task.
+		"evidence: plan: ", planIntent, "write greet",
+		"evidence: draft change: " + f.hub.URL() + "/api/v1/workspaces/demo/changes/1\n",
+		"evidence: files the tasks expect to touch: deploy/config.yaml\napi/greet.go\n",
+		"evidence: policy: likely to need your approval under rule deploy\n",
+		"evidence: reviewer's verdict: agree\n",
+	} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("decision show printed\n%s\nwant it to hold %q", shown, want)
+		}
+	}
+	if spec := f.packageOn(t, forkOf(1), "item-1", ".specs/02_greeting"); spec.Status != "draft" || !strings.Contains(shown, "evidence: plan: "+spec.RenderCombined()) {
+		t.Errorf("the package on the fork has the status %q before the approval, want a draft, and decision show to print it rendered:\n%s", spec.Status, shown)
+	}
+
+	if code, _, stderr := r.nightshift("decide", id, "--option", "approve"); code != 0 {
+		t.Fatalf("decide exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+
+	itemShows(t, r, 1, "state: ready")
+	if spec := f.packageOn(t, forkOf(1), "item-1", ".specs/02_greeting"); spec.Status != "active" || spec.IntentHash == nil {
+		t.Errorf("the package at the head of item-1 has the status %q and the intent hash %v, want it active with one", spec.Status, spec.IntentHash)
+	}
+	it, err := r.d.Items().Get(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := r.d.Inbox().Entries(t.Context(), it.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]int{}
+	for _, e := range entries {
+		kinds[e.Kind]++
+	}
+	for _, kind := range []string{"fork_created", "plan_written", "change_opened", "plan_review", "plan_approved"} {
+		if kinds[kind] != 1 {
+			t.Errorf("the item's thread has %d entries of the kind %s, want one (the kinds %v)", kinds[kind], kind, kinds)
+		}
+	}
+	if got := sessionsBy(f.hub); got[session.RolePlanner] != 1 || got[session.RoleReviewer] != 1 {
+		t.Errorf("the hub holds the sessions %v, want one planner and one reviewer", got)
+	}
+}
+
+func TestDaemon_PlansADefectWithoutAnApprovalAndWaitsWithItsSplitPart(t *testing.T) {
+	t.Parallel()
+	f := newPlanFlow(t, objects)
+	f.resultOf(t, 1, `,"remaining_scopes":[{"name":"audit_log","summary":"the log","text":"Log every greeting"}]`)
+	// The reviewer objects to the first package and agrees to the revision,
+	// which is the planner's second call.
+	f.reviewsAfter(t, 2, agrees)
+	r := f.plans(t)
+
+	code, stdout, stderr := r.nightshift("item", "new", "demo", "--kind", "defect", "--text", "Greeting drops the name", "--no-plan-approval")
+	if code != 0 {
+		t.Fatalf("item new exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+	_, thread := threadOf(t, stdout, "1")
+	f.planned(t, r, 2)
+	itemShows(t, r, 1, "state: ready")
+
+	prompts := f.prompts(t)
+	if len(prompts) != 2 || !strings.Contains(prompts[0], "--number 02 ") || !strings.HasSuffix(prompts[0], " --defect") ||
+		!strings.Contains(prompts[1], ".specs/02_greeting ") || !strings.Contains(prompts[1], " --findings ") {
+		t.Fatalf("the planner was started with the prompts %q, want one with --number 02 that ends --defect and one with --findings for .specs/02_greeting", prompts)
+	}
+	var findings []map[string]any
+	if raw := f.claude.Calls(t)[1].Record("findings"); json.Unmarshal([]byte(raw), &findings) != nil ||
+		!reflect.DeepEqual(findings, []map[string]any{{"id": "r1.1", "source": "review", "text": "Name the person"}}) {
+		t.Errorf("the revision's findings file is %q, want the reviewer's one finding as r1.1", raw)
+	}
+	if _, stdout, _ := r.nightshift("inbox", "--action"); stdout != "Action: nothing waits for you\n" {
+		t.Errorf("inbox --action printed %q, want nothing waiting", stdout)
+	}
+	all, err := r.d.Inbox().Decisions(t.Context(), inbox.DecisionQuery{All: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all.Decisions) != 0 {
+		t.Errorf("the daemon holds the decisions %+v, want none ever opened", all.Decisions)
+	}
+	wantEntry := " plan_approved plan approved at creation: " + f.hub.URL() + "/api/v1/workspaces/demo/changes/1\n"
+	if _, stdout, _ := r.nightshift("thread", "show", thread); !strings.Contains(stdout, wantEntry) || strings.Contains(stdout, "awaiting_approval") {
+		t.Errorf("thread show printed\n%s\nwant the entry %q and no move to awaiting_approval", stdout, wantEntry)
+	}
+	if spec := f.packageOn(t, forkOf(1), "item-1", ".specs/02_greeting"); spec.Status != "active" ||
+		!strings.Contains(spec.PRDBody, "revision 1") {
+		t.Errorf("the package at the head of item-1 has the status %q and the PRD\n%s\nwant the revised package, active", spec.Status, spec.PRDBody)
+	}
+
+	// The part the planner left out is an item of its own, which waits
+	// for the person to ask for its plan.
+	_, shown, _ := r.nightshift("item", "show", "2")
+	for _, want := range []string{"item 2 (defect) Log every greeting\n", "state: new ", "parent: item 1\n"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("item show 2 printed\n%s\nwant it to hold %q", shown, want)
+		}
+	}
+	if _, ok := f.hub.Fork(forkOf(2)); ok {
+		t.Errorf("the hub holds the fork %s before the plan of item 2 was asked for", forkOf(2))
+	}
+
+	if code, stdout, stderr := r.nightshift("item", "plan", "2"); code != 0 || stdout != "planning item 2\n" {
+		t.Fatalf("item plan 2 = %d, stdout %q, stderr %q; want 0 and \"planning item 2\\n\"", code, stdout, stderr)
+	}
+
+	eventually(t, r, "the planner of item 2 started with the next package number", func() bool {
+		prompts := f.prompts(t)
+		return len(prompts) > 2 && strings.Contains(prompts[2], "--number 03 ")
+	})
+	if _, ok := f.hub.Fork(forkOf(2)); !ok {
+		t.Errorf("the hub holds no fork %s after the planner of item 2 started", forkOf(2))
+	}
+}
+
+func TestDaemon_SendsAPlanBackForThePersonAndAbandonsItWithItsChange(t *testing.T) {
+	t.Parallel()
+	f := newPlanFlow(t, objects)
+	// The reviewer objects in each of its three rounds; the planner's
+	// fifth call is the revision the person asks for, which it agrees to.
+	f.reviewsAfter(t, 5, agrees)
+	r := f.plans(t)
+
+	if code, _, stderr := r.nightshift("item", "new", "demo", "--text", "Rework the greeting"); code != 0 {
+		t.Fatalf("item new exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+	f.planned(t, r, 4)
+	first := planDecision(t, r, 1, "")
+
+	if got := sessionsBy(f.hub); got[session.RolePlanner] != 4 || got[session.RoleReviewer] != 3 {
+		t.Errorf("the hub holds the sessions %v when the person is asked, want 4 of the planner and 3 of the reviewer", got)
+	}
+	_, shown, _ := r.nightshift("decision", "show", first)
+	if !strings.Contains(shown, "evidence: reviewer's verdict: object\n") ||
+		strings.Count(shown, "evidence: open finding: ") != 1 ||
+		!strings.Contains(shown, "evidence: open finding: Name the person\nplanner's reply: revised as asked\n") ||
+		!strings.Contains(shown, "option revise: sends the plan back to the planner with your comment (recommended) (comment required)\n") {
+		t.Errorf("decision show printed\n%s\nwant the verdict object, one open finding with the planner's reply and revise recommended", shown)
+	}
+	if code, _, stderr := r.nightshift("decide", first, "--option", "revise"); code != 1 || !strings.Contains(stderr, "the option revise requires a comment") {
+		t.Errorf("decide revise without a comment = %d, stderr %q; want 1 and the daemon's refusal for the missing comment", code, stderr)
+	}
+	if code, _, stderr := r.nightshift("decide", first, "--option", "revise", "--comment", "Use the existing router"); code != 0 {
+		t.Fatalf("decide revise exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+
+	f.planned(t, r, 5)
+	second := planDecision(t, r, 1, first)
+	calls := f.claude.Calls(t)
+	if len(calls) != 5 {
+		t.Fatalf("the planner was started %d times, want 5", len(calls))
+	}
+	var findings []map[string]any
+	if raw := calls[4].Record("findings"); json.Unmarshal([]byte(raw), &findings) != nil ||
+		!reflect.DeepEqual(findings, []map[string]any{{"id": "p1", "source": "person", "text": "Use the existing router"}}) {
+		t.Errorf("the findings file of the revision the person asked for is %q, want their comment as p1 and nothing else", raw)
+	}
+	if got := sessionsBy(f.hub); got[session.RolePlanner] != 5 || got[session.RoleReviewer] != 4 {
+		t.Errorf("the hub holds the sessions %v when the person is asked again, want 5 of the planner and 4 of the reviewer", got)
+	}
+	if _, shown, _ := r.nightshift("decision", "show", second); !strings.Contains(shown, "evidence: reviewer's verdict: agree\n") ||
+		strings.Contains(shown, "open finding") {
+		t.Errorf("decision show of the second decision printed\n%s\nwant the verdict agree and no open finding", shown)
+	}
+
+	if code, _, stderr := r.nightshift("decide", second, "--option", "abandon"); code != 0 {
+		t.Fatalf("decide abandon exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+
+	itemShows(t, r, 1, "state: abandoned")
+	if changes := f.hub.Changes("demo"); len(changes) != 1 || changes[0].State != "abandoned" {
+		t.Errorf("the hub holds the changes %+v, want the item's one, abandoned", changes)
+	}
+	if _, err := r.d.Plans().Kept(t.Context(), 1); !errors.Is(err, plan.ErrNotFound) {
+		t.Errorf("Kept(1) after the abandon = %v, want ErrNotFound: the kept package texts are removed", err)
+	}
+	if spec := f.packageOn(t, forkOf(1), "item-1", ".specs/02_greeting"); spec.Status != "draft" {
+		t.Errorf("the package on the fork has the status %q, want it left a draft", spec.Status)
 	}
 }
