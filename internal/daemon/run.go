@@ -23,6 +23,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
@@ -173,6 +174,8 @@ func (d *Daemon) open() error {
 	d.workspaces.Mount(d.api)
 	d.inbox = inbox.New(st, log, d.clock(), d.workspaces, inbox.WithLog(d.stderr))
 	d.inbox.Mount(d.api)
+	d.items = item.New(st, d.inbox, log, d.workspaces, d.clock(), d.stderr)
+	d.items.Mount(d.api)
 	return nil
 }
 
@@ -261,6 +264,7 @@ type Daemon struct {
 	runner     *command.Runner
 	workspaces *workspace.Service
 	inbox      *inbox.Inbox
+	items      *item.Service
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
 
@@ -290,3 +294,7 @@ func (d *Daemon) Workspaces() *workspace.Service { return d.workspaces }
 
 // Inbox is the daemon's threads, which other packages write to.
 func (d *Daemon) Inbox() *inbox.Inbox { return d.inbox }
+
+// Items is the daemon's work items, which other packages move through
+// their states.
+func (d *Daemon) Items() *item.Service { return d.items }

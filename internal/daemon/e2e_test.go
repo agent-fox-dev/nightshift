@@ -225,11 +225,17 @@ func (r *runningDaemon) appendEvents(t *testing.T, n int) {
 // returns the status and the JSON body.
 func (r *runningDaemon) request(t *testing.T, method, path string) (int, map[string]any) {
 	t.Helper()
+	return r.send(t, method, path, "")
+}
+
+// send is request with payload as the request's body.
+func (r *runningDaemon) send(t *testing.T, method, path, payload string) (int, map[string]any) {
+	t.Helper()
 	token, err := os.ReadFile(r.token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), method, "http://"+r.addr+path, nil)
+	req, err := http.NewRequestWithContext(t.Context(), method, "http://"+r.addr+path, strings.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,5 +674,32 @@ func TestDaemon_KeepsAnUnreadThreadAcrossARestart(t *testing.T) {
 	}
 	if status, body := second.request(t, http.MethodGet, "/api/v1/threads?view=unread"); status != http.StatusOK || len(body["items"].([]any)) != 0 {
 		t.Errorf("after the thread was opened, view=unread answered %d %v, want no thread", status, body)
+	}
+}
+
+func TestDaemon_CreatesAnItemAndKeepsItAcrossARestart(t *testing.T) {
+	t.Parallel()
+	w := withWorkspace(t, "demo")
+	first := startDaemon(t, w.files, daemon.Env{})
+	if code, _, stderr := first.nightshift("workspace", "add", "demo", "--health", "true", "--adopt-policy"); code != 0 {
+		t.Fatalf("workspace add exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+
+	status, created := first.send(t, http.MethodPost, "/api/v1/items", `{"workspace": "demo", "text": "Add a greeting"}`)
+
+	if status != http.StatusCreated || created["number"] != 1.0 || created["state"] != "new" {
+		t.Fatalf("POST /api/v1/items answered %d %v, want item 1 in new", status, created)
+	}
+	if _, err := first.d.Items().Transition(t.Context(), 1, "ready", "planned by hand"); err != nil {
+		t.Fatalf("Transition: %v", err)
+	}
+	if code := first.stop(t); code != 0 {
+		t.Fatalf("the first daemon returned %d after SIGTERM, want 0", code)
+	}
+
+	second := startDaemon(t, w.files, daemon.Env{})
+	status, got := second.request(t, http.MethodGet, "/api/v1/items/1")
+	if status != http.StatusOK || got["state"] != "ready" || got["title"] != "Add a greeting" || got["thread"] != created["thread"] {
+		t.Errorf("after a restart GET /api/v1/items/1 answered %d %v, want the item in ready with its thread", status, got)
 	}
 }
