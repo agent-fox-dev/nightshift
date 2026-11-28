@@ -2,11 +2,14 @@ package session_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -349,3 +352,200 @@ func TestUserRunner_IdentityRunsTheCommandsOfACommandRunnerThroughTheHelper(t *t
 // allowed are the variables a command gets from the helper's environment;
 // sh may add a few of its own.
 var allowed = []string{"HOME", "USER", "LOGNAME", "PATH", "PWD", "SHLVL", "_", "OLDPWD", "A"}
+
+// The two variables that opt a machine in to the test of the real sudo.
+const (
+	// sudoUserEnv names the session user.
+	sudoUserEnv = "NIGHTSHIFT_TEST_SESSION_USER"
+	// sudoHelperEnv names the path the test installs its helper at.
+	sudoHelperEnv = "NIGHTSHIFT_TEST_SESSION_HELPER"
+)
+
+// sudoRunner is a runner that starts the helper as a real session user
+// through sudo, and a directory that user can enter but not write to. The
+// helper is this test binary, copied to the path sudoers names: the one go
+// test built lies where no other user can reach it. The test is skipped
+// unless the machine was set up for it:
+//
+//   - a user to run sessions as, named by NIGHTSHIFT_TEST_SESSION_USER;
+//   - NIGHTSHIFT_TEST_SESSION_HELPER, a path in a directory the user who
+//     runs the tests can write to and the session user can enter;
+//   - the sudoers line of docs/configuration.md for that path:
+//     <tester> ALL=(<session user>) NOPASSWD: <path> session-helper
+func sudoRunner(t *testing.T) (runner *session.UserRunner, name, dir string) {
+	t.Helper()
+	name, helper := os.Getenv(sudoUserEnv), os.Getenv(sudoHelperEnv)
+	if name == "" || helper == "" {
+		t.Skipf("%s and %s are not both set: no session user to run sudo as", sudoUserEnv, sudoHelperEnv)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Written beside the path and renamed, so that a helper of an earlier
+	// run that is still executing is not written into.
+	staged := helper + ".new"
+	if err := os.WriteFile(staged, binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(staged, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(staged, helper); err != nil {
+		t.Fatal(err)
+	}
+	dir, err = os.MkdirTemp(filepath.Dir(helper), "nightshift-sudo-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// HelperArgv is not replaced: sudo is what starts the helper.
+	runner = session.NewUserRunner(name, helper, session.WithGrace(grace),
+		session.WithHelperEnv(append(os.Environ(), "NIGHTSHIFT_TEST_SECRET=x")))
+	return runner, name, dir
+}
+
+func TestUserRunner_RunsAsARealSessionUserThroughSudo(t *testing.T) {
+	runner, name, dir := sudoRunner(t)
+	account, err := user.Lookup(name)
+	if err != nil {
+		t.Fatalf("the session user %q: %v", name, err)
+	}
+
+	t.Run("the command runs as the user, in its home's environment", func(t *testing.T) {
+		res, err := runner.Run(t.Context(), session.Command{Argv: []string{"sh", "-c", "id -un; pwd; env"}, Dir: dir, Env: []string{"A=1"}})
+		if err != nil || res.ExitCode != 0 || res.Ended {
+			t.Fatalf("Run = %+v (stderr %q), %v; want exit code 0", res.Outcome, res.Stderr, err)
+		}
+		lines := strings.Split(string(res.Stdout), "\n")
+		if lines[0] != name {
+			t.Errorf("the command ran as %q, want %q", lines[0], name)
+		}
+		if len(lines) < 2 || lines[1] != dir {
+			t.Errorf("the command ran in %q, want %q", lines[1:2], dir)
+		}
+		for _, want := range []string{"A=1", "HOME=" + account.HomeDir, "USER=" + name, "LOGNAME=" + name} {
+			if !slices.Contains(lines, want) {
+				t.Errorf("the environment %q lacks %s", lines[2:], want)
+			}
+		}
+		if strings.Contains(string(res.Stdout), "NIGHTSHIFT_TEST_SECRET") {
+			t.Errorf("the environment holds a variable of the daemon's own: %q", lines[2:])
+		}
+
+		res, err = runner.Run(t.Context(), session.Command{Argv: []string{"sh", "-c", "echo oops >&2; exit 3"}, Dir: dir})
+		if err != nil || res.ExitCode != 3 || string(res.Stderr) != "oops\n" || res.Ended {
+			t.Errorf("exit 3: %+v (stdout %q, stderr %q), %v; want exit code 3 and oops on stderr", res.Outcome, res.Stdout, res.Stderr, err)
+		}
+	})
+
+	t.Run("the start check refuses a file the user can read", func(t *testing.T) {
+		files := []string{filepath.Join(dir, "config.toml"), filepath.Join(dir, "token"), filepath.Join(dir, "store.db")}
+		for _, path := range files {
+			if err := os.WriteFile(path, []byte("secret"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func() error {
+			return session.CheckUser(t.Context(), session.UserCheckConfig{User: name, Files: files}, session.CheckDeps{Run: runner.Run})
+		}
+		// With the three files closed, the questions about the user and
+		// its files pass; whether the machine gives that user a claude is
+		// not this test's.
+		if err := check(); err != nil && !strings.HasPrefix(err.Error(), "claude is not available to ") {
+			t.Errorf("CheckUser with the files closed to the user = %q, want no error before the question about claude", err)
+		}
+		for _, path := range files {
+			if err := os.Chmod(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("user %q can read %s", name, path)
+			if err := check(); err == nil || err.Error() != want {
+				t.Errorf("CheckUser with %s open to the user = %v, want %q", path, err, want)
+			}
+			if err := os.Chmod(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+
+	// The time sudo itself takes to pass the end on comes on top of the
+	// grace.
+	const ended = grace + 5*time.Second
+	ends := []struct {
+		name string
+		end  func(cancel context.CancelFunc, p *session.Process)
+	}{
+		{"the caller cancels its context", func(cancel context.CancelFunc, _ *session.Process) { cancel() }},
+		{"the caller's end of the helper's input closes", func(_ context.CancelFunc, p *session.Process) { p.End() }},
+	}
+	commands := []struct {
+		name, line string
+	}{
+		{"children that end at SIGTERM", "sleep 600 & echo $!; sleep 600 & echo $!; echo $$; wait"},
+		{"children that ignore SIGTERM", "trap '' TERM; sleep 600 & echo $!; sleep 600 & echo $!; echo $$; wait"},
+	}
+	for _, e := range ends {
+		for _, c := range commands {
+			t.Run("ending ends the user's group: "+e.name+", "+c.name, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				p, err := runner.Start(ctx, session.Command{Argv: []string{"sh", "-c", c.line}, Dir: dir})
+				if err != nil {
+					t.Fatalf("Start: %v", err)
+				}
+				var stderr bytes.Buffer
+				copied := make(chan struct{})
+				go func() {
+					defer close(copied)
+					io.Copy(&stderr, p.Stderr())
+				}()
+				out := bufio.NewScanner(p.Stdout())
+				var pids []int
+				for len(pids) < 3 && out.Scan() {
+					pid, err := strconv.Atoi(out.Text())
+					if err != nil {
+						t.Fatalf("the command printed %q, want a process id", out.Text())
+					}
+					pids = append(pids, pid)
+				}
+				if len(pids) != 3 {
+					p.End()
+					p.Wait()
+					<-copied
+					t.Fatalf("the command printed %d process ids, want 3; stderr %q", len(pids), stderr.String())
+				}
+
+				e.end(cancel, p)
+				go io.Copy(io.Discard, p.Stdout())
+				waited := make(chan struct{})
+				var outcome session.Outcome
+				var waitErr error
+				go func() {
+					defer close(waited)
+					outcome, waitErr = p.Wait()
+				}()
+				select {
+				case <-waited:
+				case <-time.After(ended):
+					t.Fatalf("Wait did not return within %v", ended)
+				}
+				if waitErr != nil || !outcome.Ended {
+					t.Errorf("Wait = %+v, %v; want the outcome ended", outcome, waitErr)
+				}
+				// The processes are another user's: only "no such
+				// process" says that one is gone.
+				for _, pid := range pids {
+					assertGone(t, pid)
+				}
+			})
+		}
+	}
+}
