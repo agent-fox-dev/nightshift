@@ -101,6 +101,13 @@ session ends. The hub lets a token grant only the scopes it holds by exact
 name, so the worker token must hold `git:read` beside `git:write` for
 reviews, and `tokens:manage` and `sessions:write` for every session.
 
+The worker token itself is never given to git or to any command run as the
+session user. A fetch of a workspace's clone, for a health command or an
+import, uses a token minted for that one fetch on the workspace
+(`git:read`, named `nightshift fetch of <slug>`) and revoked when the fetch
+ends; one the hub could not revoke is named in the error and expires after
+30 days.
+
 ## Limits
 
 - **A session** writes nothing to its output for `[sessions] stall` and it

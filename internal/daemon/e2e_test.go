@@ -1675,9 +1675,12 @@ func TestDaemon_InterruptsItsSessionsAtAStopAndStartsThemAgain(t *testing.T) {
 			t.Errorf("an interrupted session's error_message = %q, want interrupted", s.ErrorMessage)
 		}
 	}
-	minted := f.hub.MintedTokens()
+	// The sessions' tokens, without the one of the registration's fetch.
+	minted := slices.DeleteFunc(f.hub.MintedTokens(), func(tok hubtest.Token) bool {
+		return !strings.HasPrefix(tok.Name, "nightshift session ")
+	})
 	if len(minted) != 4 || !minted[0].Revoked || !minted[1].Revoked {
-		t.Errorf("minted tokens = %+v, want four with the first two revoked", minted)
+		t.Errorf("the sessions' tokens = %+v, want four with the first two revoked", minted)
 	}
 	if open := openDecisions(t, second); len(open) != 0 {
 		t.Errorf("open decisions = %+v, want none", open)

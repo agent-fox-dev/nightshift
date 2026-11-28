@@ -259,3 +259,69 @@ func TestClient_RecordsASessionAndItsToken(t *testing.T) {
 		t.Errorf("usage after the end: %v, want 409 session_not_active", err)
 	}
 }
+
+func TestWithFetchToken_RevokesTheTokenWhateverTheFetchReturns(t *testing.T) {
+	t.Parallel()
+	failed := errors.New("the fetch failed")
+	for _, r := range []struct {
+		name        string
+		fetch       error
+		revoke      *hubtest.ErrorAnswer
+		wantRevoked bool
+		// wantText is what the error holds, beside the token's id when the
+		// token is still valid.
+		wantText string
+	}{
+		{name: "a fetch that succeeds", wantRevoked: true},
+		{name: "a fetch that fails", fetch: failed, wantRevoked: true, wantText: "the fetch failed"},
+		{name: "a token the hub does not revoke", revoke: &hubtest.ErrorAnswer{Status: 500, Name: "internal", Message: "no"},
+			wantText: "is still valid"},
+		{name: "a failed fetch whose token the hub does not revoke", fetch: failed,
+			revoke: &hubtest.ErrorAnswer{Status: 500, Name: "internal", Message: "no"}, wantText: "the fetch failed (and the fetch's token"},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			h := hubtest.New(t)
+			worker, approver := h.GoodTokens()
+			h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+			if r.revoke != nil {
+				h.SetError(hubtest.RouteRevokeToken, r.revoke)
+			}
+			c := hub.New(h.URL(), worker, approver)
+			// The fetch ends its own context, as a caller that went away does.
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			given := ""
+			err := c.WithFetchToken(ctx, "demo", func(token string) error {
+				given = token
+				cancel()
+				return r.fetch
+			})
+
+			minted := h.MintedTokens()
+			if len(minted) != 1 {
+				t.Fatalf("the hub minted %d tokens, want 1", len(minted))
+			}
+			tok := minted[0]
+			if given != tok.PAT() || given == worker || tok.Workspace != "demo" || !slices.Equal(tok.Permissions, []string{"git:read"}) {
+				t.Errorf("the fetch was given %q, minted %+v; want a token bound to demo holding git:read alone", given, tok)
+			}
+			if tok.Revoked != r.wantRevoked {
+				t.Errorf("revoked = %v, want %v", tok.Revoked, r.wantRevoked)
+			}
+			switch {
+			case r.wantText == "" && err != nil:
+				t.Errorf("WithFetchToken = %v, want nil", err)
+			case r.wantText != "" && (err == nil || !strings.Contains(err.Error(), r.wantText)):
+				t.Errorf("WithFetchToken = %v, want an error holding %q", err, r.wantText)
+			}
+			if r.fetch != nil && !errors.Is(err, r.fetch) {
+				t.Errorf("WithFetchToken = %v, want it to wrap the fetch's error", err)
+			}
+			if !r.wantRevoked && (err == nil || !strings.Contains(err.Error(), tok.ID)) {
+				t.Errorf("WithFetchToken = %v, want it to name the token %s", err, tok.ID)
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package workspace_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,11 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,6 +39,7 @@ const (
 	getWorkspace = "GET /api/v1/workspaces/demo"
 	postSync     = "POST /api/v1/workspaces/demo/sync"
 	getPolicy    = "GET /api/v1/workspaces/demo/policy"
+	mintToken    = "POST /api/v1/workspaces/demo/tokens"
 	gitFetch     = "git fetch"
 )
 
@@ -57,6 +61,8 @@ type fixture struct {
 	svc    *workspace.Service
 	srv    *api.Server
 	clones string
+	// runner runs the service's commands.
+	runner *command.Runner
 }
 
 // newFixture gives the fake hub the workspace demo, owned by the worker
@@ -89,7 +95,8 @@ func (f *fixture) open(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	f.st = st
-	f.svc = workspace.New(st, hub.New(f.hub.URL(), f.worker, f.approver), &command.Runner{}, f.clones)
+	f.runner = &command.Runner{}
+	f.svc = workspace.New(st, hub.New(f.hub.URL(), f.worker, f.approver), f.runner, f.clones)
 	f.srv = api.New(clientToken, api.HubReporterFunc(func() api.HubState { return api.HubState{} }))
 	f.svc.Mount(f.srv)
 }
@@ -222,16 +229,21 @@ func TestRegister_RunsTheChecksInOrderAndStoresTheWorkspace(t *testing.T) {
 	} else if _, err := time.Parse(time.RFC3339, s); err != nil {
 		t.Errorf("created_at = %q: %v", s, err)
 	}
-	if got, want := hubLog(f.hub), []string{getWorkspace, postSync, getPolicy, gitFetch}; !slices.Equal(got, want) {
-		t.Errorf("the hub saw %q, want %q", got, want)
+	minted := f.hub.MintedTokens()
+	if len(minted) != 1 {
+		t.Fatalf("the hub minted %d tokens, want the fetch's one", len(minted))
+	}
+	wantLog := []string{getWorkspace, postSync, getPolicy, mintToken, gitFetch, "DELETE /api/v1/user/tokens/" + minted[0].ID}
+	if got := hubLog(f.hub); !slices.Equal(got, wantLog) {
+		t.Errorf("the hub saw %q, want %q", got, wantLog)
 	}
 	for _, req := range f.hub.Requests() {
-		cred := req.Bearer
+		cred, wantCred, name := req.Bearer, f.worker, "the worker token"
 		if strings.HasPrefix(req.Path, "/git/") {
-			cred = req.Basic
+			cred, wantCred, name = req.Basic, minted[0].PAT(), "the fetch's token"
 		}
-		if cred != f.worker {
-			t.Errorf("%s %s carried %q, want the worker token", req.Method, req.Path, cred)
+		if cred != wantCred {
+			t.Errorf("%s %s carried %q, want %s", req.Method, req.Path, cred, name)
 		}
 	}
 	ran, err := os.ReadFile(out)
@@ -771,6 +783,62 @@ func TestRunHealth_RunsTheHealthCommandAtTheCommit(t *testing.T) {
 	}
 	if _, err := f.svc.RunHealth(context.Background(), "nope", next, 10); !errors.Is(err, workspace.ErrNotFound) {
 		t.Errorf("RunHealth of an unregistered slug = %v, want ErrNotFound", err)
+	}
+}
+
+// recordEnv makes runner hand every command's variables to the returned
+// function's list, as an identity that runs commands as another user sees
+// them, and run the command as the test's user.
+func recordEnv(runner *command.Runner) func() []string {
+	var mu sync.Mutex
+	var seen []string
+	runner.SetIdentity(func(cmd *exec.Cmd) (func(), error) {
+		mu.Lock()
+		seen = append(seen, cmd.Env...)
+		mu.Unlock()
+		cmd.Env = append(os.Environ(), cmd.Env...)
+		return nil, nil
+	})
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+func TestRunHealth_KeepsTheWorkerTokenFromTheCommandsItRuns(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	seen := recordEnv(f.runner)
+	if r := f.register(t, map[string]any{"slug": "demo", "health_command": "true"}); r.status != http.StatusCreated {
+		t.Fatalf("registration answered %d %s, want 201", r.status, r.raw)
+	}
+	next := f.repo.AddCommit(t, map[string]string{"NEXT.md": "next\n"}, "Add the next file")
+
+	if _, err := f.svc.RunHealth(context.Background(), "demo", next, 10); err != nil {
+		t.Fatalf("RunHealth: %v", err)
+	}
+
+	basic := base64.StdEncoding.EncodeToString([]byte("x:" + f.worker))
+	for _, kv := range seen() {
+		if strings.Contains(kv, f.worker) || strings.Contains(kv, basic) {
+			t.Errorf("a command was given the worker token in %s", strings.SplitN(kv, "=", 2)[0])
+		}
+	}
+	for _, req := range f.hub.Requests() {
+		if strings.HasPrefix(req.Path, "/git/") && req.Basic == f.worker {
+			t.Errorf("%s %s carried the worker token", req.Method, req.Path)
+		}
+	}
+	// One token for the registration's fetch and one for the health run's.
+	minted := f.hub.MintedTokens()
+	if len(minted) != 2 {
+		t.Fatalf("the hub minted %d tokens, want 2", len(minted))
+	}
+	for _, tok := range minted {
+		if tok.Workspace != "demo" || !slices.Equal(tok.Permissions, []string{"git:read"}) || !tok.Revoked {
+			t.Errorf("the fetch's token = %+v, want one bound to demo, holding git:read alone, revoked after the fetch", tok)
+		}
 	}
 }
 

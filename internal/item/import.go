@@ -62,7 +62,7 @@ func WithCheckout(fn Checkout) Option { return func(s *Service) { s.checkout = f
 // HubCheckout is the Checkout the daemon uses: it reads the head of the
 // workspace's default branch, head_sha, from the hub, and brings the clone
 // <clonesDir>/<slug>.import to it with gitclone.Sync, fetching from the
-// workspace's git URL with the worker token through runner. A hub that
+// workspace's git URL through runner with a token minted for that fetch. A hub that
 // gives no answer is ErrHubUnavailable; an answer of the hub is its
 // *hub.Error.
 func HubCheckout(hc *hub.Client, ws Workspaces, runner *command.Runner, clonesDir string) Checkout {
@@ -81,7 +81,9 @@ func HubCheckout(hc *hub.Client, ws Workspaces, runner *command.Runner, clonesDi
 			return "", fmt.Errorf("the hub names no head of the default branch of %s", slug)
 		}
 		dir := filepath.Join(clonesDir, slug+".import")
-		err = gitclone.Sync(ctx, gitclone.Options{URL: w.GitURL, Token: hc.Secret(hub.Worker), Dir: dir, Commit: hw.HeadSHA, Runner: runner})
+		err = hc.WithFetchToken(ctx, slug, func(token string) error {
+			return gitclone.Sync(ctx, gitclone.Options{URL: w.GitURL, Token: token, Dir: dir, Commit: hw.HeadSHA, Runner: runner})
+		})
 		if err != nil {
 			return "", fmt.Errorf("cannot fetch the default branch of %s: %s", slug, strings.TrimPrefix(err.Error(), "gitclone: "))
 		}
