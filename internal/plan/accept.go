@@ -26,6 +26,15 @@ type result struct {
 	Outcome         string  `json:"outcome"`
 	Reason          string  `json:"reason"`
 	RemainingScopes []scope `json:"remaining_scopes"`
+	Replies         []reply `json:"replies"`
+}
+
+// reply is the planner's answer to the finding ID of its findings file:
+// whether it changed the package for it, and what it says.
+type reply struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
+	Text   string `json:"text"`
 }
 
 // scope is a part of the work the planner left out of its package.
@@ -36,10 +45,12 @@ type scope struct {
 }
 
 // accepted is a package the acceptance took from an item's fork, with the
-// parts its planner left out of it.
+// parts its planner left out of it and, from a revision, its replies to
+// the findings.
 type accepted struct {
-	pkg    Package
-	scopes []scope
+	pkg     Package
+	scopes  []scope
+	replies []reply
 }
 
 // refusal is why a planner's result, or what the item's branch holds, is
@@ -75,7 +86,7 @@ func (s *Service) accept(ctx context.Context, it item.Item, number string, res s
 	if err != nil {
 		return nil, err
 	}
-	got.scopes = doc.RemainingScopes
+	got.scopes, got.replies = doc.RemainingScopes, doc.Replies
 	return got, nil
 }
 

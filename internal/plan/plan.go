@@ -58,6 +58,9 @@ func init() {
 			content BLOB NOT NULL,
 			PRIMARY KEY (item, head, path)
 		)`,
+		// The findings of the person are numbered per item, also once the
+		// planner was given them and they are pending no longer.
+		`ALTER TABLE plans ADD COLUMN person_findings INTEGER NOT NULL DEFAULT 0`,
 	)
 }
 
@@ -182,10 +185,15 @@ type Plan struct {
 	// and Verdict is the last review's.
 	Round   int
 	Verdict string
-	// Findings are the findings the planner was given, with its replies;
-	// Pending those of the person it has not been given yet.
+	// Findings are the findings of the last review that objected, with
+	// the planner's replies once its revision answered them, none after an
+	// agreement; Pending those of the person the planner has not been
+	// given yet.
 	Findings []Finding
 	Pending  []Finding
+	// PersonFindings is how many findings the person has added to the
+	// plan, pending or not: the next one is p<PersonFindings+1>.
+	PersonFindings int
 	// Parts are the split parts the planner reported.
 	Parts []Part
 	// Decision is the id of the open plan decision, 0 for none; Answer the
@@ -280,9 +288,9 @@ func read(ctx context.Context, q querier, n int64) (Plan, error) {
 	var number int
 	var findings, pending, parts, answer, evidence string
 	err := q.QueryRowContext(ctx, `SELECT requested, no_plan_approval, number, package_dir, head, phase, round, verdict,
-			findings, pending, parts, decision, answer, evidence FROM plans WHERE item = ?`, n).
+			findings, pending, parts, decision, answer, evidence, person_findings FROM plans WHERE item = ?`, n).
 		Scan(&p.Requested, &p.NoPlanApproval, &number, &p.PackageDir, &p.Head, &p.Phase, &p.Round, &p.Verdict,
-			&findings, &pending, &parts, &p.Decision, &answer, &evidence)
+			&findings, &pending, &parts, &p.Decision, &answer, &evidence, &p.PersonFindings)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
 	}
@@ -357,15 +365,15 @@ func write(ctx context.Context, tx *event.Tx, workspace string, p Plan) error {
 		answer = string(raw)
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO plans (item, workspace, requested, no_plan_approval, number, package_dir, head, phase,
-			round, verdict, findings, pending, parts, decision, answer, evidence)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			round, verdict, findings, pending, parts, decision, answer, evidence, person_findings)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (item) DO UPDATE SET workspace = excluded.workspace, requested = excluded.requested,
 			no_plan_approval = excluded.no_plan_approval, number = excluded.number, package_dir = excluded.package_dir,
 			head = excluded.head, phase = excluded.phase, round = excluded.round, verdict = excluded.verdict,
 			findings = excluded.findings, pending = excluded.pending, parts = excluded.parts, decision = excluded.decision,
-			answer = excluded.answer, evidence = excluded.evidence`,
+			answer = excluded.answer, evidence = excluded.evidence, person_findings = excluded.person_findings`,
 		p.Item, workspace, p.Requested, p.NoPlanApproval, number, p.PackageDir, p.Head, p.Phase, p.Round, p.Verdict,
-		lists[0], lists[1], lists[2], p.Decision, answer, lists[3])
+		lists[0], lists[1], lists[2], p.Decision, answer, lists[3], p.PersonFindings)
 	if err != nil {
 		return fmt.Errorf("item %d: storing its plan: %w", p.Item, err)
 	}

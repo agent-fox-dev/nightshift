@@ -3,7 +3,7 @@
   "spec_id": "05",
   "spec_name": "planning",
   "schema_version": 3,
-  "updated_at": "2026-11-28T22:35:54Z",
+  "updated_at": "2026-11-28T22:44:41Z",
   "tasks": [
     {
       "id": 1,
@@ -548,7 +548,127 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepPlanning_AsksForTheReviewerOfTheAcceptedPackage",
+              "failed": {
+                "at": "2026-11-28T22:40:34Z",
+                "tree": "8b1978bdc6904a428d04e5779c1e3a087e43a6a4"
+              },
+              "passed": {
+                "at": "2026-11-28T22:44:38Z",
+                "tree": "4997b3e27037ce7b78a656c291c17173161db264"
+              }
+            },
+            {
+              "test": "./internal/plan:TestStepPlanning_ShowsALaterReviewAFindingThePlannerDidNotReplyTo",
+              "failed": {
+                "at": "2026-11-28T22:40:34Z",
+                "tree": "8b1978bdc6904a428d04e5779c1e3a087e43a6a4"
+              },
+              "passed": {
+                "at": "2026-11-28T22:44:38Z",
+                "tree": "4997b3e27037ce7b78a656c291c17173161db264"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepPlanning_EndsPlanningWhenTheReviewerAgreesOrObjectedToTheEnd",
+              "failed": {
+                "at": "2026-11-28T22:40:34Z",
+                "tree": "8b1978bdc6904a428d04e5779c1e3a087e43a6a4"
+              },
+              "passed": {
+                "at": "2026-11-28T22:44:38Z",
+                "tree": "4997b3e27037ce7b78a656c291c17173161db264"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepPlanning_AsksThePlannerToAnswerTheFindings",
+              "failed": {
+                "at": "2026-11-28T22:40:34Z",
+                "tree": "8b1978bdc6904a428d04e5779c1e3a087e43a6a4"
+              },
+              "passed": {
+                "at": "2026-11-28T22:44:38Z",
+                "tree": "4997b3e27037ce7b78a656c291c17173161db264"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepPlanning_StoresTheRepliesOfARevisionAndHasItsPackageReviewed",
+              "failed": {
+                "at": "2026-11-28T22:40:34Z",
+                "tree": "8b1978bdc6904a428d04e5779c1e3a087e43a6a4"
+              },
+              "passed": {
+                "at": "2026-11-28T22:44:38Z",
+                "tree": "4997b3e27037ce7b78a656c291c17173161db264"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepPlanning_EndsPlanningWhenTheReviewerAgreesOrObjectedToTheEnd",
+              "failed": {
+                "at": "2026-11-28T22:40:34Z",
+                "tree": "8b1978bdc6904a428d04e5779c1e3a087e43a6a4"
+              },
+              "passed": {
+                "at": "2026-11-28T22:44:38Z",
+                "tree": "4997b3e27037ce7b78a656c291c17173161db264"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.6",
+          "tests": [
+            {
+              "test": "./internal/plan:TestAddFinding_HasAnAgreedPlanRevisedWithThePersonsFindingsAndReviewedAgain",
+              "failed": {
+                "at": "2026-11-28T22:40:34Z",
+                "tree": "8b1978bdc6904a428d04e5779c1e3a087e43a6a4"
+              },
+              "passed": {
+                "at": "2026-11-28T22:44:38Z",
+                "tree": "4997b3e27037ce7b78a656c291c17173161db264"
+              }
+            },
+            {
+              "test": "./internal/plan:TestAddFinding_TakesAFindingForAPlanThatIsDueAtWorkOrBeforeThePerson",
+              "failed": {
+                "at": "2026-11-28T22:40:34Z",
+                "tree": "8b1978bdc6904a428d04e5779c1e3a087e43a6a4"
+              },
+              "passed": {
+                "at": "2026-11-28T22:44:38Z",
+                "tree": "4997b3e27037ce7b78a656c291c17173161db264"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 5,

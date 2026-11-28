@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -173,7 +174,6 @@ func TestStepPlanning_RefusesAResultWhosePackageIsNotAccepted(t *testing.T) {
 func TestStepPlanning_MakesAnItemOfEachPartThePlannerLeftOutOnce(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	ctx := context.Background()
 	it := f.planned(t, item.KindDefect)
 	f.thenPlanner(t, it.Number, "s-1", plannerPackage(t, pkgGreeting), written(`"remaining_scopes": [
 		{"name": "audit_log", "summary": "s1", "text": "Log every greeting"},
@@ -204,22 +204,20 @@ func TestStepPlanning_MakesAnItemOfEachPartThePlannerLeftOutOnce(t *testing.T) {
 		t.Errorf("the plan's parts are %q, want %q", got, want)
 	}
 
-	// A later result of the item that lists a part again makes no second
-	// item of it.
-	f.push(t, it.Number, plannerPackage(t, pkgRevised))
-	err := f.svc.Planned(ctx, f.get(t, it.Number), session.RunResult{ID: "s-2", Outcome: session.Completed, ResultFile: []byte(written(`"remaining_scopes": [
+	// A revision whose result lists a part again makes no second item of
+	// it, and one of the part it lists first.
+	f.thenReview(session.VerdictObject, session.Finding{Text: "the export is missing"})
+	f.thenPlanner(t, it.Number, "s-2", plannerPackage(t, pkgRevised), written(`"remaining_scopes": [
 		{"name": "audit_log", "summary": "s1", "text": "Log every greeting"},
-		{"name": "export", "summary": "Export greetings", "text": "Export the greetings"}]`))})
-	if err != nil {
-		t.Fatalf("storing the later result: %v", err)
-	}
+		{"name": "export", "summary": "Export greetings", "text": "Export the greetings"}]`))
+	f.steps(t, it.Number, 2)
 
 	later := f.get(t, it.Number).Children
 	if len(later) != 3 {
-		t.Fatalf("the item has the children %v after the later result, want three", later)
+		t.Fatalf("the item has the children %v after the revision, want three", later)
 	}
 	if got, want := parts(), []string{fmt.Sprintf("audit_log=%d", kids[0]), fmt.Sprintf("rate_limit=%d", kids[1]), fmt.Sprintf("export=%d", later[2])}; !slices.Equal(got, want) {
-		t.Errorf("the plan's parts are %q after the later result, want %q", got, want)
+		t.Errorf("the plan's parts are %q after the revision, want %q", got, want)
 	}
 }
 
@@ -231,23 +229,22 @@ func TestPlanned_KeepsALaterPackageBesideTheFirstAndOpensNoSecondChange(t *testi
 	if err := f.step(t, it.Number); err != nil {
 		t.Fatalf("StepPlanning = %v, want nil", err)
 	}
+	// The review objects, and the planner's revision pushes another commit.
 	revised := plannerPackage(t, pkgRevised)
-	head := f.push(t, it.Number, revised)
+	f.thenReview(session.VerdictObject, session.Finding{Text: "the name is missing"})
+	head := f.thenPlanner(t, it.Number, "s-2", revised, written())
 
-	err := f.svc.Planned(context.Background(), f.get(t, it.Number), session.RunResult{ID: "s-2", Outcome: session.Completed, ResultFile: []byte(written())})
+	f.steps(t, it.Number, 2)
 
-	if err != nil {
-		t.Fatalf("storing the later result: %v", err)
+	if *head == *first || *head == "" {
+		t.Fatalf("the revision is the commit %q, want another than the first package's %s", *head, *first)
 	}
-	if head == *first {
-		t.Fatalf("the revision is the commit %s of the first package, want another", head)
-	}
-	f.wantKept(t, it.Number, head, revised)
+	f.wantKept(t, it.Number, *head, revised)
 	if n := f.keptCommits(t, it.Number); n != 2 {
 		t.Errorf("the store keeps the package at %d commits, want the first beside the revision", n)
 	}
-	if p := f.stored(t, it.Number); p.Head != head || p.PackageDir != greetingDir {
-		t.Errorf("the plan is %+v, want the package at the revision %s", p, head)
+	if p := f.stored(t, it.Number); p.Head != *head || p.PackageDir != greetingDir {
+		t.Errorf("the plan is %+v, want the package at the revision %s", p, *head)
 	}
 	if texts := f.entries(t, it.Number, "plan_written"); len(texts) != 2 {
 		t.Errorf("the thread's plan_written entries are %q, want one for each package", texts)
@@ -264,16 +261,20 @@ func TestPlanned_RefusesALaterResultAndKeepsThePackageBefore(t *testing.T) {
 	if err := f.step(t, it.Number); err != nil {
 		t.Fatalf("StepPlanning = %v, want nil", err)
 	}
+	f.thenReview(session.VerdictObject, session.Finding{Text: "the task names no criterion"})
+	f.steps(t, it.Number, 1)
 	before := f.stored(t, it.Number)
-	f.push(t, it.Number, plannerPackage(t, pkgUnknownCriterion))
+	// The planner's revision pushes a package that does not validate.
+	f.thenPlanner(t, it.Number, "s-2", plannerPackage(t, pkgUnknownCriterion), written())
 
-	err := f.svc.Planned(context.Background(), f.get(t, it.Number), session.RunResult{ID: "s-2", Outcome: session.Completed, ResultFile: []byte(written())})
+	f.steps(t, it.Number, 1)
 
-	if err == nil || !strings.HasPrefix(err.Error(), "package 05 does not validate: C4: ") {
-		t.Fatalf("storing the later result = %v, want the refusal of a package that does not validate", err)
+	ended := f.sessions.ended()
+	if last := ended[len(ended)-1]; last.Outcome != session.Failed || !strings.HasPrefix(last.Reason, "package 05 does not validate: C4: ") {
+		t.Fatalf("the revision ended as %+v, want it failed by the refusal of a package that does not validate", last)
 	}
-	if got := f.stored(t, it.Number); got.Head != before.Head || got.Phase != before.Phase {
-		t.Errorf("the plan is %+v, want it as before the refused result: %+v", got, before)
+	if got := f.stored(t, it.Number); !reflect.DeepEqual(got, before) {
+		t.Errorf("the plan is\n%+v, want it as before the refused result:\n%+v", got, before)
 	}
 	f.wantKept(t, it.Number, *first, files)
 }

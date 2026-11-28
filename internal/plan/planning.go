@@ -3,6 +3,7 @@ package plan
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
@@ -21,8 +22,9 @@ const stepPlan = "plan"
 // call and returns, and the scheduler calls it again: it creates the
 // item's fork where it has none, gives the item its package number, and
 // acts on the phase of the plan. In PhaseDraft that is the planner's
-// session, whose package is accepted from the fork; a plan in another
-// phase is left as it is. While the hub is not available it does nothing.
+// session, whose package is accepted from the fork; in PhaseReview the
+// reviewer's session, and in PhaseRevise the planner's revision that
+// answers the findings. While the hub is not available it does nothing.
 func (s *Service) StepPlanning(ctx context.Context, it item.Item) error {
 	if it.State != item.StatePlanning || !s.hub.Available(hub.Worker) {
 		return nil
@@ -41,8 +43,25 @@ func (s *Service) StepPlanning(ctx context.Context, it item.Item) error {
 		return s.draft(ctx, it, p)
 	}
 	// What an accepted package asks for beside the store is done at the
-	// call that accepted it; a call it failed in left it for this one.
-	return s.settle(ctx, it, "")
+	// call that accepted it; a call it failed in left it for this one,
+	// which does that and nothing else.
+	rec, err := s.changes.Get(ctx, it.Number)
+	if err != nil {
+		return err
+	}
+	if rec.Change == 0 || slices.ContainsFunc(p.Parts, func(part Part) bool { return part.Item == 0 }) {
+		return s.settle(ctx, it, "")
+	}
+	switch p.Phase {
+	case PhaseReview:
+		return s.review(ctx, it, p)
+	case PhaseRevise:
+		return s.revise(ctx, it, p)
+	case PhaseEnded:
+		// The rounds are over, and no session is asked for: what follows
+		// is the person's decision about the plan.
+	}
+	return nil
 }
 
 // draft is the step of a plan with no accepted package. A branch that
@@ -55,7 +74,7 @@ func (s *Service) draft(ctx context.Context, it item.Item, p Plan) error {
 	var refused *refusal
 	switch {
 	case err == nil:
-		return s.planned(ctx, it, session.RunResult{}, got)
+		return s.planned(ctx, it, session.RunResult{}, got, nil)
 	case !errors.As(err, &refused):
 		return err
 	}
@@ -80,7 +99,7 @@ func (s *Service) draft(ctx context.Context, it item.Item, p Plan) error {
 	if err != nil || !completed {
 		return err
 	}
-	return s.planned(ctx, it, res, got)
+	return s.planned(ctx, it, res, got, nil)
 }
 
 // run asks for the session req and reports whether it completed. A
@@ -105,8 +124,9 @@ func (s *Service) run(ctx context.Context, req sched.Request) (res session.RunRe
 // package got that its acceptance took from the fork, or, where the
 // acceptance did not run in this call, the one it takes now. Then it
 // does what the package asks for beside the store. A first planner and a
-// revision end here alike.
-func (s *Service) planned(ctx context.Context, it item.Item, res session.RunResult, got *accepted) error {
+// revision end here alike; round, of a revision, is what the accepted
+// result changes of the plan beside its package.
+func (s *Service) planned(ctx context.Context, it item.Item, res session.RunResult, got *accepted, round func(p *Plan, got *accepted)) error {
 	if got == nil {
 		p, err := s.Get(ctx, it.Number)
 		if err != nil {
@@ -116,7 +136,11 @@ func (s *Service) planned(ctx context.Context, it item.Item, res session.RunResu
 			return err
 		}
 	}
-	if err := s.keep(ctx, it, got); err != nil {
+	var with func(p *Plan)
+	if round != nil {
+		with = func(p *Plan) { round(p, got) }
+	}
+	if err := s.keep(ctx, it, got, with); err != nil {
 		return err
 	}
 	return s.settle(ctx, it, res.ID)

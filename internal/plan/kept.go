@@ -65,8 +65,10 @@ func (s *Service) Kept(ctx context.Context, n int64) (Package, error) {
 // plan holds its directory and head and waits for its review, the parts
 // the planner left out are listed, each name once, the package's text is
 // kept beside the texts of the commits before, and the item's thread says
-// that the package was written.
-func (s *Service) keep(ctx context.Context, it item.Item, got *accepted) error {
+// that the package was written. What round changes of the plan, when it
+// is not nil, is stored with it: a revision's replies and where its round
+// goes on.
+func (s *Service) keep(ctx context.Context, it item.Item, got *accepted, round func(p *Plan)) error {
 	pkg := got.pkg
 	_, err := s.update(ctx, it, func(tx *event.Tx, p *Plan) error {
 		p.PackageDir, p.Head, p.Phase = pkg.Dir, pkg.Head, PhaseReview
@@ -78,6 +80,9 @@ func (s *Service) keep(ctx context.Context, it item.Item, got *accepted) error {
 				continue
 			}
 			p.Parts = append(p.Parts, Part{Name: sc.Name, Summary: sc.Summary, Text: sc.Text})
+		}
+		if round != nil {
+			round(p)
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM plan_texts WHERE item = ? AND head = ?`, it.Number, pkg.Head); err != nil {
 			return err

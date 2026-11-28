@@ -657,3 +657,89 @@ func (f *fixture) gitUsedItsOwnTokens(t *testing.T, fork string) {
 		}
 	}
 }
+
+// thenReview scripts the next session as a review that completes with the
+// verdict and its findings.
+func (f *fixture) thenReview(verdict string, findings ...session.Finding) {
+	f.sessions.thenResult(session.RunResult{Outcome: session.Completed, Verdict: &session.Verdict{Verdict: verdict, Findings: findings}})
+}
+
+// reply is one entry of the replies of a revision's result file.
+func reply(id, action, text string) string {
+	return fmt.Sprintf(`{"id": %q, "action": %q, "text": %q}`, id, action, text)
+}
+
+// thenRevision scripts the next session as a planner's revision of item
+// n's package: it pushes files, when there are any, and ends with a result
+// that says written and holds replies, each made with reply. The commit
+// pushed is in what it returns once the session ran.
+func (f *fixture) thenRevision(t *testing.T, n int64, files map[string]string, replies ...string) *string {
+	t.Helper()
+	return f.thenPlanner(t, n, "s-revision", files, written(`"replies": [`+strings.Join(replies, ", ")+`]`))
+}
+
+// reviewing creates an item of kind in planning whose planner pushed the
+// package 05_greeting, which was accepted: its plan waits for its first
+// review at the commit returned.
+func (f *fixture) reviewing(t *testing.T, kind string) (item.Item, string) {
+	t.Helper()
+	it := f.planned(t, kind)
+	head := f.thenPlanner(t, it.Number, "s-1", plannerPackage(t, pkgGreeting), written())
+	if err := f.step(t, it.Number); err != nil {
+		t.Fatalf("the planner's StepPlanning = %v, want nil", err)
+	}
+	if p := f.stored(t, it.Number); p.Phase != plan.PhaseReview {
+		t.Fatalf("the plan is %+v after the planner, want it in review", p)
+	}
+	return f.get(t, it.Number), *head
+}
+
+// steps calls the step of planning for item n count times, each of which
+// must return nil.
+func (f *fixture) steps(t *testing.T, n int64, count int) {
+	t.Helper()
+	for i := range count {
+		if err := f.step(t, n); err != nil {
+			t.Fatalf("StepPlanning, call %d = %v, want nil", i+1, err)
+		}
+	}
+}
+
+// toTheEnd calls the step of planning for item n until its plan has
+// ended, and fails the test when it does not within the sessions scripted.
+func (f *fixture) toTheEnd(t *testing.T, n int64) plan.Plan {
+	t.Helper()
+	for range 12 {
+		if p := f.stored(t, n); p.Phase == plan.PhaseEnded {
+			return p
+		}
+		f.steps(t, n, 1)
+	}
+	p := f.stored(t, n)
+	if p.Phase != plan.PhaseEnded {
+		t.Fatalf("the plan is %+v after twelve steps, want it ended", p)
+	}
+	return p
+}
+
+// by is the requests among asked that carry the role.
+func by(asked []sched.Request, role string) []sched.Request {
+	var out []sched.Request
+	for _, req := range asked {
+		if req.Role == role {
+			out = append(out, req)
+		}
+	}
+	return out
+}
+
+// findingsOf is the findings file of the planner request req, as the
+// planner reads it.
+func findingsOf(t *testing.T, req sched.Request) []map[string]any {
+	t.Helper()
+	var list []map[string]any
+	if err := json.Unmarshal([]byte(req.Inputs["findings"]), &list); err != nil {
+		t.Fatalf("the findings file %q is no JSON array of objects: %v", req.Inputs["findings"], err)
+	}
+	return list
+}
