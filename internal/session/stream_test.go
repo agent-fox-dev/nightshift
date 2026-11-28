@@ -11,7 +11,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -296,5 +298,53 @@ func TestRun_PassesALineOverTheLimitThroughUnread(t *testing.T) {
 	}
 	if long := lines[1]; len(long) != len(head)+pad+len(tail) || !bytes.HasPrefix(long, []byte(head)) || !bytes.HasSuffix(long, []byte(tail)) {
 		t.Errorf("the long line is %d bytes in the stream, want it unchanged with %d", len(long), len(head)+pad+len(tail))
+	}
+}
+
+// TestRun_CountsTheTokensOfARecordedClaudeStream reads a stream claude
+// itself wrote. testdata/claude_stream.jsonl is the standard output of
+// claude 2.1.332, run as a session runs it (claude -p <prompt> --model
+// haiku and the session's other flags), with the paths and the local
+// configuration of its init event and the output of its hook event taken
+// out. Its three assistant messages report 6 input, 24700 cache-creation,
+// 46663 cache-read and 23 output tokens, the second message in two events;
+// its result event reports the same with 212 output tokens.
+func TestRun_CountsTheTokensOfARecordedClaudeStream(t *testing.T) {
+	t.Parallel()
+	recorded, err := filepath.Abs(filepath.Join("testdata", "claude_stream.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t)
+	var mu sync.Mutex
+	var counts []int64
+	f.svc.ObserveUsage(func(ch session.UsageChange) {
+		mu.Lock()
+		defer mu.Unlock()
+		counts = append(counts, ch.Tokens)
+	})
+	f.claude.Script(t, `printf '{}' > "$(arg result)"`+"\n"+`cat '`+recorded+`'`)
+
+	res := f.run(t, f.spec(t, session.RoleImplementer))
+
+	if res.Outcome != session.Completed {
+		t.Fatalf("outcome = %s, %q; want completed", res.Outcome, res.Reason)
+	}
+	want := session.Usage{InputTokens: 6, OutputTokens: 212, CacheCreationTokens: 24700, CacheReadTokens: 46663}
+	if res.Usage != want || res.Tokens != 24918 {
+		t.Errorf("usage = %+v, %d tokens; want %+v, 24918 tokens", res.Usage, res.Tokens, want)
+	}
+	// While it ran, the count was that of the messages, each once.
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(counts, 24729) || counts[len(counts)-1] != 24918 {
+		t.Errorf("counts while running = %v, want 24729 after the last message and 24918 at the end", counts)
+	}
+	usage := f.hub.Usage(res.ID)
+	if len(usage) != 1 || usage[0].InputTokens != 6 || usage[0].OutputTokens != 212 || usage[0].CacheReadTokens != 46663 {
+		t.Errorf("usage records = %+v, want one with input 6, output 212, cache read 46663", usage)
+	}
+	if s, _ := f.hub.Session(res.ID); s.CacheCreationInputTokens != 24700 {
+		t.Errorf("hub session = %+v, want cache creation 24700", s)
 	}
 }
