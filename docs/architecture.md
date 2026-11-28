@@ -111,7 +111,10 @@ the command in a process group of its own with only `HOME`, `USER`,
 through. When its standard input closes it sends `SIGTERM` to the group,
 waits until the group is empty, sends `SIGKILL` 10 seconds later to what
 remains, and exits: that is how the daemon ends a
-process of another user, and why no session outlives the daemon.
+process of another user, and why no session outlives the daemon. The
+group's id is the process id of a holder, the helper started a second time,
+which leaves the group once the command has joined it and is reaped last:
+the id names no other group while the helper still signals it (ADR 04).
 `command.Runner`'s identity (`UserRunner.Identity`) turns each command into
 a helper call and ends it by closing that pipe; `gitclone` creates, resets
 and removes its directories through the same runner

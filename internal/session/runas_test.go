@@ -2,7 +2,6 @@ package session_test
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -194,19 +193,55 @@ func TestUserRunner_EndsTheCommandsProcessGroup(t *testing.T) {
 	}
 }
 
-func TestHelperMain_WaitsPlainlyWhereItCannotWaitWithoutReaping(t *testing.T) {
+func TestUserRunner_KeepsTheGroupsIdFromReuseWhileItWaitsOutTheGrace(t *testing.T) {
 	t.Parallel()
-	// The helper's input stays open: nothing asks it to end the command.
-	in, held := io.Pipe()
-	defer held.Close()
-	go held.Write([]byte(`{"argv":["sh","-c","sleep 0.2; echo done; exit 3"],"dir":"/"}` + "\n"))
-	var stdout, stderr bytes.Buffer
-
-	code := session.HelperMain(in, &stdout, &stderr, session.WithAwaitExit(func(int) error { return errors.ErrUnsupported }))
-
-	if code != 3 || stdout.String() != "done\n" {
-		t.Errorf("the helper exited %d having passed on %q (stderr %q), want the command's own 3 and done", code, stdout.String(), stderr.String())
+	// A grace long enough to look at the helper in the middle of it.
+	const grace = time.Second
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
+	runner := session.NewUserRunner("", exe, session.WithGrace(grace), session.WithHelperEnv(os.Environ()))
+	// The command ends at SIGTERM and a member of its group does not, so
+	// the helper waits out the grace with the command gone.
+	line := "(trap '' TERM; : > ready; exec sleep 600) >/dev/null 2>&1 & " +
+		"while [ ! -e ready ]; do sleep 0.01; done; echo $!; wait"
+	p, err := runner.Start(t.Context(), session.Command{Argv: []string{"sh", "-c", line}, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	go io.Copy(io.Discard, p.Stderr())
+	out := bufio.NewScanner(p.Stdout())
+	if !out.Scan() {
+		t.Fatal("the command printed nothing, want its member's process id")
+	}
+	member, err := strconv.Atoi(out.Text())
+	if err != nil {
+		t.Fatalf("the command printed %q, want a process id", out.Text())
+	}
+	pgid, err := syscall.Getpgid(member)
+	if err != nil {
+		t.Fatalf("the group of the member %d: %v", member, err)
+	}
+
+	p.End()
+	go io.Copy(io.Discard, p.Stdout())
+	time.Sleep(grace / 2)
+	// The system gives a group's id to no new process, and so to no new
+	// group, while a process, even one that has exited, still has it as
+	// its process id.
+	held := syscall.Kill(pgid, 0)
+	if err := syscall.Kill(member, 0); err != nil {
+		t.Fatalf("the member was gone %v into a grace of %v (kill 0: %v), too early to tell", grace/2, grace, err)
+	}
+	if held != nil {
+		t.Errorf("%v into the grace no process holds the group's id %d (kill 0: %v), so the SIGKILL at the grace could reach another group", grace/2, pgid, held)
+	}
+
+	if outcome, err := p.Wait(); err != nil || !outcome.Ended {
+		t.Errorf("Wait = %+v, %v; want the outcome ended", outcome, err)
+	}
+	assertGone(t, member)
 }
 
 // assertGone fails the test when the process pid is still there a moment
