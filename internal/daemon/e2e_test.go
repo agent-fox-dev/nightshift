@@ -572,7 +572,7 @@ func TestDaemon_RefusesARegistrationThenRegistersAndRemovesTheWorkspace(t *testi
 	if code, stdout, stderr := r.nightshift("workspace", "set", "demo", "--daily-tokens", "1000"); code != 0 || stdout != "updated demo\n" {
 		t.Fatalf("workspace set = %d %q (stderr %q), want 0 \"updated demo\\n\"", code, stdout, stderr)
 	}
-	if got, want := list(), "demo  green  0/1000 tokens  health: true (30m0s)\n"; got != want {
+	if got, want := list(), "demo  green  0/1000 tokens  health: true (30m0s)  0 open\n"; got != want {
 		t.Errorf("after the set, workspace list printed %q, want %q", got, want)
 	}
 	adopted := w.hub.Policy("demo")

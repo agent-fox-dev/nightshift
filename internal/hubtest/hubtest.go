@@ -5,7 +5,9 @@
 // serves real git repositories over smart HTTP at /git/<org>/<slug>.git,
 // answers the workspace object and the sync of the workspaces it holds,
 // holds each workspace's landing policy behind GET and PUT
-// /api/v1/workspaces/{slug}/policy, and keeps a log of every request it saw.
+// /api/v1/workspaces/{slug}/policy, answers the forge reads of the issues
+// it is given with their comments paged, and keeps a log of every request
+// it saw.
 package hubtest
 
 import (
@@ -88,9 +90,10 @@ type Hub struct {
 	tokens     map[string]*Token // by PAT
 	nextID     int
 	requests   []Request
-	repos      map[string]*Repository  // by path, /git/<org>/<slug>.git
-	policies   map[string]*policyState // by workspace slug
-	workspaces map[string]*Workspace   // by slug
+	repos      map[string]*Repository      // by path, /git/<org>/<slug>.git
+	policies   map[string]*policyState     // by workspace slug
+	workspaces map[string]*Workspace       // by slug
+	issues     map[string]map[int64]*Issue // by workspace slug and number
 }
 
 // New starts a fake hub on a loopback address and stops it when the test
@@ -163,6 +166,8 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc("POST /api/v1/workspaces/{slug}/sync", h.syncWorkspace)
 	mux.HandleFunc("GET /api/v1/workspaces/{slug}/policy", h.getPolicy)
 	mux.HandleFunc("PUT /api/v1/workspaces/{slug}/policy", h.putPolicy)
+	mux.HandleFunc("GET /api/v1/workspaces/{slug}/issues/{number}", h.getIssue)
+	mux.HandleFunc("GET /api/v1/workspaces/{slug}/issues/{number}/comments", h.getIssueComments)
 	mux.HandleFunc("/api/v1/", h.unknownRoute)
 	srv := &http.Server{Handler: h.logged(mux)}
 	h.mu.Lock()

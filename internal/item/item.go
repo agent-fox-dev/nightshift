@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
@@ -195,6 +196,12 @@ type Service struct {
 	ws     Workspaces
 	clock  func() time.Time
 	logger io.Writer
+	// hub is nil, and checkout too, for a service that imports nothing.
+	hub      *hub.Client
+	checkout Checkout
+	// imports runs one import of a package per workspace at a time, so
+	// that a checkout is read before the next one changes it.
+	imports slugLocks
 
 	// mu guards the hooks and the markers.
 	mu        sync.RWMutex
@@ -213,9 +220,14 @@ type marker struct {
 // New returns the item service kept in st, whose items' threads are
 // kept by in, which appends its events to log, takes the registered
 // workspaces from ws and the time from clock, and writes the errors of
-// its hooks to logger.
-func New(st *store.Store, in *inbox.Inbox, log *event.Log, ws Workspaces, clock func() time.Time, logger io.Writer) *Service {
-	return &Service{db: st.DB(), inbox: in, log: log, ws: ws, clock: clock, logger: logger}
+// its hooks to logger. It imports issues and packages once opts give it
+// the hub (WithHub) and a checkout (WithCheckout).
+func New(st *store.Store, in *inbox.Inbox, log *event.Log, ws Workspaces, clock func() time.Time, logger io.Writer, opts ...Option) *Service {
+	s := &Service{db: st.DB(), inbox: in, log: log, ws: ws, clock: clock, logger: logger}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // OnCreated makes fn be called with every item created from now on, once
@@ -334,6 +346,9 @@ type record struct {
 	planApproval bool
 	source       Source
 	parent       int64
+	// unique, when set, refuses the item in the transaction that would
+	// store it, so that two imports of one source do not both store it.
+	unique func(ctx context.Context, q querier) error
 }
 
 // itemEvent is the data of the events item.created and item.updated.
@@ -361,6 +376,11 @@ func (s *Service) insert(ctx context.Context, rec record) (Item, error) {
 	}
 	var it Item
 	err = s.log.Tx(ctx, func(tx *event.Tx) error {
+		if rec.unique != nil {
+			if err := rec.unique(ctx, tx); err != nil {
+				return err
+			}
+		}
 		var parent Item
 		var parentNumber sql.NullInt64
 		if rec.parent != 0 {

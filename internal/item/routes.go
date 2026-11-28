@@ -24,6 +24,7 @@ const maxBody = 1 << 20
 // check.
 func (s *Service) Mount(srv *api.Server) {
 	srv.Handle("POST /api/v1/items", http.HandlerFunc(s.handleCreate))
+	srv.Handle("POST /api/v1/items/import", http.HandlerFunc(s.handleImport))
 	srv.Handle("GET /api/v1/items", http.HandlerFunc(s.handleList))
 	srv.Handle("GET /api/v1/items/{number}", http.HandlerFunc(s.handleShow))
 	srv.Handle("POST /api/v1/items/{number}/abandon", http.HandlerFunc(s.handleAbandon))
@@ -151,6 +152,64 @@ func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) {
 	api.WriteJSON(w, http.StatusCreated, object(it, true))
 }
 
+// importMembers are the members the body of an import may have.
+var importMembers = []string{"workspace", "issue", "spec", "no_plan_approval"}
+
+// handleImport is POST /api/v1/items/import with {workspace, issue,
+// no_plan_approval?} or {workspace, spec}.
+func (s *Service) handleImport(w http.ResponseWriter, r *http.Request) {
+	members, err := decodeObject(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	var ws, spec string
+	var issue int64
+	var noPlanApproval bool
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		raw := members[name]
+		switch name {
+		case "workspace":
+			err = member(raw, &ws, "workspace must be a string")
+		case "issue":
+			if err = member(raw, &issue, "issue must be a positive integer"); err == nil && issue < 1 {
+				err = invalid("issue must be a positive integer")
+			}
+		case "spec":
+			err = member(raw, &spec, "spec must be a string of two or more digits, such as \"04\"")
+		case "no_plan_approval":
+			err = member(raw, &noPlanApproval, "no_plan_approval must be true or false")
+		default:
+			err = invalid("an import has no member %s; it has %v", name, importMembers)
+		}
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+	}
+	_, byIssue := members["issue"]
+	_, bySpec := members["spec"]
+	_, planned := members["no_plan_approval"]
+	var it Item
+	switch {
+	case byIssue == bySpec:
+		err = invalid("an import names an issue or a spec, and not both")
+	case bySpec && planned:
+		err = invalid("no_plan_approval is for an issue; a package's plan needs no approval")
+	case ws == "":
+		err = invalid("workspace is missing")
+	case byIssue:
+		it, err = s.ImportIssue(r.Context(), IssueImport{Workspace: ws, Issue: issue, NoPlanApproval: noPlanApproval})
+	default:
+		it, err = s.ImportSpec(r.Context(), ws, spec)
+	}
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	api.WriteJSON(w, http.StatusCreated, object(it, true))
+}
+
 // member reads the JSON raw into v, refusing it with message.
 func member(raw json.RawMessage, v any, message string) error {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, v) != nil {
@@ -259,9 +318,11 @@ func pathNumber(r *http.Request) (int64, error) {
 }
 
 // writeError answers err as the item routes do: 404 not_found for an
-// unknown item or workspace, 400 invalid_request for a refused argument,
-// 409 conflict for a move the item's state does not allow, 500 otherwise.
-// Nothing is answered to a client that went away.
+// unknown item, workspace or package, 400 invalid_request for a refused
+// argument, 409 conflict for a move the item's state does not allow and
+// for a refused import, 502 hub_error for an import the hub answered with
+// an error, 503 hub_unavailable for an import without the hub, 500
+// otherwise. Nothing is answered to a client that went away.
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case r.Context().Err() != nil:
@@ -269,8 +330,12 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		api.WriteError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, ErrInvalid), errors.Is(err, inbox.ErrInvalid):
 		api.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
-	case errors.Is(err, ErrTransition):
+	case errors.Is(err, ErrTransition), errors.Is(err, ErrConflict):
 		api.WriteError(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, ErrHubUnavailable):
+		api.WriteError(w, http.StatusServiceUnavailable, "hub_unavailable", err.Error())
+	case errors.Is(err, ErrHub):
+		api.WriteError(w, http.StatusBadGateway, "hub_error", err.Error())
 	default:
 		api.WriteError(w, http.StatusInternalServerError, "internal", err.Error())
 	}

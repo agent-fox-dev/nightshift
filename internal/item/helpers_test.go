@@ -5,7 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,12 +18,16 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/api"
+	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
+	"github.com/agent-fox-dev/spec/afspec"
 )
 
 const clientToken = "client-token"
@@ -111,19 +119,32 @@ func newFixture(t *testing.T) *fixture {
 // file twice as a restart does.
 func openFixture(t *testing.T, path string, c *clock) *fixture {
 	t.Helper()
+	return buildFixture(t, openStore(t, path), c, registered{"demo", "other"})
+}
+
+// openStore opens the store file at path, closed when the test ends if the
+// test has not closed it.
+func openStore(t *testing.T, path string) *store.Store {
+	t.Helper()
 	st, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+// buildFixture is the fixture over st, with the workspaces ws knows and
+// the item service built with opts.
+func buildFixture(t *testing.T, st *store.Store, c *clock, ws item.Workspaces, opts ...item.Option) *fixture {
+	t.Helper()
 	log, err := event.Open(st, c.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws := registered{"demo", "other"}
 	f := &fixture{clock: c, store: st, log: log, logged: &syncBuffer{}}
 	f.inbox = inbox.New(st, log, c.Now, ws)
-	f.items = item.New(st, f.inbox, log, ws, c.Now, f.logged)
+	f.items = item.New(st, f.inbox, log, ws, c.Now, f.logged, opts...)
 	f.items.OnCreated(func(_ context.Context, it item.Item) error {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -375,3 +396,252 @@ func threadID(t *testing.T, path string) int64 {
 func itemPath(n int64) string { return "/api/v1/items/" + itoa(n) }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// hubFixture is the fixture whose item service reads through a hub client
+// of a fake hub holding the workspace demo, and takes the tree of a
+// workspace's default branch from checkout, which yields a copy of the
+// package tree.
+type hubFixture struct {
+	*fixture
+	hub    *hubtest.Hub
+	hc     *hub.Client
+	worker string
+
+	checkoutMu  sync.Mutex
+	checkouts   int
+	checkoutErr error
+	tree        string
+}
+
+func newHubFixture(t *testing.T) *hubFixture {
+	t.Helper()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	hf := &hubFixture{hub: h, hc: hub.New(h.URL(), worker, approver), worker: worker, tree: specTree(t)}
+	hf.fixture = buildFixture(t, openStore(t, storetest.Path(t)), &clock{now: t0}, registered{"demo", "other"},
+		item.WithHub(hf.hc), item.WithCheckout(hf.checkout))
+	return hf
+}
+
+func (hf *hubFixture) checkout(context.Context, string) (string, error) {
+	hf.checkoutMu.Lock()
+	defer hf.checkoutMu.Unlock()
+	hf.checkouts++
+	if hf.checkoutErr != nil {
+		return "", hf.checkoutErr
+	}
+	return hf.tree, nil
+}
+
+// checkoutCalls is how many times the service asked for a checkout.
+func (hf *hubFixture) checkoutCalls() int {
+	hf.checkoutMu.Lock()
+	defer hf.checkoutMu.Unlock()
+	return hf.checkouts
+}
+
+// failCheckout makes every later checkout fail with err.
+func (hf *hubFixture) failCheckout(err error) {
+	hf.checkoutMu.Lock()
+	defer hf.checkoutMu.Unlock()
+	hf.checkoutErr = err
+}
+
+// unreachable stops the fake hub and has the hub client's monitor find
+// it gone, as its probe would.
+func (hf *hubFixture) unreachable(t *testing.T) {
+	t.Helper()
+	hf.hub.Stop()
+	hf.hc.Monitor().Probe(context.Background())
+	if hf.hc.Monitor().Reachable() {
+		t.Fatal("the monitor still finds the stopped hub reachable")
+	}
+}
+
+// importing posts an import with the members of req.
+func (f *fixture) importing(req map[string]any) answer {
+	return f.send(http.MethodPost, "/api/v1/items/import", body(req))
+}
+
+// workspaceFixture is the fixture over a real workspace service, whose
+// workspaces demo and other are registered against a fake hub, with the
+// item service tied to it and given the production checkout, as the
+// daemon builds them; the workspace routes are mounted beside the others.
+type workspaceFixture struct {
+	*fixture
+	hub        *hubtest.Hub
+	repos      map[string]*hubtest.Repository
+	workspaces *workspace.Service
+	clones     string
+}
+
+func newWorkspaceFixture(t *testing.T) *workspaceFixture {
+	t.Helper()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	wf := &workspaceFixture{hub: h, repos: map[string]*hubtest.Repository{}, clones: filepath.Join(t.TempDir(), "clones")}
+	st := openStore(t, storetest.Path(t))
+	hc := hub.New(h.URL(), worker, approver)
+	runner := &command.Runner{}
+	wf.workspaces = workspace.New(st, hc, runner, wf.clones)
+	for _, slug := range []string{"demo", "other"} {
+		wf.repos[slug] = h.AddWorkspace(t, hubtest.Workspace{Slug: slug})
+		if _, err := wf.workspaces.Register(context.Background(), workspace.Registration{Slug: slug, HealthCommand: "true", AdoptPolicy: true}); err != nil {
+			t.Fatalf("registering %s: %v", slug, err)
+		}
+	}
+	wf.fixture = buildFixture(t, st, &clock{now: t0}, wf.workspaces,
+		item.WithHub(hc), item.WithCheckout(item.HubCheckout(hc, wf.workspaces, runner, wf.clones)))
+	wf.items.RegisterWith(wf.workspaces)
+	wf.workspaces.Mount(wf.srv)
+	return wf
+}
+
+// The packages of the package tree, under .specs: 04 is active with its
+// task pending, 05 has a requirements.json cut off, 06 has a task that
+// names a criterion it lacks, 07 is a draft and 08 has every task done.
+var specFiles = sync.OnceValues(buildSpecFiles)
+
+// specTree writes the package tree into a directory of the test's and
+// returns it.
+func specTree(t *testing.T) string {
+	t.Helper()
+	files, err := specFiles()
+	if err != nil {
+		t.Fatalf("building the package tree: %v", err)
+	}
+	root := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// buildSpecFiles builds the package tree through afspec, once per test
+// process, and returns its files by slash-separated path.
+func buildSpecFiles() (map[string]string, error) {
+	root, err := os.MkdirTemp("", "item-specs-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(root)
+	type pkg struct {
+		id, name, title, criterion string
+		status                     string
+		done                       bool
+	}
+	for _, p := range []pkg{
+		{"04", "greeting", "Greeting", "REQ-1", "active", false},
+		{"05", "cut", "Cut short", "REQ-1", "active", false},
+		{"06", "unowned", "Unowned", "REQ-9.9", "active", false},
+		{"07", "draft", "Draft", "REQ-1", "draft", false},
+		{"08", "finished", "Finished", "REQ-1", "active", true},
+	} {
+		dir := filepath.Join(root, ".specs", p.id+"_"+p.name)
+		spec, err := writePackage(dir, p.id, p.name, p.title, p.criterion)
+		if err != nil {
+			return nil, fmt.Errorf("package %s: %w", p.id, err)
+		}
+		if p.status == "active" {
+			if spec, err = spec.Transition("active", dir); err != nil {
+				return nil, fmt.Errorf("package %s: %w", p.id, err)
+			}
+		}
+		if p.done {
+			for _, task := range spec.OpenTasks() {
+				for _, state := range []string{"in_progress", "done"} {
+					progress, err := spec.TransitionTask(task.Id, state)
+					if err != nil {
+						return nil, fmt.Errorf("package %s, task %d: %w", p.id, task.Id, err)
+					}
+					spec.Progress = progress
+				}
+			}
+			if err := spec.SaveProgress(dir); err != nil {
+				return nil, fmt.Errorf("package %s: %w", p.id, err)
+			}
+		}
+	}
+	cut := filepath.Join(root, ".specs", "05_cut", "requirements.json")
+	raw, err := os.ReadFile(cut)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(cut, raw[:len(raw)/2], 0o644); err != nil {
+		return nil, err
+	}
+	files := map[string]string{}
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		files[filepath.ToSlash(rel)] = string(content)
+		return err
+	})
+	return files, err
+}
+
+// writePackage saves in dir a draft package with one requirement, one
+// path and one task that owns criterion.
+func writePackage(dir, id, name, title, criterion string) (*afspec.Spec, error) {
+	spec := afspec.CreateSpec(id, name)
+	spec.Title, spec.CreatedAt, spec.Source = title, "2026-11-28T00:00:00Z", "docs/prd/greeting.md"
+	spec.PRDBody = "# " + title + "\n\n## Intent\n\nGreet the person.\n\n## Goals\n\n- Say hello.\n\n## Non-goals\n\n- Say more.\n"
+	rationale := "a person likes to be greeted"
+	req, err := afspec.AddRequirement(*spec.Requirements, afspec.Requirement{Id: "REQ-1", Title: "Greeting", Rationale: &rationale,
+		Criteria: []afspec.Criterion{afspec.EventDrivenCriterion("REQ-1.1", "a person asks", "greeter", "say hello").
+			WithContract("the text hello").WithCheck(afspec.CheckKindUnit, nil, "assert greet() == 'hello'")}})
+	if err != nil {
+		return nil, err
+	}
+	req, err = afspec.AddExecutionPath(req, afspec.ExecutionPath{Id: "PATH-1", Title: "A greeting",
+		Steps: []afspec.PathStep{{Actor: "person", Action: "asks"}, {Actor: "greeter", Action: "says hello"}},
+		Smoke: afspec.Smoke{RealComponents: []string{"greeter"}, EndState: []string{"hello is printed"}}})
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := afspec.AddTask(*spec.Tasks, afspec.Task{Id: 1, Title: "Greet", Criteria: []string{criterion},
+		Steps: []string{"write greet"}, Touches: []string{"greet.go"}})
+	if err != nil {
+		return nil, err
+	}
+	tasks.TestCommands = afspec.TestCommands{AllTests: "go test ./...", Linter: "go vet ./..."}
+	spec.Requirements, spec.Tasks = &req, &tasks
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return spec, spec.Save(dir)
+}
+
+// threadPath is the path of the thread id.
+func threadPath(id int64) string { return "/api/v1/threads/" + itoa(id) }
+
+// sameSet reports whether a and b hold the same numbers, each once.
+func sameSet(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := map[int64]int{}
+	for _, n := range a {
+		seen[n]++
+	}
+	for _, n := range b {
+		if seen[n] != 1 {
+			return false
+		}
+		seen[n]--
+	}
+	return true
+}

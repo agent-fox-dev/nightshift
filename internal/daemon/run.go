@@ -174,7 +174,9 @@ func (d *Daemon) open() error {
 	d.workspaces.Mount(d.api)
 	d.inbox = inbox.New(st, log, d.clock(), d.workspaces, inbox.WithLog(d.stderr))
 	d.inbox.Mount(d.api)
-	d.items = item.New(st, d.inbox, log, d.workspaces, d.clock(), d.stderr)
+	d.items = item.New(st, d.inbox, log, d.workspaces, d.clock(), d.stderr,
+		item.WithHub(d.hub), item.WithCheckout(item.HubCheckout(d.hub, d.workspaces, d.runner, d.cfg.ClonesDir)))
+	d.items.RegisterWith(d.workspaces)
 	d.items.Mount(d.api)
 	return nil
 }
