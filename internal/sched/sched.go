@@ -47,8 +47,10 @@ type Hub interface {
 
 // StepFunc carries out the step of an item's state. It is called in a
 // goroutine of its own, never twice at once for one item, and again at
-// the next pass after it returned, as long as the item's state has it and
-// no decision of the item is open.
+// the next pass after it returned, as long as the item's state has it, no
+// decision of the item is open or answered and not carried out yet, and
+// nothing holds the item. A step that abandons its own item, or moves it
+// to done, does so with the context it was called with.
 type StepFunc func(ctx context.Context, it item.Item) error
 
 // Guard says whether a session may start for the item; a refusal's
@@ -114,24 +116,32 @@ type namedGuard struct {
 type Scheduler struct {
 	c  Config
 	db *sql.DB
-	// base is the context of the steps, ended when Run ends; steps counts
-	// the goroutines that run them and the flush.
-	base  context.Context
-	stop  context.CancelFunc
-	steps sync.WaitGroup
+	// base is the context of the steps and the flush, ended by Stop.
+	base context.Context
+	stop context.CancelFunc
 	// wake asks the loop for a pass; sub is the subscription to the log
 	// that Run's watch starts with.
 	wake chan struct{}
 	sub  *event.Subscription
 	// passing makes passes run one at a time; flushing is set while a
-	// flush runs.
-	passing  sync.Mutex
-	flushing atomic.Bool
+	// flush runs. heldErrors is, for each item, the error of the last
+	// attempt to carry out its held answers, which a pass writes to the
+	// log once; passing guards it.
+	passing    sync.Mutex
+	flushing   atomic.Bool
+	heldErrors map[int64]string
 
 	// mu guards what follows.
 	mu      sync.Mutex
 	stepFns map[string]StepFunc
 	guards  []namedGuard
+	// stopped is set by Stop: nothing begins from then on. work counts
+	// what the scheduler has begun and that has not returned, the steps,
+	// the flush and the started sessions, and idle is closed once it is
+	// back at zero.
+	stopped bool
+	work    int
+	idle    chan struct{}
 	// stepping holds each item's running step.
 	stepping map[int64]stepRun
 	// stepEnds counts the steps that returned, and endedAt is the count at
@@ -146,17 +156,29 @@ type Scheduler struct {
 	pausedWorkspaces map[string]bool
 	onPause          []itemHook
 	onResume         []itemHook
+	// leaving holds the time each item's abandon began, and over the
+	// items that became done or abandoned: no step of them is called and
+	// no session of them starts.
+	leaving map[int64]time.Time
+	over    map[int64]bool
 	// answers are the handlers of the answers to the scheduler's
 	// decisions, by kind and option, for the answers a pause held.
 	answers map[answerKey]inbox.Handler
 	// queue is the requests that wait for their start, in the order they
-	// were asked; running counts the sessions started and not ended.
+	// were asked; running counts the sessions started and not ended, and
+	// active holds their requests.
 	queue   []*request
 	running int
+	active  map[*request]struct{}
 	seq     int64
 	// limiting makes the checks of the limit per item run one at a time,
-	// so that one session_limit decision opens however often an item asks.
+	// so that one session_limit decision opens however often an item asks;
+	// it guards reserved, the requests of each item that passed the check.
 	limiting sync.Mutex
+	reserved map[int64]*reservation
+	// asking makes the failures that may open a session_failed decision
+	// run one at a time, so that failures at once open one.
+	asking sync.Mutex
 	// pausing makes the pauses, the resumes and the holding of an answer
 	// run one at a time, so that no answer is held after its item's
 	// release read the held ones.
@@ -201,6 +223,8 @@ func New(c Config) (*Scheduler, error) {
 	s := &Scheduler{
 		c: c, db: c.Store.DB(), base: base, stop: stop, wake: make(chan struct{}, 1),
 		stepFns: map[string]StepFunc{}, stepping: map[int64]stepRun{}, endedAt: map[int64]uint64{}, answers: map[answerKey]inbox.Handler{},
+		heldErrors: map[int64]string{}, leaving: map[int64]time.Time{}, over: map[int64]bool{},
+		active: map[*request]struct{}{}, reserved: map[int64]*reservation{},
 	}
 	if err := s.loadPauses(context.Background()); err != nil {
 		stop()
@@ -258,12 +282,11 @@ func (s *Scheduler) Waiting(n int64) string {
 
 // Run runs a pass at once, then every interval and on Wake and on every
 // item.*, decision.* and session.* event of the log, until ctx ends. Then
-// it ends the context of the running steps, whose waiting requests leave
-// the queue and whose sessions are interrupted, and waits for them.
+// it stops, as Stop does, and waits for the steps and the sessions.
 func (s *Scheduler) Run(ctx context.Context) {
 	defer func() {
-		s.stop()
-		s.steps.Wait()
+		s.Stop()
+		s.Wait(context.Background())
 	}()
 	var watching sync.WaitGroup
 	watching.Go(func() { s.watch(ctx) })
@@ -322,8 +345,30 @@ func wakes(ev event.Event) bool {
 	return false
 }
 
-// pass calls the steps that are due and starts the sessions that may
-// start.
+// begin counts one more thing the scheduler runs, unless it has stopped;
+// s.mu is held.
+func (s *Scheduler) begin() bool {
+	if s.stopped {
+		return false
+	}
+	if s.work == 0 {
+		s.idle = make(chan struct{})
+	}
+	s.work++
+	return true
+}
+
+// end counts one thing less; s.mu is held.
+func (s *Scheduler) end() {
+	s.work--
+	if s.work == 0 {
+		close(s.idle)
+		s.idle = nil
+	}
+}
+
+// pass carries out the held answers that are due, calls the steps that
+// are due and starts the sessions that may start.
 func (s *Scheduler) pass(ctx context.Context) {
 	s.passing.Lock()
 	defer s.passing.Unlock()
@@ -334,6 +379,8 @@ func (s *Scheduler) pass(ctx context.Context) {
 	if available {
 		s.flush()
 	}
+	s.carryOutLeft(ctx)
+	s.writeReached(ctx)
 	s.mu.Lock()
 	listed := s.stepEnds
 	s.mu.Unlock()
@@ -344,40 +391,73 @@ func (s *Scheduler) pass(ctx context.Context) {
 		}
 		return
 	}
+	// Read after the items: a decision answered since an item was listed
+	// as waiting on it is found here.
+	pending, err := s.pendingAnswers(ctx, 0)
+	if err != nil {
+		if ctx.Err() == nil {
+			fmt.Fprintf(s.c.Logger, "scheduler: reading the answers not carried out: %v\n", err)
+		}
+		return
+	}
 	byNumber := make(map[int64]item.Item, len(items))
 	for _, it := range items {
 		byNumber[it.Number] = it
 	}
-	s.callSteps(items, listed)
+	s.callSteps(items, listed, pending)
 	s.startRequests(ctx, byNumber, available)
 }
 
 // flush sends the hub the reports it has not taken yet, in a goroutine of
-// its own so that a slow hub holds no pass up, one flush at a time.
+// its own so that a slow hub holds no pass up, one flush at a time, and
+// none once the scheduler has stopped.
 func (s *Scheduler) flush() {
 	if s.c.Flush == nil || !s.flushing.CompareAndSwap(false, true) {
 		return
 	}
-	s.steps.Go(func() {
-		defer s.flushing.Store(false)
+	s.mu.Lock()
+	begun := s.begin()
+	s.mu.Unlock()
+	if !begun {
+		s.flushing.Store(false)
+		return
+	}
+	go func() {
+		defer func() {
+			s.flushing.Store(false)
+			s.mu.Lock()
+			s.end()
+			s.mu.Unlock()
+		}()
 		s.c.Flush(s.base)
-	})
+	}()
+}
+
+// stepKey is the key of the number of the item whose step a context is
+// the context of.
+type stepKey struct{}
+
+// stepOf is the number of the item whose step runs with ctx, 0 for none.
+func stepOf(ctx context.Context) int64 {
+	n, _ := ctx.Value(stepKey{}).(int64)
+	return n
 }
 
 // callSteps calls, each in a goroutine of its own, the step of every item
-// whose state has one, that waits on no decision, that no pause holds and
-// whose step does not run. An item whose step returned after the items
-// were listed, when listed steps had returned, is left to the next pass: the
-// step may have changed it, and the list shows it as it was before.
-func (s *Scheduler) callSteps(items []item.Item, listed uint64) {
+// whose state has one, that waits on no decision, has no answer in
+// pending, that nothing holds and whose step does not run. An item whose
+// step returned after the items were listed, when listed steps had
+// returned, is left to the next pass: the step may have changed it, and
+// the list shows it as it was before.
+func (s *Scheduler) callSteps(items []item.Item, listed uint64, pending map[int64]int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.base.Err() != nil {
-		return
-	}
 	for _, it := range items {
 		fn := s.stepFns[it.State]
-		if fn == nil || it.WaitingOn != nil || s.heldLocked(it) {
+		if fn == nil || it.WaitingOn != nil || ended(it) || s.heldLocked(it) || s.goneLocked(it.Number) {
+			continue
+		}
+		if _, ok := pending[it.Number]; ok {
 			continue
 		}
 		if _, ok := s.stepping[it.Number]; ok {
@@ -386,22 +466,26 @@ func (s *Scheduler) callSteps(items []item.Item, listed uint64) {
 		if s.endedAt[it.Number] > listed {
 			continue
 		}
+		if !s.begin() {
+			return
+		}
 		delete(s.endedAt, it.Number)
-		ctx, cancel := context.WithCancel(s.base)
+		ctx, cancel := context.WithCancel(context.WithValue(s.base, stepKey{}, it.Number))
 		run := stepRun{cancel: cancel, done: make(chan struct{})}
 		s.stepping[it.Number] = run
-		s.steps.Go(func() {
+		go func() {
 			defer func() {
 				cancel()
 				s.mu.Lock()
 				delete(s.stepping, it.Number)
 				s.stepEnds++
 				s.endedAt[it.Number] = s.stepEnds
+				s.end()
 				s.mu.Unlock()
 				close(run.done)
 			}()
 			s.callStep(ctx, fn, it)
-		})
+		}()
 	}
 }
 

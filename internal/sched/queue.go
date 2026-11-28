@@ -45,7 +45,8 @@ const (
 	rankOther
 )
 
-// request is a Request while it waits, and how it was let go.
+// request is a Request while it waits and while its session runs, and
+// how it was let go.
 type request struct {
 	Request
 	seq   int64
@@ -60,6 +61,11 @@ type request struct {
 	start   chan struct{}
 	started bool
 	err     error
+	// cancel ends the context its session runs with, and done is closed
+	// once its session has returned: what ends an item's sessions ends
+	// one that took its place a moment before, too.
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // before reports whether r starts before o.
@@ -92,21 +98,39 @@ type startCheck func(ctx context.Context, r *request, it item.Item) (wait string
 // item's step. A request whose ctx ends before it started returns ctx's
 // error and takes no place. An implementer or reviewer session of an item
 // at its limit of sessions is not started: RunSession returns
-// ErrNotStarted, and a session_limit decision asks the person.
+// ErrNotStarted, and a session_limit decision asks the person. A request
+// of an item that is done or abandoned, or being abandoned, returns
+// ErrNotStarted, and one asked or waiting once the scheduler stopped
+// ErrStopped.
 func (s *Scheduler) RunSession(ctx context.Context, req Request) (session.RunResult, error) {
 	if err := ctx.Err(); err != nil {
 		return session.RunResult{}, err
 	}
-	if err := s.checkSessionLimit(ctx, req.Spec); err != nil {
+	if err := s.refused(req.Item); err != nil {
 		return session.RunResult{}, err
 	}
+	reserved, err := s.checkSessionLimit(ctx, req.Spec)
+	if err != nil {
+		return session.RunResult{}, err
+	}
+	// The request's turn at its item's limit is given back once its
+	// session is counted in the history, or will never be.
+	settle := func(id string) {
+		if reserved {
+			s.unreserve(req.Item, id)
+		}
+	}
+	running, cancel := context.WithCancel(ctx)
+	defer cancel()
 	s.mu.Lock()
-	if s.base.Err() != nil {
+	if err := s.refusedLocked(req.Item); err != nil {
 		s.mu.Unlock()
-		return session.RunResult{}, ErrStopped
+		settle("")
+		return session.RunResult{}, err
 	}
 	s.seq++
-	r := &request{Request: req, seq: s.seq, asked: s.c.Clock(), reason: ReasonPlace, start: make(chan struct{})}
+	r := &request{Request: req, seq: s.seq, asked: s.c.Clock(), reason: ReasonPlace, start: make(chan struct{}),
+		cancel: cancel, done: make(chan struct{})}
 	s.queue = append(s.queue, r)
 	s.mu.Unlock()
 	s.Wake()
@@ -119,29 +143,64 @@ func (s *Scheduler) RunSession(ctx context.Context, req Request) (session.RunRes
 	if !r.started && r.err == nil {
 		s.dequeue(r)
 		s.mu.Unlock()
+		settle("")
 		return session.RunResult{}, ctx.Err()
 	}
 	if r.err != nil {
 		s.mu.Unlock()
+		settle("")
 		return session.RunResult{}, r.err
 	}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		s.running--
+		delete(s.active, r)
+		s.end()
+		stopped := s.stopped
 		s.mu.Unlock()
-		s.Wake()
+		close(r.done)
+		if !stopped {
+			s.Wake()
+		}
 	}()
-	// A request let go as its context ended takes its place back at once.
-	if err := ctx.Err(); err != nil {
+	// A request let go as its context ended, or whose item was held or
+	// the scheduler stopped as it took its place, gives the place back at
+	// once.
+	if err := running.Err(); err != nil {
+		settle("")
+		if ctx.Err() == nil && s.base.Err() != nil {
+			err = ErrStopped
+		}
 		return session.RunResult{}, err
 	}
-	res, err := s.c.Runner.Run(ctx, req.Spec)
+	res, err := s.c.Runner.Run(running, req.Spec)
+	settle(res.ID)
 	if err != nil {
 		return res, err
 	}
 	s.count(req.Spec, res)
 	return res, nil
+}
+
+// refused is the error of a request of the item n that cannot be asked:
+// ErrStopped once the scheduler stopped, ErrNotStarted for an item that
+// is done or abandoned, or being abandoned.
+func (s *Scheduler) refused(n int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refusedLocked(n)
+}
+
+// refusedLocked is refused with s.mu held.
+func (s *Scheduler) refusedLocked(n int64) error {
+	switch {
+	case s.stopped:
+		return ErrStopped
+	case s.goneLocked(n):
+		return ErrNotStarted
+	}
+	return nil
 }
 
 // dequeue removes r from the queue; s.mu is held.
@@ -152,7 +211,10 @@ func (s *Scheduler) dequeue(r *request) {
 // startRequests lets the waiting requests go in the start order while a
 // place is free and every start check allows them; the others keep
 // waiting, each with its reason. Every check is asked at each pass, also
-// for a request that has no place.
+// for a request that has no place. The places that are free are counted
+// once, before the first check: one that becomes free during the pass is
+// taken in the next, which the session's end wakes, so that it goes to
+// the first in the order and not to the one the pass happens to look at.
 func (s *Scheduler) startRequests(ctx context.Context, items map[int64]item.Item, available bool) {
 	s.mu.Lock()
 	waiting := slices.Clone(s.queue)
@@ -166,22 +228,15 @@ func (s *Scheduler) startRequests(ctx context.Context, items map[int64]item.Item
 		}
 		return 1
 	})
+	free := s.c.MaxParallel - s.running
 	checks := s.checks()
 	s.mu.Unlock()
 
 	for _, r := range waiting {
-		it, ok := items[r.Item]
-		if !ok {
-			it = item.Item{Number: r.Item}
-		}
+		var it item.Item
 		wait, fail := ReasonHub, error(nil)
 		if available {
-			wait = ""
-			for _, check := range checks {
-				if wait, fail = check(ctx, r, it); wait != "" || fail != nil {
-					break
-				}
-			}
+			it, wait, fail = s.check(ctx, r, checks)
 		}
 		if ctx.Err() != nil {
 			return
@@ -191,6 +246,15 @@ func (s *Scheduler) startRequests(ctx context.Context, items map[int64]item.Item
 			s.mu.Unlock()
 			continue
 		}
+		// The item may have been abandoned or paused since its checks
+		// were asked: both are looked at again as the request takes its
+		// place, under the lock they are set with.
+		switch {
+		case fail == nil && wait == "" && s.goneLocked(r.Item):
+			fail = ErrNotStarted
+		case fail == nil && wait == "" && s.heldLocked(it):
+			wait = ReasonPaused
+		}
 		switch {
 		case fail != nil:
 			s.dequeue(r)
@@ -198,9 +262,11 @@ func (s *Scheduler) startRequests(ctx context.Context, items map[int64]item.Item
 			close(r.start)
 		case wait != "":
 			r.reason = wait
-		case s.running < s.c.MaxParallel:
+		case free > 0 && s.begin():
+			free--
 			s.dequeue(r)
 			s.running++
+			s.active[r] = struct{}{}
 			r.started = true
 			close(r.start)
 		default:
@@ -210,15 +276,42 @@ func (s *Scheduler) startRequests(ctx context.Context, items map[int64]item.Item
 	}
 }
 
+// check reads the item of r as it is now and asks checks about it, in
+// order, up to the first that holds or refuses r.
+func (s *Scheduler) check(ctx context.Context, r *request, checks []startCheck) (it item.Item, wait string, fail error) {
+	it, err := s.c.Items.Get(ctx, r.Item)
+	switch {
+	case errors.Is(err, item.ErrNotFound):
+		it = item.Item{Number: r.Item}
+	case err != nil:
+		return it, firstLine(err.Error()), nil
+	}
+	for _, check := range checks {
+		if wait, fail = check(ctx, r, it); wait != "" || fail != nil {
+			break
+		}
+	}
+	return it, wait, fail
+}
+
 // checks are the start checks a request passes before it takes a place,
-// in order: no pause holds its item, no open decision of its item, its
+// in order: its item is not done or abandoned, no pause holds it, no
+// decision of it is open, none is answered and not carried out yet, its
 // workspace's daily limit, then the guards; s.mu is held.
 func (s *Scheduler) checks() []startCheck {
-	checks := []startCheck{s.pausedCheck, waitsOnDecision, s.dailyLimitCheck}
+	checks := []startCheck{endedCheck, s.pausedCheck, waitsOnDecision, s.pendingCheck, s.dailyLimitCheck}
 	for _, g := range s.guards {
-		checks = append(checks, guardCheck(g))
+		checks = append(checks, s.guardCheck(g))
 	}
 	return checks
+}
+
+// endedCheck refuses a session of an item that is done or abandoned.
+func endedCheck(_ context.Context, _ *request, it item.Item) (string, error) {
+	if ended(it) {
+		return "", fmt.Errorf("%w: item %d is %s", ErrNotStarted, it.Number, it.State)
+	}
+	return "", nil
 }
 
 // waitsOnDecision holds a session of an item while a decision of the
@@ -230,9 +323,31 @@ func waitsOnDecision(_ context.Context, _ *request, it item.Item) (string, error
 	return "", nil
 }
 
-// guardCheck is the start check of the guard g.
-func guardCheck(g namedGuard) startCheck {
-	return func(ctx context.Context, _ *request, it item.Item) (string, error) {
+// pendingCheck holds a session of an item while an answer to one of the
+// scheduler's decisions of it is not carried out yet: the answer may
+// abandon the item, or start its step's count again. Answers that cannot
+// be read hold it too, with the error's first line.
+func (s *Scheduler) pendingCheck(ctx context.Context, _ *request, it item.Item) (string, error) {
+	pending, err := s.pendingAnswers(ctx, it.Number)
+	if err != nil {
+		return firstLine(err.Error()), nil
+	}
+	if id, ok := pending[it.Number]; ok {
+		return "the carrying out of decision " + strconv.FormatInt(id, 10), nil
+	}
+	return "", nil
+}
+
+// guardCheck is the start check of the guard g. A guard that panics
+// refuses, as one that fails does, and the panic is written to the log.
+func (s *Scheduler) guardCheck(g namedGuard) startCheck {
+	return func(ctx context.Context, _ *request, it item.Item) (wait string, _ error) {
+		defer func() {
+			if v := recover(); v != nil {
+				wait = firstLine(fmt.Sprintf("the start guard %s panicked: %v", g.name, v))
+				fmt.Fprintf(s.c.Logger, "item %d: %s\n", it.Number, wait)
+			}
+		}()
 		allowed, reason, err := g.guard(ctx, it)
 		switch {
 		case err != nil:

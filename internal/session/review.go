@@ -86,7 +86,7 @@ func (r *run) review(ctx context.Context) (outcome, reason string) {
 	if err != nil {
 		return Failed, r.reasonOf(err)
 	}
-	st, err := s.follow(p, r.id, r.observe)
+	st, err := s.follow(p, r.id, secretForms(r.token.Secret), r.observe)
 	if err != nil {
 		return Failed, r.reasonOf(err)
 	}

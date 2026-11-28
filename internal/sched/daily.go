@@ -36,7 +36,8 @@ func dayOf(t time.Time) string { return t.Format(time.DateOnly) }
 // session service calls it with every change. When the count reaches the
 // workspace's daily limit for the first time that day, the workspace's
 // thread gets the entry "daily limit reached: <count> of <limit> tokens",
-// unread. An error is written to the log.
+// unread; an entry that could not be written then is written at a pass.
+// An error is written to the log.
 func (s *Scheduler) ObserveUsage(ch session.UsageChange) {
 	if ch.Workspace == "" || ch.Delta <= 0 {
 		return
@@ -62,6 +63,12 @@ func (s *Scheduler) addTokens(ctx context.Context, slug string, n int64) error {
 	if err != nil || reached {
 		return err
 	}
+	return s.noteReached(ctx, slug, day, count)
+}
+
+// noteReached writes the entry of day to the workspace slug's thread
+// when count is at or above its daily limit, once for the day.
+func (s *Scheduler) noteReached(ctx context.Context, slug, day string, count int64) error {
 	limit, err := s.dailyLimit(ctx, slug)
 	if err != nil || limit <= 0 || count < limit {
 		return err
@@ -88,6 +95,40 @@ func (s *Scheduler) addTokens(ctx context.Context, slug string, n int64) error {
 		})
 		return err
 	})
+}
+
+// writeReached writes the entry of today for every workspace whose count
+// is at or above its daily limit without it: the count and the entry are
+// written one after the other, and an observation that failed between
+// them, or a limit that was lowered, left the entry unwritten. A
+// workspace that is no longer registered is passed over.
+func (s *Scheduler) writeReached(ctx context.Context) {
+	if s.c.Workspaces == nil {
+		return
+	}
+	day := dayOf(s.c.Clock())
+	rows, err := s.db.QueryContext(ctx, `SELECT workspace, tokens FROM sched_daily WHERE day = ? AND reached = 0 AND tokens > 0`, day)
+	if err != nil {
+		if ctx.Err() == nil {
+			fmt.Fprintf(s.c.Logger, "scheduler: reading the counts of the day: %v\n", err)
+		}
+		return
+	}
+	counts := map[string]int64{}
+	for rows.Next() {
+		var slug string
+		var count int64
+		if err := rows.Scan(&slug, &count); err != nil {
+			break
+		}
+		counts[slug] = count
+	}
+	rows.Close()
+	for slug, count := range counts {
+		if err := s.noteReached(ctx, slug, day, count); err != nil && !errors.Is(err, workspace.ErrNotFound) && ctx.Err() == nil {
+			fmt.Fprintf(s.c.Logger, "workspace %s: writing that the daily limit is reached: %v\n", slug, err)
+		}
+	}
 }
 
 // dailyLimit is the workspace slug's daily limit, 0 for none.

@@ -81,6 +81,9 @@ type Env struct {
 	// HubWatchInterval is how often the hub watch checks the hub monitor;
 	// zero means 30 seconds.
 	HubWatchInterval time.Duration
+	// PassInterval is how often the scheduler runs a pass when nothing
+	// woke one; zero means sched.DefaultInterval.
+	PassInterval time.Duration
 	// Wire, when set, is called at each start once every package is wired,
 	// before the inbox carries out the answers a stopped daemon left and
 	// before the API serves, so that a test registers what a later package
@@ -264,8 +267,6 @@ func (d *Daemon) open() error {
 		Clock: d.clock(), Logger: d.stderr,
 	})
 	d.sessions.Mount(d.api)
-	// An item that is abandoned or done keeps no session and no directory.
-	d.sessions.RegisterWith(d.items)
 	// The scheduler runs the sessions through the service, and resends at
 	// each pass the reports the hub has not taken. It counts an item's
 	// sessions in the service's history and each workspace's tokens of the
@@ -274,14 +275,22 @@ func (d *Daemon) open() error {
 	d.sched, err = sched.New(sched.Config{
 		Log: log, Store: st, Items: d.items, Inbox: d.inbox, Runner: d.sessions, Hub: d.hub,
 		History: d.sessions, MaxSessions: d.cfg.Items.MaxSessions, Workspaces: d.workspaces,
-		MaxParallel: d.cfg.Sessions.MaxParallel, Flush: d.sessions.FlushReports, Clock: d.clock(), Logger: d.stderr,
+		MaxParallel: d.cfg.Sessions.MaxParallel, Interval: d.env.PassInterval,
+		Flush: d.sessions.FlushReports, Clock: d.clock(), Logger: d.stderr,
 	})
 	if err != nil {
 		st.Close()
 		return fmt.Errorf("scheduler: %w", err)
 	}
+	// The scheduler's hooks come before the session service's: when an
+	// item is abandoned or done, its step and its waiting requests are
+	// ended first, so that nothing asks for a session of it once its
+	// sessions are ended and its directory is removed.
 	d.sched.RegisterWith(d.items)
+	d.sessions.RegisterWith(d.items)
 	d.sched.Mount(d.api)
+	// A workspace added again after its removal is not paused.
+	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
 	d.workspaces.Decorate(d.sched.DecorateWorkspace)
 	d.sessions.ObserveUsage(d.sched.ObserveUsage)
 	d.workspaces.SetTokensUsed(d.sched.TokensToday)

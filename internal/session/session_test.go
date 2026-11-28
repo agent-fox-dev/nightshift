@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,6 +113,7 @@ func TestRun_BringsTheItemsCloneToTheForksBranch(t *testing.T) {
 	branch := f.branch()
 
 	f.claude.Script(t, `cat "$(arg rework)" > "$rec/findings"
+printf '%s' "$CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS" > "$rec/ceiling"
 echo left > left.txt
 echo a > a.txt && git add a.txt && git commit -q -m pushed
 git push -q origin HEAD:refs/heads/`+branch+` 2> "$rec/push.err"
@@ -141,6 +143,11 @@ echo b > b.txt && git add b.txt && git commit -q -m unpushed
 	}
 	if got := calls[0].Record("findings"); got != "[]" {
 		t.Errorf("the input file held %q, want []", got)
+	}
+	// The fixture's stall time, in milliseconds: claude waits no longer
+	// for its background work than the session may stay silent.
+	if got, want := calls[0].Record("ceiling"), fmt.Sprint((30 * time.Minute).Milliseconds()); got != want {
+		t.Errorf("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS = %q, want the stall time %s", got, want)
 	}
 	if got := git(t, f.clone(), "rev-parse", "--abbrev-ref", "HEAD"); got != branch {
 		t.Errorf("the clone is on %q, want %s", got, branch)
@@ -295,6 +302,29 @@ func TestRun_ReviewsTheCommitInAFreshContext(t *testing.T) {
 	if res.Verdict == nil || res.Verdict.Verdict != session.VerdictAgree {
 		t.Errorf("verdict = %+v, want agree", res.Verdict)
 	}
+	// Each event of the run is one JSON line of the stream: the agent's
+	// own events, the usage so far after each of the two turns, and the
+	// result last.
+	stream, err := os.ReadFile(res.StreamPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	types := map[string]int{}
+	last := ""
+	for i, line := range strings.Split(strings.TrimSuffix(string(stream), "\n"), "\n") {
+		var ev struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(line), &ev); err != nil || ev.Type == "" {
+			t.Errorf("line %d of the stream is %q, want one JSON object with its type", i+1, line)
+		}
+		types[ev.Type]++
+		last = ev.Type
+	}
+	if types["turn_end"] != 2 || types["tool_result"] != 1 || types["usage"] != 2 || types["result"] != 1 || last != "result" {
+		t.Errorf("the stream's events by type = %v ending with %q, want the two turns' events with the tool's result, a usage line after each turn and the result last",
+			types, last)
+	}
 	reqs := f.faux.Requests(t)
 	if len(reqs) != 2 {
 		t.Fatalf("the provider got %d requests, want 2: %+v", len(reqs), reqs)
@@ -373,8 +403,10 @@ func TestRun_FailsWithTheReason(t *testing.T) {
 		script string
 		// role is the session's, an implementer when empty; a reviewer
 		// answers with turns.
-		role   string
-		turns  []sessiontest.Turn
+		role  string
+		turns []sessiontest.Turn
+		// inputs are the session's input files.
+		inputs map[string]string
 		accept error
 		want   string
 		// prefix makes want the start of the reason.
@@ -394,6 +426,10 @@ func TestRun_FailsWithTheReason(t *testing.T) {
 		{name: "the fork has no git endpoint",
 			setup:  func(f *fixture) { f.forkRepo.SetAnswer(http.StatusNotFound) },
 			script: completes, want: "fatal: repository", prefix: true, noProcess: true},
+		// The content would pass for the result the session never wrote.
+		{name: "an input named as the result file",
+			inputs: map[string]string{"result.json": `{"outcome":"given"}`},
+			script: emit(resultLine(false, "done")), want: `invalid input name "result.json"`, noProcess: true},
 		{name: "the result event is an error",
 			script: emit(resultLine(true, "API Error: overloaded\nmore")), want: "API Error: overloaded"},
 		{name: "a long error is cut",
@@ -427,6 +463,7 @@ func TestRun_FailsWithTheReason(t *testing.T) {
 				role = session.RoleImplementer
 			}
 			spec := f.spec(t, role)
+			spec.Inputs = tt.inputs
 			var mu sync.Mutex
 			accepts := 0
 			spec.Accept = func(context.Context, session.RunResult) error {
@@ -529,13 +566,38 @@ func TestRun_ReportsTheSessionsEndToTheHub(t *testing.T) {
 
 func TestFlushReports_SendsWhatTheHubDidNotTakeOnce(t *testing.T) {
 	t.Parallel()
-	for _, notActive := range []bool{false, true} {
-		name := "the hub was unreachable"
-		if notActive {
-			name = "the session is no longer active"
-		}
-		t.Run(name, func(t *testing.T) {
+	tests := []struct {
+		name string
+		// route answers refusal at the first flush after the hub came
+		// back, and as the hub does from the second on.
+		route   string
+		refusal *hubtest.ErrorAnswer
+		// status and revoked are the hub's session and the session's token
+		// after the first flush; after the second the session is completed
+		// and the token revoked.
+		status  string
+		revoked bool
+		// usage is how many usage records the hub holds in the end.
+		usage int
+	}{
+		{name: "the hub was unreachable", status: "completed", revoked: true, usage: 1},
+		{name: "the session is no longer active", route: hubtest.RouteUsage,
+			refusal: &hubtest.ErrorAnswer{Status: 409, Name: "session_not_active", Message: "the session has ended"},
+			status:  "completed", revoked: true, usage: 0},
+		{name: "the hub refuses the worker token, then takes the report", route: hubtest.RouteUsage,
+			refusal: &hubtest.ErrorAnswer{Status: 401, Name: "invalid_token", Message: "the token is not valid"},
+			status:  "active", usage: 1},
+		{name: "the hub limits the complete, then takes it", route: hubtest.RouteComplete,
+			refusal: &hubtest.ErrorAnswer{Status: 429, Name: "rate_limited", Message: "too many requests"},
+			status:  "active", usage: 1},
+		{name: "the hub forbids the revocation, then takes it", route: hubtest.RouteRevokeToken,
+			refusal: &hubtest.ErrorAnswer{Status: 403, Name: "insufficient_scope", Message: "the calling token does not hold tokens:manage"},
+			status:  "completed", usage: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			ctx := context.Background()
 			f := newFixture(t)
 			f.claude.Script(t, `printf '{}' > "$(arg result)"`+"\n"+usageStream)
 			spec := f.spec(t, session.RoleImplementer)
@@ -549,19 +611,20 @@ func TestFlushReports_SendsWhatTheHubDidNotTakeOnce(t *testing.T) {
 				t.Fatalf("outcome = %s, %q; want completed", res.Outcome, res.Reason)
 			}
 			f.hub.Start(t)
-			if notActive {
-				f.hub.SetError(hubtest.RouteUsage, &hubtest.ErrorAnswer{Status: 409, Name: "session_not_active", Message: "the session has ended"})
+			if tt.refusal != nil {
+				f.hub.SetError(tt.route, tt.refusal)
 			}
-			f.svc.FlushReports(context.Background())
-			f.hub.SetError(hubtest.RouteUsage, nil)
-			f.svc.FlushReports(context.Background())
+			f.svc.FlushReports(ctx)
+			if s, _ := f.hub.Session(res.ID); s.Status != tt.status || f.minted(t, 0).Revoked != tt.revoked {
+				t.Errorf("after the first flush the hub's session is %q and its token revoked = %t, want %q and %t",
+					s.Status, f.minted(t, 0).Revoked, tt.status, tt.revoked)
+			}
+			f.hub.SetError(tt.route, nil)
+			f.svc.FlushReports(ctx)
+			f.svc.FlushReports(ctx)
 
-			want := 1
-			if notActive {
-				want = 0
-			}
-			if usage := f.hub.Usage(res.ID); len(usage) != want {
-				t.Errorf("usage records = %+v, want %d", usage, want)
+			if usage := f.hub.Usage(res.ID); len(usage) != tt.usage {
+				t.Errorf("usage records = %+v, want %d", usage, tt.usage)
 			}
 			if s, _ := f.hub.Session(res.ID); s.Status != "completed" {
 				t.Errorf("hub session status = %q, want completed", s.Status)
@@ -569,7 +632,106 @@ func TestFlushReports_SendsWhatTheHubDidNotTakeOnce(t *testing.T) {
 			if tok := f.minted(t, 0); !tok.Revoked {
 				t.Errorf("the session's token is not revoked")
 			}
+			var left int
+			if err := f.store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM session_reports`).Scan(&left); err != nil || left != 0 {
+				t.Errorf("the store holds %d reports (%v), want none once the hub took them", left, err)
+			}
 		})
+	}
+}
+
+func TestInterrupt_ReturnsOnceTheEndIsRecordedWhileTheHubHangs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// The hub's calls may take far longer than the interrupt is given.
+	f := newFixture(t, func(d *session.Deps) { d.HubTimeout, d.ReportWait = time.Minute, 50*time.Millisecond })
+	// The interrupt comes once the session's tokens are read.
+	var counted atomic.Int64
+	f.svc.ObserveUsage(func(ch session.UsageChange) { counted.Store(ch.Tokens) })
+	f.claude.Script(t, `echo $$ > "$rec/pid"`+"\n"+emit(assistantLine("m1", `{"input_tokens":70}`))+"\nexec sleep 30")
+	spec := f.spec(t, session.RoleImplementer)
+	ran := make(chan session.RunResult, 1)
+	go func() {
+		res, _ := f.svc.Run(ctx, spec)
+		ran <- res
+	}()
+	pid := waitForPID(t, f)
+	for deadline := time.Now().Add(10 * time.Second); counted.Load() < 70 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	}
+	f.hub.SetError(hubtest.RouteUsage, &hubtest.ErrorAnswer{Status: hubtest.Hang})
+
+	within, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := f.svc.Interrupt(within, f.item.Number); err != nil {
+		t.Fatalf("Interrupt while the hub hangs: %v, want it to return once the end is recorded", err)
+	}
+
+	got, err := f.svc.Started(ctx, f.item.Number, time.Time{})
+	if err != nil || len(got) != 1 || got[0].Outcome != session.Interrupted {
+		t.Fatalf("the item's sessions after the interrupt = %+v, %v; want the one interrupted", got, err)
+	}
+	if !gone(pid) {
+		t.Errorf("the session's process %d remains", pid)
+	}
+	// The hub lets go of the call it held, and comes back answering.
+	f.hub.Stop()
+	res := <-ran
+	f.hub.SetError(hubtest.RouteUsage, nil)
+	f.hub.Start(t)
+	f.svc.FlushReports(ctx)
+	f.svc.FlushReports(ctx)
+
+	if usage := f.hub.Usage(res.ID); len(usage) != 1 || usage[0].InputTokens != 70 {
+		t.Errorf("usage records = %+v, want one with 70 input tokens", usage)
+	}
+	if s, _ := f.hub.Session(res.ID); s.Status != "failed" || s.ErrorMessage != "interrupted" {
+		t.Errorf("hub session = %s, %q; want failed, interrupted", s.Status, s.ErrorMessage)
+	}
+	if tok := f.minted(t, 0); !tok.Revoked {
+		t.Errorf("the session's token is not revoked")
+	}
+}
+
+func TestRun_RecordsItsEndOnceTheStoreTakesIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.claude.Script(t, completes)
+	db := f.store.DB()
+	spec := f.spec(t, session.RoleImplementer)
+	// The store refuses the end's write until the table is back.
+	spec.Accept = func(ctx context.Context, _ session.RunResult) error {
+		_, err := db.ExecContext(ctx, `ALTER TABLE session_reports RENAME TO session_reports_away`)
+		return err
+	}
+	restored := make(chan error, 1)
+	go func() {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if strings.Contains(f.logged.String(), "recording its end") {
+				break
+			}
+		}
+		_, err := db.ExecContext(ctx, `ALTER TABLE session_reports_away RENAME TO session_reports`)
+		restored <- err
+	}()
+
+	res := f.run(t, spec)
+
+	if err := <-restored; err != nil {
+		t.Fatalf("giving the table back: %v", err)
+	}
+	if res.Outcome != session.Completed {
+		t.Fatalf("outcome = %s, %q; want completed", res.Outcome, res.Reason)
+	}
+	got, err := f.svc.Started(ctx, f.item.Number, time.Time{})
+	if err != nil || len(got) != 1 || got[0].Outcome != session.Completed {
+		t.Errorf("the item's sessions = %+v, %v; want the one completed", got, err)
+	}
+	if s, _ := f.hub.Session(res.ID); s.Status != "completed" {
+		t.Errorf("hub session status = %q, want completed", s.Status)
+	}
+	if tok := f.minted(t, 0); !tok.Revoked {
+		t.Errorf("the session's token is not revoked")
 	}
 }
 
@@ -698,26 +860,88 @@ func TestRun_HandsEachGrowthOfItsCountToTheObserver(t *testing.T) {
 		defer mu.Unlock()
 		changes = append(changes, ch)
 	})
+	observed := func() []session.UsageChange {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(changes)
+	}
+	// The session goes on only once the test has seen what the observer
+	// was given while it ran.
+	gate := filepath.Join(t.TempDir(), "go")
 	f.claude.Script(t, emit(
 		assistantLine("m1", `{"input_tokens":600}`),
 		assistantLine("m1", `{"input_tokens":600}`),
 		`{"type":"system"}`,
 		assistantLine("m2", `{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":1000}`),
-	)+"\n"+completes)
+	)+"\nwhile [ ! -e '"+gate+"' ]; do sleep 0.02; done\n"+completes)
+	spec := f.spec(t, session.RoleImplementer)
+	ran := make(chan session.RunResult, 1)
+	go func() {
+		res, _ := f.svc.Run(context.Background(), spec)
+		ran <- res
+	}()
 
-	res := f.run(t, f.spec(t, session.RoleImplementer))
+	for deadline := time.Now().Add(10 * time.Second); len(observed()) < 2 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	}
+	during := observed()
+	select {
+	case res := <-ran:
+		t.Fatalf("the session ended (%s, %q) before the test let it", res.Outcome, res.Reason)
+	default:
+	}
+	os.WriteFile(gate, nil, 0o644)
+	res := <-ran
 
 	if res.Outcome != session.Completed {
 		t.Fatalf("outcome = %s, %q; want completed", res.Outcome, res.Reason)
 	}
-	mu.Lock()
-	defer mu.Unlock()
 	want := []session.UsageChange{
 		{Session: res.ID, Item: f.item.Number, Workspace: "demo", Role: session.RoleImplementer, Tokens: 600, Delta: 600},
 		{Session: res.ID, Item: f.item.Number, Workspace: "demo", Role: session.RoleImplementer, Tokens: 750, Delta: 150},
 	}
+	if !reflect.DeepEqual(during, want) {
+		t.Errorf("while the session ran the observer was given %+v, want %+v", during, want)
+	}
+	if got := observed(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the observer was given %+v, want %+v", got, want)
+	}
+}
+
+func TestRun_GivesAnObserverThatPanickedTheGrowthAgain(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	var mu sync.Mutex
+	var changes []session.UsageChange
+	failed := false
+	f.svc.ObserveUsage(func(ch session.UsageChange) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !failed {
+			failed = true
+			panic("observer down")
+		}
+		changes = append(changes, ch)
+	})
+	f.claude.Script(t, emit(
+		assistantLine("m1", `{"input_tokens":600}`),
+		assistantLine("m2", `{"input_tokens":100,"output_tokens":50}`),
+	)+"\n"+completes)
+
+	res := f.run(t, f.spec(t, session.RoleImplementer))
+
+	if res.Outcome != session.Completed || res.Tokens != 750 {
+		t.Fatalf("the session = %s, %q with %d tokens; want completed with 750", res.Outcome, res.Reason, res.Tokens)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []session.UsageChange{
+		{Session: res.ID, Item: f.item.Number, Workspace: "demo", Role: session.RoleImplementer, Tokens: 750, Delta: 750},
+	}
 	if !reflect.DeepEqual(changes, want) {
-		t.Errorf("the observer was given %+v, want %+v", changes, want)
+		t.Errorf("the observer was given %+v, want the growth it lost with the next: %+v", changes, want)
+	}
+	if !strings.Contains(f.logged.String(), "observer down") {
+		t.Errorf("the log = %q, want the observer's panic", f.logged.String())
 	}
 }
 

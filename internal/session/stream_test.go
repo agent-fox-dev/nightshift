@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -169,5 +170,131 @@ func TestLog_RefusesAnUnknownSessionOrARemovedStream(t *testing.T) {
 				t.Errorf("GET log = %d %s, want 404 not_found %q", r.Code, r.Body.String(), tt.message)
 			}
 		})
+	}
+}
+
+func TestRun_KeepsTheSessionsTokenOutOfItsStreams(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	// A session that prints its environment prints git's settings, which
+	// hold the token as the HTTP Basic credential.
+	f.claude.Script(t, "env\nenv >&2\n"+completes)
+
+	res := f.run(t, f.spec(t, session.RoleImplementer))
+
+	if res.Outcome != session.Completed {
+		t.Fatalf("outcome = %s, %q; want completed", res.Outcome, res.Reason)
+	}
+	secrets := secretForms(f.minted(t, 0).PAT())
+	served := getLog(f.router(), res.ID).Body.String()
+	stderr, _ := os.ReadFile(strings.TrimSuffix(res.StreamPath, ".jsonl") + ".stderr")
+	for name, text := range map[string]string{"the stream": served, "the standard error": string(stderr)} {
+		if !strings.Contains(text, "GIT_CONFIG_VALUE_0=Authorization: Basic <redacted>") {
+			t.Errorf("%s does not hold the session's environment with the credential taken out:\n%s", name, text)
+		}
+		for _, secret := range secrets {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s holds the session's token", name)
+			}
+		}
+	}
+}
+
+func TestStreamWriter_TakesASecretOutAcrossWrites(t *testing.T) {
+	t.Parallel()
+	secrets := []string{"SECRET-1", "other"}
+	tests := []struct {
+		name   string
+		writes []string
+		want   string
+	}{
+		{"within one write", []string{"a SECRET-1 b\n"}, "a <redacted> b\n"},
+		{"split across two writes", []string{"a SEC", "RET-1 b\n"}, "a <redacted> b\n"},
+		{"split across three writes", []string{"a S", "ECRET", "-1 b\n"}, "a <redacted> b\n"},
+		{"a start that turns out to be no secret", []string{"a SEC", "OND b\n"}, "a SECOND b\n"},
+		{"a start at the end of the output", []string{"a SEC"}, "a SEC"},
+		{"two secrets, one of them split", []string{"other SECRET-1 oth", "er\n"}, "<redacted> <redacted> <redacted>\n"},
+		{"no secret", []string{"plain\n", "text\n"}, "plain\ntext\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			w := session.NewStreamWriter(&out, secrets, func(error) {})
+			for _, text := range tt.writes {
+				if n, err := w.Write([]byte(text)); n != len(text) || err != nil {
+					t.Errorf("Write(%q) = %d, %v; want all of it taken", text, n, err)
+				}
+			}
+			w.Flush()
+			if out.String() != tt.want {
+				t.Errorf("written = %q, want %q", out.String(), tt.want)
+			}
+		})
+	}
+}
+
+// failingWriter refuses its first writes and takes the others.
+type failingWriter struct {
+	failures int
+	taken    bytes.Buffer
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if w.failures > 0 {
+		w.failures--
+		return 0, errors.New("no space left on device")
+	}
+	return w.taken.Write(p)
+}
+
+func TestStreamWriter_ReportsItsFirstWriteErrorOnceAndGoesOn(t *testing.T) {
+	t.Parallel()
+	file := &failingWriter{failures: 2}
+	var reported []string
+	w := session.NewStreamWriter(file, nil, func(err error) { reported = append(reported, err.Error()) })
+
+	for _, line := range []string{"one\n", "two\n", "three\n"} {
+		if n, err := w.Write([]byte(line)); n != len(line) || err != nil {
+			t.Errorf("Write(%q) = %d, %v; want the session's output taken whatever the file does", line, n, err)
+		}
+	}
+	w.Flush()
+
+	if len(reported) != 1 || reported[0] != "no space left on device" {
+		t.Errorf("reported %q, want the first error once", reported)
+	}
+	if file.taken.String() != "three\n" {
+		t.Errorf("the file took %q, want what was written once it took writes again", file.taken.String())
+	}
+}
+
+func TestRun_PassesALineOverTheLimitThroughUnread(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	// A line of nine mebibytes, whose usage is not read: reading it would
+	// take the whole line into memory.
+	const pad = 9 << 20
+	const head, tail = `{"type":"assistant","message":{"id":"big","usage":{"input_tokens":5}},"pad":"`, `"}`
+	f.claude.Script(t, emit(assistantLine("m1", `{"input_tokens":600}`))+"\n"+
+		"printf '%s' '"+head+"'\n"+
+		fmt.Sprintf("head -c %d /dev/zero | tr '\\0' a\n", pad)+
+		"printf '%s\\n' '"+tail+"'\n"+completes)
+
+	res := f.run(t, f.spec(t, session.RoleImplementer))
+
+	if res.Outcome != session.Completed || res.Tokens != 600 {
+		t.Errorf("the session = %s, %q with %d tokens; want completed with the 600 of the line within the limit", res.Outcome, res.Reason, res.Tokens)
+	}
+	data, err := os.ReadFile(res.StreamPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
+	if len(lines) != 3 {
+		t.Fatalf("the stream holds %d lines, want 3", len(lines))
+	}
+	if long := lines[1]; len(long) != len(head)+pad+len(tail) || !bytes.HasPrefix(long, []byte(head)) || !bytes.HasSuffix(long, []byte(tail)) {
+		t.Errorf("the long line is %d bytes in the stream, want it unchanged with %d", len(long), len(head)+pad+len(tail))
 	}
 }

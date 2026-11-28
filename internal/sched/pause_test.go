@@ -3,11 +3,13 @@ package sched_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
@@ -191,11 +193,15 @@ func TestResumeItem_CallsItsStepAgain(t *testing.T) {
 		t.Fatalf("the pause answered %d %v, want 200", status, body)
 	}
 	calls := s.count()
+	events := len(f.events(t))
 
 	status, body := f.post(t, fmt.Sprintf("/api/v1/items/%d/resume", n))
 
 	if status != 200 || slices.Contains(markers(body), sched.MarkerPaused) {
 		t.Fatalf("the resume answered %d %v, want 200 with the item not marked paused", status, body)
+	}
+	if got := f.events(t)[events:]; len(got) != 1 || got[0].Type != "item.updated" || !strings.Contains(string(got[0].Data), fmt.Sprintf(`"item":%d`, n)) {
+		t.Errorf("the resume appended the events %+v, want one item.updated of item %d", got, n)
 	}
 	f.passUntil(t, "a new session of the item runs", func() bool { return f.running(t, n) == 1 })
 	if s.count() <= calls {
@@ -251,11 +257,15 @@ func TestPauseWorkspace_HoldsEveryItemOfItUntilItsResume(t *testing.T) {
 				t.Errorf("the last event is %s %s, want workspace.updated", last.Type, last.Data)
 			}
 			before := map[int64]int{one: a.calls.get(one), two: a.calls.get(two)}
+			events := len(f.events(t))
 
 			status, body = f.post(t, "/api/v1/workspaces/demo/resume")
 
 			if status != 200 || body["paused"] != false {
 				t.Fatalf("the resume of demo answered %d %v, want 200 with paused false", status, body)
+			}
+			if got := f.events(t)[events:]; len(got) != 1 || got[0].Type != "workspace.updated" || !strings.Contains(string(got[0].Data), `"paused":false`) {
+				t.Errorf("the resume of demo appended the events %+v, want one workspace.updated with paused false", got)
 			}
 			f.passUntil(t, "item 1's session runs again", func() bool { return f.running(t, one) == 1 })
 			if !itemFirst {
@@ -372,6 +382,261 @@ func TestPause_RefusesAndChangesNothing(t *testing.T) {
 			}
 			if f.sched.Paused(n) != paused || f.sched.WorkspacePaused("demo") != workspacePaused {
 				t.Errorf("the refusal changed a pause flag")
+			}
+		})
+	}
+}
+
+func TestResumeItem_LeavesAnItemItsWorkspaceHolds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, 3)
+	var resumed seenItems
+	f.sched.OnResume(resumed.hook)
+	a := &asker{f: f}
+	f.sched.RegisterStep(item.StateImplementing, a.step)
+	n := f.in(t, item.StateImplementing).Number
+	if _, err := f.sched.PauseItem(ctx, n); err != nil {
+		t.Fatalf("PauseItem: %v", err)
+	}
+	if _, err := f.sched.PauseWorkspace(ctx, "demo"); err != nil {
+		t.Fatalf("PauseWorkspace: %v", err)
+	}
+
+	status, body := f.post(t, fmt.Sprintf("/api/v1/items/%d/resume", n))
+
+	if status != 200 || !slices.Contains(markers(body), sched.MarkerPaused) {
+		t.Fatalf("the resume answered %d %v, want 200 with the item still marked paused, by its workspace", status, body)
+	}
+	for range 3 {
+		f.sched.Pass(ctx)
+	}
+	if got := a.calls.get(n); got != 0 {
+		t.Errorf("the step was called %d times after the item's resume in a paused workspace, want none", got)
+	}
+	if got := resumed.get(); len(got) != 0 {
+		t.Errorf("the resume hooks saw the items %v, want none while the workspace holds the item", got)
+	}
+	if _, err := f.sched.ResumeWorkspace(ctx, "demo"); err != nil {
+		t.Fatalf("ResumeWorkspace: %v", err)
+	}
+	f.passUntil(t, "the item's session runs", func() bool { return f.running(t, n) == 1 })
+	if got := resumed.get(); !slices.Equal(got, []int64{n}) {
+		t.Errorf("the resume hooks saw the items %v, want [%d] once, at the workspace's resume", got, n)
+	}
+}
+
+func TestPause_CallsItsHooksThoughItsCallerWentAway(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		pause func(ctx context.Context, f *fixture, n int64) error
+	}{
+		{"an item", func(ctx context.Context, f *fixture, n int64) error {
+			_, err := f.sched.PauseItem(ctx, n)
+			return err
+		}},
+		{"a workspace", func(ctx context.Context, f *fixture, _ int64) error {
+			_, err := f.sched.PauseWorkspace(ctx, "demo")
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, 3)
+			var paused seenItems
+			f.sched.OnPause(paused.hook)
+			// A step that takes its time to return once it is cancelled.
+			moveOn := make(chan struct{})
+			f.sched.RegisterStep(item.StateImplementing, func(context.Context, item.Item) error {
+				<-moveOn
+				return nil
+			})
+			n := f.in(t, item.StateImplementing).Number
+			quick := f.in(t, item.StateReady).Number
+			f.passUntil(t, "the step runs", func() bool { return f.sched.Stepping(n) })
+			ctx, cancel := context.WithCancel(context.Background())
+			errc := make(chan error, 1)
+			go func() { errc <- tc.pause(ctx, f, n) }()
+			waitFor(t, "the pause flag is set", func() bool { return f.sched.Paused(n) })
+
+			cancel()
+
+			if err := <-errc; !errors.Is(err, context.Canceled) {
+				t.Errorf("the pause whose caller went away returned %v, want context.Canceled", err)
+			}
+			close(moveOn)
+			want := []int64{n}
+			if tc.name == "a workspace" {
+				want = append(want, quick)
+			}
+			waitFor(t, "the pause hooks are called", func() bool { return len(paused.get()) == len(want) })
+			if got := slices.Sorted(slices.Values(paused.get())); !slices.Equal(got, want) {
+				t.Errorf("the pause hooks saw the items %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestPause_HoldsARequestItsChecksAlreadyAllowed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, 3)
+	n := f.in(t, item.StateImplementing).Number
+	// The pause lands while the pass asks the guards, after it saw the
+	// item unpaused.
+	var once sync.Once
+	f.sched.RegisterGuard("pauses", func(_ context.Context, it item.Item) (bool, string, error) {
+		once.Do(func() {
+			if _, err := f.sched.PauseItem(ctx, it.Number); err != nil {
+				t.Errorf("PauseItem: %v", err)
+			}
+		})
+		return true, "", nil
+	})
+	f.ask(t, ctx, n, sched.ClassItem)
+
+	f.sched.Pass(ctx)
+
+	if got := f.runner.started(); len(got) != 0 {
+		t.Errorf("a session started for the item paused during the pass")
+	}
+	if got := f.sched.Waiting(n); got != sched.ReasonPaused {
+		t.Errorf("Waiting = %q, want %q", got, sched.ReasonPaused)
+	}
+}
+
+func TestPauseItem_EndsASessionStartedJustBefore(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, 3)
+	// The session has taken its place and is not yet one the runner
+	// could end when the pause comes.
+	entered, enter := make(chan struct{}), make(chan struct{})
+	f.runner.entering = func(session.Spec) {
+		close(entered)
+		<-enter
+	}
+	n := f.in(t, item.StateImplementing).Number
+	errc := f.ask(t, ctx, n, sched.ClassItem)
+	f.sched.Pass(ctx)
+	<-entered
+
+	paused := make(chan error, 1)
+	go func() {
+		_, err := f.sched.PauseItem(ctx, n)
+		paused <- err
+	}()
+	waitFor(t, "the pause flag is set", func() bool { return f.sched.Paused(n) })
+	// The pause has had the time to end the sessions the runner knows.
+	returned := make(chan error, 1)
+	select {
+	case err := <-paused:
+		returned <- err
+	case <-time.After(50 * time.Millisecond):
+		returned = paused
+	}
+	close(enter)
+
+	select {
+	case <-errc:
+	case <-time.After(waitTimeout):
+		t.Errorf("the request of item %d, started just before its pause, has not returned", n)
+	}
+	select {
+	case err := <-returned:
+		if err != nil {
+			t.Errorf("PauseItem: %v", err)
+		}
+	case <-time.After(waitTimeout):
+		t.Error("the pause has not returned")
+	}
+	if got := f.running(t, n); got != 0 {
+		t.Errorf("%d sessions of item %d run after its pause", got, n)
+	}
+}
+
+func TestPauseWorkspace_HoldsAnItemCreatedDuringIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var items *hookedItems
+	f := newFixture(t, 3, withHooks(&items))
+	moveOn := make(chan struct{})
+	defer close(moveOn)
+	f.sched.RegisterStep(item.StateReady, func(ctx context.Context, _ item.Item) error {
+		select {
+		case <-moveOn:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+	f.in(t, item.StateNew)
+	// An item is created, and a pass runs, once the pause listed the
+	// workspace's items.
+	var created int64
+	var once sync.Once
+	items.hook(func(h *hookedItems) {
+		h.listed = func(flt item.Filter) {
+			if flt.Workspace != "demo" {
+				return
+			}
+			once.Do(func() {
+				created = f.in(t, item.StateReady).Number
+				f.sched.Pass(ctx)
+			})
+		}
+	})
+
+	if _, err := f.sched.PauseWorkspace(ctx, "demo"); err != nil {
+		t.Fatalf("PauseWorkspace: %v", err)
+	}
+
+	if created == 0 {
+		t.Fatal("the pause did not list the workspace's items")
+	}
+	if f.sched.Stepping(created) {
+		t.Errorf("the step of item %d, created during the workspace's pause, runs after it", created)
+	}
+}
+
+func TestPause_FlagIsClearedWithWhatItHeld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		// gone pauses the item n or its workspace, ends what was paused
+		// and reports whether a pause flag still holds a new item.
+		gone func(t *testing.T, f *fixture, n int64) bool
+	}{
+		{"a workspace that is removed", func(t *testing.T, f *fixture, _ int64) bool {
+			if _, err := f.sched.PauseWorkspace(ctx, "demo"); err != nil {
+				t.Fatal(err)
+			}
+			f.sched.WorkspaceRemoved(ctx, "demo")
+			return f.sched.WorkspacePaused("demo")
+		}},
+		{"an item that is abandoned", func(t *testing.T, f *fixture, n int64) bool {
+			if _, err := f.sched.PauseItem(ctx, n); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.items.Abandon(ctx, n, "not wanted"); err != nil {
+				t.Fatal(err)
+			}
+			return f.sched.Paused(n)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := storetest.Path(t)
+			f := newFixtureAt(t, path, &clock{now: t0}, 3)
+			n := f.in(t, item.StateImplementing).Number
+
+			if tc.gone(t, f, n) {
+				t.Error("the pause flag is still set")
+			}
+			g := f.reopen(t, path)
+			if g.sched.Paused(n) || g.sched.WorkspacePaused("demo") {
+				t.Errorf("after a restart Paused(%d), WorkspacePaused(demo) = %t, %t; want neither", n, g.sched.Paused(n), g.sched.WorkspacePaused("demo"))
 			}
 		})
 	}

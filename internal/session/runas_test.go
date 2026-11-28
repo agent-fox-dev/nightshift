@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -124,9 +125,19 @@ func TestUserRunner_EndsTheCommandsProcessGroup(t *testing.T) {
 	}
 	commands := []struct {
 		name, line string
+		// graced is set when a member of the group outlives SIGTERM, so
+		// that the helper waits the grace before it kills.
+		graced bool
 	}{
-		{"children that end at SIGTERM", "sleep 600 & echo $!; sleep 600 & echo $!; echo $$; wait"},
-		{"children that ignore SIGTERM", "trap '' TERM; sleep 600 & echo $!; sleep 600 & echo $!; echo $$; wait"},
+		{name: "children that end at SIGTERM", line: "sleep 600 & echo $!; sleep 600 & echo $!; echo $$; wait"},
+		{name: "children that ignore SIGTERM", line: "trap '' TERM; sleep 600 & echo $!; sleep 600 & echo $!; echo $$; wait", graced: true},
+		// The command and the output's holders end at once; only the
+		// group itself shows that the member is still there. The process
+		// ids are printed once the member ignores the signal.
+		{name: "a member that ignores SIGTERM and writes nowhere",
+			line: "(trap '' TERM; : > ready; exec sleep 600) >/dev/null 2>&1 & member=$!; sleep 600 & " +
+				"while [ ! -e ready ]; do sleep 0.01; done; echo $member; echo $!; echo $$; wait",
+			graced: true},
 	}
 	for _, e := range ends {
 		for _, c := range commands {
@@ -168,14 +179,33 @@ func TestUserRunner_EndsTheCommandsProcessGroup(t *testing.T) {
 				case <-time.After(grace + time.Second):
 					t.Fatalf("Wait did not return within %v", grace+time.Second)
 				}
+				elapsed := time.Since(start)
 				if waitErr != nil || !outcome.Ended {
-					t.Errorf("Wait = %+v, %v after %v; want the outcome ended", outcome, waitErr, time.Since(start))
+					t.Errorf("Wait = %+v, %v after %v; want the outcome ended", outcome, waitErr, elapsed)
+				}
+				if c.graced && elapsed < grace {
+					t.Errorf("the helper ended the group after %v, want it to give what ignores SIGTERM the grace of %v", elapsed, grace)
 				}
 				for _, pid := range pids {
 					assertGone(t, pid)
 				}
 			})
 		}
+	}
+}
+
+func TestHelperMain_WaitsPlainlyWhereItCannotWaitWithoutReaping(t *testing.T) {
+	t.Parallel()
+	// The helper's input stays open: nothing asks it to end the command.
+	in, held := io.Pipe()
+	defer held.Close()
+	go held.Write([]byte(`{"argv":["sh","-c","sleep 0.2; echo done; exit 3"],"dir":"/"}` + "\n"))
+	var stdout, stderr bytes.Buffer
+
+	code := session.HelperMain(in, &stdout, &stderr, session.WithAwaitExit(func(int) error { return errors.ErrUnsupported }))
+
+	if code != 3 || stdout.String() != "done\n" {
+		t.Errorf("the helper exited %d having passed on %q (stderr %q), want the command's own 3 and done", code, stdout.String(), stderr.String())
 	}
 }
 

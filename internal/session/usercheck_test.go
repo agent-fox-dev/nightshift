@@ -80,6 +80,11 @@ func TestCheckUser_ReportsTheFirstQuestionThatFails(t *testing.T) {
 		}
 	}
 	readable := func(context.Context) (session.Result, error) { return exited(0, "") }
+	// unanswered is a command that ends only when its caller gives up.
+	unanswered := func(ctx context.Context) (session.Result, error) {
+		<-ctx.Done()
+		return session.Result{}, ctx.Err()
+	}
 	isolated := []string{"true", "test -r " + configFile, "test -r " + tokenFile, "test -r " + storeFile, "claude --version"}
 
 	tests := []struct {
@@ -103,6 +108,20 @@ func TestCheckUser_ReportsTheFirstQuestionThatFails(t *testing.T) {
 			}}),
 			want: `cannot run as "agent": sudo: a password is required`,
 			ran:  []string{"true"},
+		},
+		{
+			name:   "the probe does not answer in time",
+			cfg:    session.UserCheckConfig{User: "agent"},
+			answer: answering(map[string]func(context.Context) (session.Result, error){"true": unanswered}),
+			want:   `cannot run as "agent": timeout`,
+			ran:    isolated[:1],
+		},
+		{
+			name:   "a file's question does not answer in time",
+			cfg:    session.UserCheckConfig{User: "agent"},
+			answer: answering(map[string]func(context.Context) (session.Result, error){"test -r " + tokenFile: unanswered}),
+			want:   `cannot run as "agent": timeout`,
+			ran:    isolated[:3],
 		},
 		{
 			name:   "the store opens for reading as the user",

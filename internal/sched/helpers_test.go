@@ -132,11 +132,21 @@ type fakeRunner struct {
 	observe    func(session.UsageChange)
 	// workspaces is the workspace of each item, for observe.
 	workspaces map[int64]string
+	// entering, when set, is called with each session before the runner
+	// knows of it, as the session service prepares a session before it
+	// records it as running.
+	entering func(session.Spec)
 }
 
 func (r *fakeRunner) Run(ctx context.Context, spec session.Spec) (session.RunResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	r.mu.Lock()
+	entering := r.entering
+	r.mu.Unlock()
+	if entering != nil {
+		entering(spec)
+	}
 	r.mu.Lock()
 	s := &fakeSession{spec: spec, ctx: ctx, end: make(chan session.RunResult, 1), cancel: cancel, done: make(chan struct{})}
 	defer close(s.done)
@@ -166,6 +176,7 @@ func (r *fakeRunner) Run(ctx context.Context, spec session.Spec) (session.RunRes
 		observe(session.UsageChange{Session: s.record.ID, Item: spec.Item, Workspace: ws, Role: spec.Role,
 			Tokens: res.Tokens, Delta: res.Tokens})
 	}
+	res.ID = s.record.ID
 	r.mu.Lock()
 	r.running--
 	s.record.Outcome, s.record.Reason, s.record.Tokens = res.Outcome, res.Reason, res.Tokens
@@ -535,6 +546,17 @@ func evidenceText(d inbox.Decision) string {
 // the inbox carry the answer out.
 func (f *fixture) answer(t *testing.T, id int64, option string) {
 	t.Helper()
+	f.answerOnly(t, id, option)
+	if err := f.inbox.Dispatch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// answerOnly answers the decision id with option through the API; the
+// answer is stored and not carried out, as it is until the inbox's loop
+// comes to it.
+func (f *fixture) answerOnly(t *testing.T, id int64, option string) {
+	t.Helper()
 	req := httptest.NewRequest("POST", fmt.Sprintf("/api/v1/decisions/%d/answer", id), strings.NewReader(`{"option": "`+option+`"}`))
 	req.Header.Set("Authorization", "Bearer "+clientToken)
 	rec := httptest.NewRecorder()
@@ -542,9 +564,115 @@ func (f *fixture) answer(t *testing.T, id int64, option string) {
 	if rec.Code != 200 {
 		t.Fatalf("POST /api/v1/decisions/%d/answer = %d %s", id, rec.Code, rec.Body)
 	}
-	if err := f.inbox.Dispatch(context.Background()); err != nil {
+}
+
+// hookedItems is an item service that calls what a test hooks into it:
+// listed once a List was read, before it is answered, get before a Get is
+// read, and abandon in the stead of an Abandon while it returns an error.
+type hookedItems struct {
+	sched.Items
+	mu      sync.Mutex
+	listed  func(item.Filter)
+	get     func(n int64)
+	abandon func() error
+}
+
+// hook sets the functions the service calls from now on.
+func (h *hookedItems) hook(set func(h *hookedItems)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	set(h)
+}
+
+func (h *hookedItems) List(ctx context.Context, f item.Filter) ([]item.Item, error) {
+	items, err := h.Items.List(ctx, f)
+	h.mu.Lock()
+	listed := h.listed
+	h.mu.Unlock()
+	if listed != nil {
+		listed(f)
+	}
+	return items, err
+}
+
+func (h *hookedItems) Get(ctx context.Context, n int64) (item.Item, error) {
+	h.mu.Lock()
+	get := h.get
+	h.mu.Unlock()
+	if get != nil {
+		get(n)
+	}
+	return h.Items.Get(ctx, n)
+}
+
+func (h *hookedItems) Abandon(ctx context.Context, n int64, reason string) (item.Item, error) {
+	h.mu.Lock()
+	abandon := h.abandon
+	h.mu.Unlock()
+	if abandon != nil {
+		if err := abandon(); err != nil {
+			return item.Item{}, err
+		}
+	}
+	return h.Items.Abandon(ctx, n, reason)
+}
+
+// withHooks gives the scheduler of a fixture its item service through
+// hooked.
+func withHooks(hooked **hookedItems) func(*sched.Config) {
+	return func(c *sched.Config) {
+		*hooked = &hookedItems{Items: c.Items}
+		c.Items = *hooked
+	}
+}
+
+// request asks for an implement session of the item n in a goroutine of
+// its own, without waiting until it is queued, for a request that may be
+// refused at once.
+func (f *fixture) request(ctx context.Context, n int64) <-chan error {
+	errc := make(chan error, 1)
+	go func() {
+		_, err := f.sched.RunSession(ctx, sched.Request{Spec: session.Spec{Item: n, Role: session.RoleImplementer, Step: "implement"}})
+		errc <- err
+	}()
+	return errc
+}
+
+// returns runs passes until the request behind errc returned, and gives
+// its error.
+func (f *fixture) returns(t *testing.T, what string, errc <-chan error) error {
+	t.Helper()
+	var err error
+	f.passUntil(t, what, func() bool {
+		select {
+		case err = <-errc:
+			return true
+		default:
+			return false
+		}
+	})
+	return err
+}
+
+// entries is the texts of the entries of kind on the workspace slug's
+// thread.
+func (f *fixture) entries(t *testing.T, slug, kind string) []string {
+	t.Helper()
+	th, err := f.inbox.WorkspaceThread(context.Background(), slug)
+	if err != nil {
 		t.Fatal(err)
 	}
+	entries, err := f.inbox.Entries(context.Background(), th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range entries {
+		if e.Kind == kind {
+			out = append(out, e.Text)
+		}
+	}
+	return out
 }
 
 // waitFor fails the test unless cond becomes true within waitTimeout.

@@ -29,9 +29,10 @@ func init() {
 			item INTEGER PRIMARY KEY,
 			ready_at INTEGER NOT NULL
 		)`,
-		// The step of each session_failed decision, and whether its retry
-		// was carried out, so that a second call of the handler changes
-		// nothing.
+		// The decisions the scheduler opened, the step of each
+		// session_failed one, and whether its answer was carried out: its
+		// item is held from the answer until then, and a second call of
+		// the handler of retry changes nothing.
 		`CREATE TABLE sched_decisions (
 			decision INTEGER PRIMARY KEY,
 			item INTEGER NOT NULL,
@@ -133,6 +134,10 @@ func (s *Scheduler) RecordFailure(ctx context.Context, n int64, step, reason, st
 	if len(failures) < failuresToAsk {
 		return nil
 	}
+	// One at a time, so that of two failures at once the second finds
+	// the decision the first opened.
+	s.asking.Lock()
+	defer s.asking.Unlock()
 	open, err := s.c.Inbox.OpenDecisions(ctx, n)
 	if err != nil {
 		return err
@@ -188,9 +193,15 @@ func (s *Scheduler) OpenSessionFailed(ctx context.Context, n int64, step string,
 	}
 	// The answer retry starts this step again; were the step not recorded,
 	// it would start every step of the item again.
-	err = s.c.Log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO sched_decisions (decision, item, step) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, d.ID, n, step)
+	return d, s.recordDecision(ctx, d.ID, n, step)
+}
+
+// recordDecision records the decision id the scheduler opened for the
+// item n and its step, empty for none: the item is held from the
+// decision's answer until the answer is carried out.
+func (s *Scheduler) recordDecision(ctx context.Context, id, n int64, step string) error {
+	return s.c.Log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO sched_decisions (decision, item, step) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, id, n, step)
 		return err
 	})
-	return d, err
 }

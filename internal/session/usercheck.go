@@ -12,8 +12,11 @@ import (
 )
 
 // DefaultClaudeTimeout is how long the sessions check waits for claude
-// --version.
+// --version, and for each of its other questions.
 const DefaultClaudeTimeout = 30 * time.Second
+
+// errTimeout is the reason of a question that was not answered in time.
+var errTimeout = errors.New("timeout")
 
 // UserCheckConfig is what the sessions start check asks about.
 type UserCheckConfig struct {
@@ -33,7 +36,8 @@ type CheckDeps struct {
 	// Run runs a command as the session user, or as the daemon's user when
 	// unisolated: UserRunner.Run.
 	Run func(ctx context.Context, c Command) (Result, error)
-	// Timeout bounds claude --version; zero is DefaultClaudeTimeout.
+	// Timeout bounds each command the check runs, claude --version and
+	// the questions before it; zero is DefaultClaudeTimeout.
 	Timeout time.Duration
 }
 
@@ -43,7 +47,10 @@ type CheckDeps struct {
 // it, whether it can read none of cfg.Files (a file that does not exist
 // counts as not readable), and whether claude --version exits 0 as it
 // within the timeout. Unisolated without a user, only the last question
-// is asked, as the daemon's user. The error's text is the reason alone.
+// is asked, as the daemon's user. Every question has the timeout to be
+// answered in: a sudo that waits, or a file on a mount that hangs, fails
+// the check with the reason "timeout" rather than holding the start. The
+// error's text is the reason alone.
 func CheckUser(ctx context.Context, cfg UserCheckConfig, deps CheckDeps) error {
 	timeout := deps.Timeout
 	if timeout <= 0 {
@@ -72,12 +79,12 @@ func CheckUser(ctx context.Context, cfg UserCheckConfig, deps CheckDeps) error {
 		return fmt.Errorf("user %q is the daemon's user", cfg.User)
 	}
 
-	res, err := deps.Run(ctx, Command{Argv: []string{"true"}, Dir: "/"})
+	res, err := ask(ctx, deps.Run, timeout, "true")
 	if err != nil || res.ExitCode != 0 || res.Ended {
 		return fmt.Errorf("cannot run as %q: %s", cfg.User, reason(res, err))
 	}
 	for _, path := range cfg.Files {
-		res, err := deps.Run(ctx, Command{Argv: []string{"test", "-r", path}, Dir: "/"})
+		res, err := ask(ctx, deps.Run, timeout, "test", "-r", path)
 		if err != nil {
 			return fmt.Errorf("cannot run as %q: %s", cfg.User, reason(res, err))
 		}
@@ -91,16 +98,23 @@ func CheckUser(ctx context.Context, cfg UserCheckConfig, deps CheckDeps) error {
 // checkClaude asks whether claude --version exits 0 within timeout, as
 // name.
 func checkClaude(ctx context.Context, run func(context.Context, Command) (Result, error), name string, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	res, err := run(ctx, Command{Argv: []string{"claude", "--version"}, Dir: "/"})
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("claude is not available to %q: timeout", name)
-	}
+	res, err := ask(ctx, run, timeout, "claude", "--version")
 	if err != nil || res.ExitCode != 0 || res.Ended {
 		return fmt.Errorf("claude is not available to %q: %s", name, reason(res, err))
 	}
 	return nil
+}
+
+// ask runs argv in "/" and gives it timeout to end; the error of a command
+// that did not is errTimeout.
+func ask(ctx context.Context, run func(context.Context, Command) (Result, error), timeout time.Duration, argv ...string) (Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	res, err := run(ctx, Command{Argv: argv, Dir: "/"})
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return res, errTimeout
+	}
+	return res, err
 }
 
 // reason is the first line of what explains a command that failed: the

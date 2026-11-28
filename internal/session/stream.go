@@ -2,6 +2,7 @@ package session
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -119,13 +120,18 @@ func (st *streamState) take(line []byte) {
 	}
 }
 
+// maxLine is the longest line of a session's standard output that is read
+// for its usage and its result. A longer one is passed on to the stream as
+// it comes, so that no line is held in memory whole whatever its length.
+const maxLine = 8 << 20
+
 // follow appends every line of p's standard output to the session's
-// stream as it arrives and its standard error to the file beside it, and
-// returns, once p has ended, what the output said. It ends p when it
-// writes nothing for the stall time, or when its count reaches the token
-// limit. observe is given the session's count after every line of its
-// standard output, from one goroutine.
-func (s *Service) follow(p *Process, id string, observe func(Usage)) (*streamState, error) {
+// stream as it arrives and its standard error to the file beside it, both
+// without secrets, and returns, once p has ended, what the output said. It
+// ends p when it writes nothing for the stall time, or when its count
+// reaches the token limit. observe is given the session's count after
+// every line of its standard output, from one goroutine.
+func (s *Service) follow(p *Process, id string, secrets []string, observe func(Usage)) (*streamState, error) {
 	defer p.Stdout().Close()
 	defer p.Stderr().Close()
 	st := &streamState{messages: map[string]Usage{}}
@@ -148,25 +154,61 @@ func (s *Service) follow(p *Process, id string, observe func(Usage)) (*streamSta
 		return nil, err
 	}
 	defer errFile.Close()
+	// A stream that cannot be written, on a full disk, is said once for
+	// the session rather than with every line.
+	var failed sync.Once
+	report := func(err error) {
+		failed.Do(func() { fmt.Fprintf(s.d.Logger, "session %s: writing its stream: %v\n", id, err) })
+	}
 
 	var mu sync.Mutex
 	var reading sync.WaitGroup
 	stall := watchStall(s.d.Stall, p.End)
 	reading.Go(func() {
-		in := bufio.NewReader(p.Stdout())
+		out := newStreamWriter(stream, secrets, report)
+		defer out.Flush()
+		in := bufio.NewReaderSize(p.Stdout(), 64<<10)
+		// line is the line read so far; passing is set while a line over
+		// maxLine is passed on.
+		var line []byte
+		passing := false
 		for {
-			line, err := in.ReadBytes('\n')
-			if len(line) > 0 {
+			part, err := in.ReadSlice('\n')
+			if len(part) > 0 {
 				stall.touch()
+			}
+			switch {
+			case passing:
+				out.Write(part)
+			case len(line)+len(part) > maxLine:
+				passing = true
+				out.Write(line)
+				out.Write(part)
+				line = nil
+			default:
+				line = append(line, part...)
+			}
+			if err == bufio.ErrBufferFull {
+				continue
+			}
+			// The line's end, or the output's.
+			switch {
+			case passing:
+				if err != nil {
+					out.Write([]byte{'\n'})
+				}
+				passing = false
+			case len(line) > 0:
 				if line[len(line)-1] != '\n' {
 					line = append(line, '\n')
 				}
-				stream.Write(line)
+				out.Write(line)
 				mu.Lock()
 				st.take(line)
 				over := st.overLimit(s.d.MaxTokens)
 				u := st.usage()
 				mu.Unlock()
+				line = line[:0]
 				observe(u)
 				if over {
 					p.End()
@@ -178,12 +220,14 @@ func (s *Service) follow(p *Process, id string, observe func(Usage)) (*streamSta
 		}
 	})
 	reading.Go(func() {
+		out := newStreamWriter(errFile, secrets, report)
+		defer out.Flush()
 		buf := make([]byte, 32<<10)
 		for {
 			n, err := p.Stderr().Read(buf)
 			if n > 0 {
 				stall.touch()
-				errFile.Write(buf[:n])
+				out.Write(buf[:n])
 				mu.Lock()
 				if keep := stderrKept - len(st.stderr); keep > 0 {
 					st.stderr = append(st.stderr, buf[:min(n, keep)]...)
@@ -275,4 +319,80 @@ func (s *Service) openStream(ctx context.Context, id string) (io.ReadCloser, boo
 		return nil, true, false, err
 	}
 	return f, true, false, nil
+}
+
+// redacted stands in a session's files for its token.
+const redacted = "<redacted>"
+
+// streamWriter writes a session's output to one of its two files, which
+// are kept for a month and served by the log route, with the session's
+// token taken out: the token is in the session's environment, so a session
+// that prints it, or runs git with tracing, writes it. A write the file
+// refuses does not stop the session: the first is told to onError, and
+// the output goes on being read.
+type streamWriter struct {
+	w       io.Writer
+	secrets [][]byte
+	// held is the end of what was written that may be the start of a
+	// secret, kept until what follows shows whether it is one.
+	held    []byte
+	failed  bool
+	onError func(error)
+}
+
+// newStreamWriter returns a writer to w that replaces each of secrets by
+// redacted, also one that comes in parts over several writes.
+func newStreamWriter(w io.Writer, secrets []string, onError func(error)) *streamWriter {
+	sw := &streamWriter{w: w, onError: onError}
+	for _, secret := range secrets {
+		if secret != "" {
+			sw.secrets = append(sw.secrets, []byte(secret))
+		}
+	}
+	return sw
+}
+
+// Write takes all of p, whatever the file does.
+func (sw *streamWriter) Write(p []byte) (int, error) {
+	if len(sw.secrets) == 0 {
+		sw.put(p)
+		return len(p), nil
+	}
+	buf := append(sw.held, p...)
+	for _, secret := range sw.secrets {
+		if bytes.Contains(buf, secret) {
+			buf = bytes.ReplaceAll(buf, secret, []byte(redacted))
+		}
+	}
+	keep := 0
+	for _, secret := range sw.secrets {
+		for n := min(len(secret)-1, len(buf)); n > keep; n-- {
+			if bytes.HasSuffix(buf, secret[:n]) {
+				keep = n
+				break
+			}
+		}
+	}
+	sw.put(buf[:len(buf)-keep])
+	sw.held = append(sw.held[:0], buf[len(buf)-keep:]...)
+	return len(p), nil
+}
+
+// Flush writes what Write held back, at the output's end.
+func (sw *streamWriter) Flush() {
+	sw.put(sw.held)
+	sw.held = nil
+}
+
+// put writes p to the file.
+func (sw *streamWriter) put(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	if _, err := sw.w.Write(p); err != nil && !sw.failed {
+		sw.failed = true
+		if sw.onError != nil {
+			sw.onError(err)
+		}
+	}
 }

@@ -53,7 +53,9 @@ type sessionState struct {
 }
 
 // SetError makes the route, one of the Route constants, answer a with every
-// request once the caller is authenticated; nil answers as the hub does.
+// request once the caller is authenticated; nil answers as the hub does. A
+// status of Hang never answers: the request is held until the client gives
+// up or the hub stops.
 func (h *Hub) SetError(route string, a *ErrorAnswer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -116,8 +118,18 @@ func (h *Hub) MintedTokens() []Token {
 func (h *Hub) scripted(w http.ResponseWriter, r *http.Request, route string) bool {
 	h.mu.Lock()
 	a, ok := h.sess.errors[route]
+	quit := h.quit
 	h.mu.Unlock()
-	if ok {
+	switch {
+	case ok && a.Status == Hang:
+		select {
+		case <-r.Context().Done():
+		case <-quit:
+		}
+		// The connection ends without an answer; returning would answer
+		// 200.
+		panic(http.ErrAbortHandler)
+	case ok:
 		h.fail(w, r, a.Status, a.Name, a.Message)
 	}
 	return ok

@@ -152,10 +152,17 @@ func ended(it item.Item) bool { return it.State == item.StateDone || it.State ==
 // calls the OnPause hooks; its state is kept. It returns the item as it
 // is then. An unknown item is an error wrapping item.ErrNotFound; an item
 // that is done or abandoned, or that a pause flag holds already, is
-// refused with ErrConflict, and nothing changes.
+// refused with ErrConflict, and nothing changes. Once the flag is set the
+// pause goes on to its hooks though ctx ends, which PauseItem then
+// returns the error of.
 func (s *Scheduler) PauseItem(ctx context.Context, n int64) (item.Item, error) {
 	s.pausing.Lock()
-	defer s.pausing.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			s.pausing.Unlock()
+		}
+	}()
 	it, err := s.c.Items.Get(ctx, n)
 	if err != nil {
 		return item.Item{}, err
@@ -178,7 +185,8 @@ func (s *Scheduler) PauseItem(ctx context.Context, n int64) (item.Item, error) {
 	s.mu.Lock()
 	s.pausedItems[n] = true
 	s.mu.Unlock()
-	if err := s.hold(ctx, []item.Item{it}); err != nil {
+	locked = false
+	if err := s.holdAndUnlock(ctx, func(context.Context) []item.Item { return []item.Item{it} }); err != nil {
 		return item.Item{}, err
 	}
 	return s.c.Items.Get(ctx, n)
@@ -187,8 +195,9 @@ func (s *Scheduler) PauseItem(ctx context.Context, n int64) (item.Item, error) {
 // ResumeItem clears the item n's pause flag and appends item.updated;
 // unless its workspace is paused, it then calls the OnResume hooks,
 // carries out the answers held while it was paused, in the order they
-// were given, and wakes a pass, which calls the step of its state. It
-// returns the item as it is then. An unknown item is an error wrapping
+// were given, and wakes a pass, which calls the step of its state: the
+// item is held until its held answers are carried out. It returns the
+// item as it is then. An unknown item is an error wrapping
 // item.ErrNotFound; an item whose own flag is not set is refused with
 // ErrConflict, and nothing changes.
 func (s *Scheduler) ResumeItem(ctx context.Context, n int64) (item.Item, error) {
@@ -220,7 +229,9 @@ func (s *Scheduler) ResumeItem(ctx context.Context, n int64) (item.Item, error) 
 	delete(s.pausedItems, n)
 	s.mu.Unlock()
 	if !withWorkspace {
-		s.release(ctx, []item.Item{it})
+		// The flag is cleared: what follows it is done though the caller
+		// goes away.
+		s.release(context.WithoutCancel(ctx), []item.Item{it})
 	}
 	return s.c.Items.Get(ctx, n)
 }
@@ -248,7 +259,12 @@ func (s *Scheduler) ResumeWorkspace(ctx context.Context, slug string) (workspace
 // holds or lets go the items of it that only its flag changes.
 func (s *Scheduler) setWorkspacePaused(ctx context.Context, slug string, paused bool) (workspace.Workspace, error) {
 	s.pausing.Lock()
-	defer s.pausing.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			s.pausing.Unlock()
+		}
+	}()
 	if s.c.Workspaces == nil {
 		return workspace.Workspace{}, fmt.Errorf("%s: %w", slug, workspace.ErrNotFound)
 	}
@@ -261,10 +277,6 @@ func (s *Scheduler) setWorkspacePaused(ctx context.Context, slug string, paused 
 		return workspace.Workspace{}, conflict("workspace %s is already paused", slug)
 	case !was && !paused:
 		return workspace.Workspace{}, conflict("workspace %s is not paused", slug)
-	}
-	items, err := s.c.Items.List(ctx, item.Filter{Workspace: slug})
-	if err != nil {
-		return workspace.Workspace{}, err
 	}
 	err = s.c.Log.Tx(ctx, func(tx *event.Tx) error {
 		query := `DELETE FROM sched_paused_workspaces WHERE workspace = ?`
@@ -285,59 +297,70 @@ func (s *Scheduler) setWorkspacePaused(ctx context.Context, slug string, paused 
 	} else {
 		delete(s.pausedWorkspaces, slug)
 	}
-	var changed []item.Item
-	for _, it := range items {
-		if !ended(it) && !s.pausedItems[it.Number] {
-			changed = append(changed, it)
-		}
-	}
 	s.mu.Unlock()
-	if paused {
-		err = s.hold(ctx, changed)
-	} else {
-		s.release(ctx, changed)
+	// The items are listed once the flag is set: one created since is
+	// held from its creation, and every other is in the list.
+	changed := func(ctx context.Context) []item.Item {
+		items, err := s.c.Items.List(ctx, item.Filter{Workspace: slug})
+		if err != nil {
+			fmt.Fprintf(s.c.Logger, "workspace %s: listing its items: %v\n", slug, err)
+			return nil
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return slices.DeleteFunc(items, func(it item.Item) bool { return ended(it) || s.pausedItems[it.Number] })
 	}
-	return w, err
+	if paused {
+		locked = false
+		return w, s.holdAndUnlock(ctx, changed)
+	}
+	detached := context.WithoutCancel(ctx)
+	s.release(detached, changed(detached))
+	return w, nil
+}
+
+// holdAndUnlock holds the items that items gives, then unlocks s.pausing,
+// which is held. It returns once that is done, or with ctx's error when
+// ctx ends before: the hold goes on then, since the flag is set and the
+// hooks of every held item are due whatever became of the caller.
+func (s *Scheduler) holdAndUnlock(ctx context.Context, items func(context.Context) []item.Item) error {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer s.pausing.Unlock()
+		detached := context.WithoutCancel(ctx)
+		s.hold(detached, items(detached))
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // hold ends what runs of the items a flag now holds: it cancels each
-// one's step, ends its sessions as interrupted, waits until the step has
-// returned, then calls the OnPause hooks. No step of them starts once the
-// flag is set.
-func (s *Scheduler) hold(ctx context.Context, items []item.Item) error {
+// one's step, ends its sessions as interrupted, waits until the step and
+// the sessions have returned, then calls the OnPause hooks. No step of
+// them starts once the flag is set.
+func (s *Scheduler) hold(ctx context.Context, items []item.Item) {
+	numbers := make([]int64, len(items))
+	for i, it := range items {
+		numbers[i] = it.Number
+	}
+	s.quiesce(ctx, numbers, nil, true)
 	s.mu.Lock()
 	hooks := slices.Clone(s.onPause)
-	runs := make([]stepRun, 0, len(items))
-	for _, it := range items {
-		if run, ok := s.stepping[it.Number]; ok {
-			run.cancel()
-			runs = append(runs, run)
-		}
-	}
 	s.mu.Unlock()
-	if in, ok := s.c.Runner.(Interrupter); ok {
-		for _, it := range items {
-			if err := in.Interrupt(ctx, it.Number); err != nil {
-				return err
-			}
-		}
-	}
-	for _, run := range runs {
-		select {
-		case <-run.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
 	for _, it := range items {
 		s.callHooks(ctx, "pause", hooks, it)
 	}
-	return nil
 }
 
 // release lets go the items no flag holds any more: it calls the
 // OnResume hooks, carries out the answers held for each, and wakes a
-// pass. s.pausing is held.
+// pass. An item whose held answers are not all carried out stays held,
+// and the passes go on with them. s.pausing is held.
 func (s *Scheduler) release(ctx context.Context, items []item.Item) {
 	s.mu.Lock()
 	hooks := slices.Clone(s.onResume)
@@ -349,6 +372,48 @@ func (s *Scheduler) release(ctx context.Context, items []item.Item) {
 		}
 	}
 	s.Wake()
+}
+
+// carryOutLeft carries out the held answers of the items no pause holds:
+// those a resume could not carry out, and those a daemon that died after
+// it cleared the flag left. A pause or a resume under way is not waited
+// for; the next pass comes back to them.
+func (s *Scheduler) carryOutLeft(ctx context.Context) {
+	if !s.pausing.TryLock() {
+		return
+	}
+	defer s.pausing.Unlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT item FROM sched_held_answers ORDER BY item`)
+	if err != nil {
+		return
+	}
+	var numbers []int64
+	for rows.Next() {
+		var n int64
+		if err := rows.Scan(&n); err != nil {
+			break
+		}
+		numbers = append(numbers, n)
+	}
+	rows.Close()
+	for _, n := range numbers {
+		it, err := s.c.Items.Get(ctx, n)
+		switch {
+		case errors.Is(err, item.ErrNotFound):
+			_, err = s.db.ExecContext(ctx, `DELETE FROM sched_held_answers WHERE item = ?`, n)
+		case err == nil && !s.held(it):
+			err = s.carryOutHeld(ctx, n)
+		}
+		// An answer that cannot be carried out is tried at every pass and
+		// written to the log once.
+		switch text := fmt.Sprint(err); {
+		case err == nil:
+			delete(s.heldErrors, n)
+		case ctx.Err() == nil && s.heldErrors[n] != text:
+			s.heldErrors[n] = text
+			fmt.Fprintf(s.c.Logger, "item %d: carrying out the answers held while it was paused: %v\n", n, err)
+		}
+	}
 }
 
 // callHooks calls each of hooks with it, and writes an error to the log.
@@ -379,7 +444,7 @@ func (s *Scheduler) holdAnswer(ctx context.Context, d inbox.Decision) (bool, err
 
 // carryOutHeld carries out the answers held for the item n, in the order
 // they were given, reading each from the inbox; one that fails stops the
-// rest, which wait for the next release. s.pausing is held.
+// rest, which the next pass comes back to. s.pausing is held.
 func (s *Scheduler) carryOutHeld(ctx context.Context, n int64) error {
 	type heldAnswer struct {
 		seq int64
@@ -403,7 +468,11 @@ func (s *Scheduler) carryOutHeld(ctx context.Context, n int64) error {
 		return err
 	}
 	for i, h := range held {
-		if held[i].d, err = s.c.Inbox.Decision(ctx, h.d.ID); err != nil {
+		// A decision that is gone, with its workspace, has no answer and
+		// only its row is removed.
+		if d, err := s.c.Inbox.Decision(ctx, h.d.ID); err == nil {
+			held[i].d = d
+		} else if !errors.Is(err, inbox.ErrNotFound) {
 			return err
 		}
 	}
@@ -417,6 +486,9 @@ func (s *Scheduler) carryOutHeld(ctx context.Context, n int64) error {
 					return fmt.Errorf("decision %d: %w", h.d.ID, err)
 				}
 			}
+		}
+		if err := s.settle(ctx, h.d.ID); err != nil {
+			return err
 		}
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM sched_held_answers WHERE seq = ?`, h.seq); err != nil {
 			return err
@@ -440,32 +512,56 @@ func (s *Scheduler) DecorateWorkspace(slug string, obj map[string]any) {
 	obj["paused"] = s.WorkspacePaused(slug)
 }
 
+// WorkspaceRemoved clears the pause flag of the workspace slug, which is
+// no longer registered: one added again under its slug is not paused. The
+// daemon registers it with workspace.Service.OnRemoved.
+func (s *Scheduler) WorkspaceRemoved(ctx context.Context, slug string) {
+	s.pausing.Lock()
+	defer s.pausing.Unlock()
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM sched_paused_workspaces WHERE workspace = ?`, slug); err != nil {
+		fmt.Fprintf(s.c.Logger, "workspace %s: clearing its pause flag: %v\n", slug, err)
+		return
+	}
+	s.mu.Lock()
+	delete(s.pausedWorkspaces, slug)
+	s.mu.Unlock()
+}
+
 // Stop ends the passes, so that no step is called and no session starts
-// any more, ends the context of the running steps, whose sessions end as
-// interrupted, and fails every waiting request with ErrStopped: the
-// daemon's shutdown step "sessions". It does not wait; Wait does.
+// any more, ends the context of the running steps and of the started
+// sessions, which end as interrupted, and fails every waiting request
+// with ErrStopped: the daemon's shutdown step "sessions". It does not
+// wait; Wait does.
 func (s *Scheduler) Stop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.stopped = true
 	s.stop()
 	for _, r := range s.queue {
 		r.err = ErrStopped
 		close(r.start)
 	}
 	s.queue = nil
+	for r := range s.active {
+		r.cancel()
+	}
 }
 
-// Wait waits until every step has returned, or ctx ends.
+// Wait waits until every step, the flush and every started session have
+// returned, or ctx ends. Once Stop was called none begins after it
+// returned.
 func (s *Scheduler) Wait(ctx context.Context) error {
-	done := make(chan struct{})
-	go func() {
-		s.steps.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	for {
+		s.mu.Lock()
+		idle := s.idle
+		s.mu.Unlock()
+		if idle == nil {
+			return nil
+		}
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }

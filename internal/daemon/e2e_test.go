@@ -1190,16 +1190,26 @@ func newSessionFlow(t *testing.T, forks int, sessions string) sessionFlow {
 // forkOf is the fork of item n.
 func forkOf(n int64) string { return fmt.Sprintf("demo--i%d", n) }
 
+// passInterval is how often the scheduler of a flow's daemon runs a pass
+// when nothing woke one: short, so that a test that waits for passes waits
+// for a few of them.
+const passInterval = 50 * time.Millisecond
+
 // start starts a daemon on the flow's files whose helper finds the fake
 // claude and the scripted provider, with wire registering the steps the
 // later packages would.
 func (f sessionFlow) start(t *testing.T, wire func(*daemon.Daemon)) *runningDaemon {
 	t.Helper()
-	return startDaemon(t, f.files, daemon.Env{
-		HelperEnv:    append(sessiontest.Env(sessiontest.PathWith(f.claude.Bin())), f.faux.Env()),
-		SessionGrace: 200 * time.Millisecond,
-		Wire:         wire,
-	})
+	return f.startWith(t, daemon.Env{Wire: wire})
+}
+
+// startWith is start with the rest of env as the test sets it.
+func (f sessionFlow) startWith(t *testing.T, env daemon.Env) *runningDaemon {
+	t.Helper()
+	env.HelperEnv = append(sessiontest.Env(sessiontest.PathWith(f.claude.Bin())), f.faux.Env())
+	env.SessionGrace = 200 * time.Millisecond
+	env.PassInterval = passInterval
+	return startDaemon(t, f.files, env)
 }
 
 // newItems registers demo with the extra arguments of workspace add and
@@ -1349,6 +1359,13 @@ git push -q origin HEAD:refs/heads/item-1 2> "$rec/push.err"
 	if !slices.Contains(push.Options, "parley.session="+impl.ID) {
 		t.Errorf("the push's options = %v, want parley.session=%s", push.Options, impl.ID)
 	}
+	var implResult struct{ Commit string }
+	if err := json.Unmarshal(impl.ResultFile, &implResult); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.forks[1].BranchHead(t, "item-1"); got == "" || got != implResult.Commit {
+		t.Errorf("the branch item-1 of the fork is at %q, want the commit %q the implementer pushed", got, implResult.Commit)
+	}
 	revoked := false
 	for _, tok := range f.hub.MintedTokens() {
 		if tok.PAT() == push.Credential {
@@ -1452,7 +1469,12 @@ printf '{}' > "$(arg result)"
 echo '{"type":"result","is_error":false,"result":"done"}'`)
 	var started sync.Mutex
 	var order []int64
-	r := f.start(t, func(d *daemon.Daemon) {
+	// The daemon's time is the test's: the time an item became ready is
+	// set apart from the time its session was asked for.
+	morning := time.Date(2026, 11, 28, 9, 0, 0, 0, time.Local)
+	var now atomic.Int64
+	now.Store(morning.UnixNano())
+	r := f.startWith(t, daemon.Env{Clock: func() time.Time { return time.Unix(0, now.Load()) }, Wire: func(d *daemon.Daemon) {
 		d.Scheduler().RegisterStep(item.StateReady, func(ctx context.Context, it item.Item) error {
 			res, err := d.Scheduler().RunSession(ctx, implementer(it.Number))
 			if err != nil || res.Outcome != session.Completed {
@@ -1464,19 +1486,28 @@ echo '{"type":"result","is_error":false,"result":"done"}'`)
 			_, err = d.Items().Transition(ctx, it.Number, item.StateImplementing, "")
 			return err
 		})
-	})
-	// The items become ready in their order, so that 1 is the oldest.
+	}})
+	// Item 1 uses the day's tokens up. Item 2 then asks for its session
+	// before item 3 does, and became ready after it: the order the
+	// sessions start in is that of the ready times, not of the requests.
 	newItems(t, r, 3, []string{"--daily-tokens", "1000"})
-	for n := int64(1); n <= 3; n++ {
-		if _, err := r.d.Items().Transition(t.Context(), n, item.StateReady, ""); err != nil {
+	for _, ready := range []struct {
+		n     int64
+		after time.Duration
+	}{{1, 0}, {2, 2 * time.Hour}, {3, time.Hour}} {
+		now.Store(morning.Add(ready.after).UnixNano())
+		if _, err := r.d.Items().Transition(t.Context(), ready.n, item.StateReady, ""); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		if ready.n == 1 {
+			eventually(t, r, "the session of item 1 on the hub", func() bool { return len(f.hub.Sessions()) == 1 })
+			continue
+		}
+		eventually(t, r, fmt.Sprintf("item %d held by the daily limit", ready.n), func() bool {
+			return r.d.Scheduler().Waiting(ready.n) == "the daily limit"
+		})
 	}
 
-	eventually(t, r, "the other two items held by the daily limit", func() bool {
-		return r.d.Scheduler().Waiting(2) == "the daily limit" && r.d.Scheduler().Waiting(3) == "the daily limit"
-	})
 	if n := len(f.hub.Sessions()); n != 1 {
 		t.Errorf("the hub holds %d sessions at the limit, want 1", n)
 	}
@@ -1520,8 +1551,8 @@ echo '{"type":"result","is_error":false,"result":"done"}'`)
 		defer started.Unlock()
 		return len(order) == 3
 	})
-	if !slices.Equal(order, []int64{1, 2, 3}) {
-		t.Errorf("the sessions ran for items %v, want 1, 2, 3; stderr %q", order, r.stderr.String())
+	if !slices.Equal(order, []int64{1, 3, 2}) {
+		t.Errorf("the sessions ran for items %v, want 1, 3, 2: item 3 became ready before item 2; stderr %q", order, r.stderr.String())
 	}
 	if n := limitEntries(); n != 1 {
 		t.Errorf("the thread of demo has %d daily limit entries after the raise, want still 1", n)
@@ -1572,8 +1603,8 @@ func TestDaemon_PausesAnItemInItsSessionAndResumesIt(t *testing.T) {
 	if !strings.Contains(shown, "paused") || !strings.Contains(shown, item.StateImplementing) {
 		t.Errorf("item show printed %q, want the state implementing and the marker paused", shown)
 	}
-	// Two passes run while the item is held.
-	time.Sleep(2500 * time.Millisecond)
+	// A few passes run while the item is held.
+	time.Sleep(4 * passInterval)
 	if n := len(f.hub.Sessions()); n != 1 {
 		t.Errorf("the hub holds %d sessions while the item is paused, want 1", n)
 	}
@@ -1659,4 +1690,52 @@ func TestDaemon_InterruptsItsSessionsAtAStopAndStartsThemAgain(t *testing.T) {
 		}
 		return true
 	})
+}
+
+func TestDaemon_AbandonsAnItemInItsSession(t *testing.T) {
+	t.Parallel()
+	f := newSessionFlow(t, 1, "")
+	f.claude.Script(t, sleepsUntil(filepath.Join(t.TempDir(), "marker")))
+	implemented := make(chan session.RunResult, 1)
+	r := f.start(t, func(d *daemon.Daemon) {
+		d.Scheduler().RegisterStep(item.StateImplementing, implementStep(d, implemented))
+	})
+	newItems(t, r, 1, nil, item.StateReady, item.StateImplementing)
+	eventually(t, r, "the session's claude running", func() bool { return len(claudePIDs(t, f.claude)) == 1 })
+	pid := claudePIDs(t, f.claude)[0]
+
+	if code, stdout, stderr := r.nightshift("item", "abandon", "1"); code != 0 {
+		t.Fatalf("item abandon = %d %q (stderr %q), want 0", code, stdout, stderr)
+	}
+
+	if syscall.Kill(pid, 0) == nil {
+		t.Errorf("the claude process %d remains after the abandon", pid)
+	}
+	// A few passes run on the abandoned item.
+	time.Sleep(4 * passInterval)
+	if got := hubStatuses(f.hub); !slices.Equal(got, []string{"failed"}) {
+		t.Errorf("the hub's sessions are %v after the abandon, want the one that was interrupted and none started since", got)
+	}
+	if n := len(claudePIDs(t, f.claude)); n != 1 {
+		t.Errorf("claude was started %d times, want once: no session starts for an abandoned item", n)
+	}
+}
+
+func TestDaemon_AddsARemovedWorkspaceAgainUnpaused(t *testing.T) {
+	t.Parallel()
+	w := withWorkspace(t, "demo")
+	r := startDaemon(t, w.files, daemon.Env{})
+	registerWorkspace(t, r, "demo")
+	if code, _, stderr := r.nightshift("workspace", "pause", "demo"); code != 0 {
+		t.Fatalf("workspace pause exit code = %d (stderr %q)", code, stderr)
+	}
+	if code, _, stderr := r.nightshift("workspace", "remove", "demo"); code != 0 {
+		t.Fatalf("workspace remove exit code = %d (stderr %q)", code, stderr)
+	}
+
+	registerWorkspace(t, r, "demo")
+
+	if status, got := r.request(t, http.MethodGet, "/api/v1/workspaces/demo"); status != http.StatusOK || got["paused"] != false {
+		t.Errorf("GET /api/v1/workspaces/demo answered %d %v, want 200 with paused false", status, got)
+	}
 }

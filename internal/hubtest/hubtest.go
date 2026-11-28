@@ -26,8 +26,8 @@ import (
 	"time"
 )
 
-// Hang is a /readyz status that never answers: the request is held until
-// the client gives up or the hub stops.
+// Hang is a status of /readyz, or of a route SetError scripts, that never
+// answers: the request is held until the client gives up or the hub stops.
 const Hang = -1
 
 // Owner is the user every token belongs to unless it names another.

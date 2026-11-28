@@ -72,3 +72,7 @@ func (s *Scheduler) Failures(n int64, step string) int {
 	}
 	return count
 }
+
+// AbandonGrace is how long an abandon that did not go through holds its
+// item.
+const AbandonGrace = abandonGrace

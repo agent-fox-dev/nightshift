@@ -5,7 +5,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
@@ -304,5 +306,45 @@ func TestRunSession_LeavesTheFailuresAsTheyWereAtAnInterruption(t *testing.T) {
 				t.Errorf("the evidence %q names more than the two failed sessions", text)
 			}
 		})
+	}
+}
+
+func TestRecordFailure_OpensOneDecisionForFailuresAtOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var items *hookedItems
+	f := newFixture(t, 3, withHooks(&items))
+	n := f.in(t, item.StateImplementing).Number
+	if err := f.sched.RecordFailure(ctx, n, "implement", "a", ""); err != nil {
+		t.Fatal(err)
+	}
+	// Each of two failures reads the item for its decision only once the
+	// other has come as far, or has had the time to.
+	var arrived atomic.Int32
+	both := make(chan struct{})
+	items.hook(func(h *hookedItems) {
+		h.get = func(int64) {
+			if arrived.Add(1) == 2 {
+				close(both)
+			}
+			select {
+			case <-both:
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	})
+
+	var failing sync.WaitGroup
+	for _, reason := range []string{"b", "c"} {
+		failing.Go(func() {
+			if err := f.sched.RecordFailure(ctx, n, "implement", reason, ""); err != nil {
+				t.Errorf("RecordFailure: %v", err)
+			}
+		})
+	}
+	failing.Wait()
+
+	if open := f.openDecisions(t, n); len(open) != 1 {
+		t.Errorf("%d decisions open after two failures at once, want one: %+v", len(open), open)
 	}
 }

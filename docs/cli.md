@@ -210,7 +210,8 @@ nightshift workspace resume <slug>
 `pause` holds every item of the workspace, repairs and items created while
 it is paused included: their running sessions end, recorded as
 interrupted, and no step and no session starts for them. It prints `paused
-<slug>`. `resume` lets them go on, each with the step of its state, and
+<slug>` once their steps have returned and their sessions' ends are
+recorded. `resume` lets them go on, each with the step of its state, and
 prints `resumed <slug>`; an item paused by itself stays paused. Pausing a
 paused workspace or resuming one that is not paused is exit code 1:
 `workspace demo is already paused`, `workspace demo is not paused`.
@@ -359,7 +360,8 @@ nightshift item resume <N>
 `pause` ends the item's running session, recorded as interrupted, and
 holds the item: its state is kept, no session starts for it and it is not
 landed or published; `item show` and `item list` mark it `paused`. It
-prints `paused item <N>`. `resume` continues it with the step it was at and
+prints `paused item <N>` once the item's step has returned and its
+session's end is recorded. `resume` continues it with the step it was at and
 prints `resumed item <N>`. A decision of a paused item can still be
 answered; the answer takes effect at the resume. Refusals, exit code 1:
 `item <N> is done`, `item <N> is abandoned`, `item <N> is already paused`

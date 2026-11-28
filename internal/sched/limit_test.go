@@ -183,3 +183,35 @@ func TestRunSession_RefusesASessionAtTheLimitPerItem(t *testing.T) {
 		})
 	}
 }
+
+func TestRunSession_CountsTheRequestsThatWaitAtTheLimitPerItem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, 1, func(c *sched.Config) { c.MaxSessions = 2 })
+	n := f.in(t, "ready").Number
+	if err := f.runOne(t, n, session.RoleImplementer, session.RunResult{Outcome: session.Completed}); err != nil {
+		t.Fatal(err)
+	}
+	other := f.in(t, "new").Number
+	f.ask(t, ctx, other, sched.ClassItem)
+	f.passUntil(t, "the other item's session takes the place", func() bool { return len(f.runner.started()) == 2 })
+
+	// The item's second session waits for the place; one that gives up
+	// leaves its turn to the next.
+	gone, cancel := context.WithCancel(ctx)
+	waiting := f.ask(t, gone, n, sched.ClassItem)
+	cancel()
+	if err := <-waiting; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled request returned %v, want context.Canceled", err)
+	}
+	f.ask(t, ctx, n, sched.ClassItem)
+
+	third := f.request(ctx, n)
+
+	if err := f.returns(t, "the request beyond the limit returns", third); !errors.Is(err, sched.ErrNotStarted) {
+		t.Errorf("the request asked with one session started and one waiting returned %v, want sched.ErrNotStarted at max_sessions 2", err)
+	}
+	if open := f.openDecisions(t, n); len(open) != 1 || open[0].Kind != sched.KindSessionLimit {
+		t.Errorf("open decisions = %+v, want one session_limit", open)
+	}
+}

@@ -259,7 +259,8 @@ token: <status> <error_type>`.
    `sessions: cannot look up user "<name>": <error>`)
 3. `sessions: user "<name>" is the daemon's user`
 4. `sessions: cannot run as "<name>": <first line of the error>`: a probe
-   (`true`) run through `sudo` did not exit 0
+   (`true`) run through `sudo` did not exit 0, or did not answer within 30
+   seconds (`…: timeout`), which also bounds each `test -r` below
 5. `sessions: user "<name>" can read <path>`: the configuration file, the
    client token file and the store, in that order, tried with `test -r` as
    that user; a file that does not exist yet counts as not readable

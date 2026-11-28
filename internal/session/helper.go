@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -28,6 +29,10 @@ const DefaultGrace = 10 * time.Second
 // startFailed is the helper's exit code when it cannot start the command,
 // as a shell's for a command it cannot find.
 const startFailed = 127
+
+// groupPoll is how often the helper asks, after SIGTERM, whether the
+// command's group still has a process.
+const groupPoll = 10 * time.Millisecond
 
 // outputDelay is how long the helper waits, once the command's group is
 // gone, for a process that left the group to let go of its output.
@@ -56,6 +61,9 @@ type HelperOption func(*helperConfig)
 // helperConfig is what the options of HelperMain set.
 type helperConfig struct {
 	client core.ProviderClient
+	// awaitExit waits for the command without reaping it; nil is
+	// command.AwaitExit.
+	awaitExit func(pid int) error
 }
 
 // WithProviderClient makes a review call client instead of the provider
@@ -76,10 +84,11 @@ func WithProviderClient(client core.ProviderClient) HelperOption {
 //
 // When stdin reaches its end before the command has exited, because the
 // daemon ended the command or the daemon itself ended, the helper sends
-// SIGTERM to the command's group, SIGKILL to what remains of it after the
-// grace, and exits: a daemon cannot signal a process of another user, and
-// no command outlives the daemon. When the command exits by itself, what
-// it left running in its group is killed before the helper exits.
+// SIGTERM to the command's group, waits until the group is empty, sends
+// SIGKILL to what remains of it after the grace, and exits: a daemon cannot
+// signal a process of another user, and no command outlives the daemon.
+// When the command exits by itself, what it left running in its group is
+// killed before the helper exits.
 func HelperMain(stdin io.Reader, stdout, stderr io.Writer, opts ...HelperOption) int {
 	// A daemon that ended closed the helper's output too; a write there
 	// must fail rather than kill the helper before it ends the command.
@@ -147,21 +156,39 @@ func HelperMain(stdin io.Reader, stdout, stderr io.Writer, opts ...HelperOption)
 		io.Copy(io.Discard, io.MultiReader(dec.Buffered(), stdin))
 		close(ended)
 	}()
-	// The command is reaped only once its group has been signalled for the
-	// last time: until then its process id, which is the group's, can name
-	// no other group (docs/adr/02).
-	exited := make(chan error, 1)
+	// A command that exits by itself is reaped only once its group has
+	// been killed: until then its process id, which is the group's, can
+	// name no other group (docs/adr/02). exited tells that the command has
+	// exited, and whether it is reaped already: where there is no wait
+	// that leaves it unreaped, it is waited for as os/exec waits, rather
+	// than taken for exited and killed.
+	exited := make(chan bool, 1)
 	pgid := cmd.Process.Pid
-	go func() { exited <- command.AwaitExit(pgid) }()
+	awaitExit := cfg.awaitExit
+	if awaitExit == nil {
+		awaitExit = command.AwaitExit
+	}
+	go func() {
+		if err := awaitExit(pgid); err != nil {
+			cmd.Wait()
+			exited <- true
+			return
+		}
+		exited <- false
+	}()
 
 	select {
-	case <-exited:
+	case reaped := <-exited:
+		// A group that still has a process keeps its id, and one that has
+		// none takes no signal, so this reaches only what the command left.
+		syscall.Kill(-pgid, syscall.SIGKILL)
+		if !reaped {
+			cmd.Wait()
+		}
 	case <-ended:
 		syscall.Kill(-pgid, syscall.SIGTERM)
-		awaitGroup(exited, copied, grace)
+		endGroup(cmd, pgid, exited, grace)
 	}
-	syscall.Kill(-pgid, syscall.SIGKILL)
-	cmd.Wait()
 	select {
 	case <-copied:
 	case <-time.After(outputDelay):
@@ -172,19 +199,39 @@ func HelperMain(stdin io.Reader, stdout, stderr io.Writer, opts ...HelperOption)
 	return exitCode(cmd.ProcessState)
 }
 
-// awaitGroup waits until the command has exited and every process of it
-// has let go of its output, or until grace has passed. It leaves exited
-// drained when it returns before the grace.
-func awaitGroup(exited <-chan error, copied <-chan struct{}, grace time.Duration) {
+// endGroup waits, once the command's group was sent SIGTERM, until the
+// group is empty, and sends SIGKILL to what remains of it when grace has
+// passed; it returns with the command reaped. That the command has exited
+// and let go of its output does not show the group empty: a process of it
+// that ignores SIGTERM and writes elsewhere is still there, and has the
+// grace to end. The command is reaped as soon as it has exited, since the
+// group counts as having a process until then; a group with a process
+// left keeps its id, so the id names no other group while it is asked and
+// signalled.
+func endGroup(cmd *exec.Cmd, pgid int, exited <-chan bool, grace time.Duration) {
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
-	for exited != nil || copied != nil {
+	poll := time.NewTicker(groupPoll)
+	defer poll.Stop()
+	gone := false
+	for {
 		select {
-		case <-exited:
-			exited = nil
-		case <-copied:
-			copied = nil
+		case reaped := <-exited:
+			if !reaped {
+				cmd.Wait()
+			}
+			gone, exited = true, nil
+		case <-poll.C:
 		case <-timer.C:
+			syscall.Kill(-pgid, syscall.SIGKILL)
+			if !gone {
+				if reaped := <-exited; !reaped {
+					cmd.Wait()
+				}
+			}
+			return
+		}
+		if gone && errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
 			return
 		}
 	}

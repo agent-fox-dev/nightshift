@@ -227,3 +227,26 @@ func mustThread(t *testing.T, in *inbox.Inbox, slug string) int64 {
 	}
 	return th.ID
 }
+
+func TestPass_WritesTheDailyLimitReachedThatWasNotWritten(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lim := &limits{}
+	f := newDailyFixture(t, &clock{now: t0}, lim)
+	// The count is above the limit with the day's entry unwritten, as
+	// after a failure between the two.
+	f.observe("demo", 700)
+	lim.set("demo", 500)
+	f.observe("other", 700)
+
+	for range 2 {
+		f.sched.Pass(ctx)
+	}
+
+	if got := f.entries(t, "demo", "daily_limit"); !slices.Equal(got, []string{"daily limit reached: 700 of 500 tokens"}) {
+		t.Errorf("entries = %q, want the one entry of 700 of 500 tokens", got)
+	}
+	if got := f.entries(t, "other", "daily_limit"); len(got) != 0 {
+		t.Errorf("entries of the workspace without a limit = %q, want none", got)
+	}
+}

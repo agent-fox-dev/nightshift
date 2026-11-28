@@ -99,8 +99,8 @@ func (s *Service) Recover(ctx context.Context) error {
 
 // InterruptAll ends every running session, each recorded as interrupted
 // and reported to the hub as failed with "interrupted", and waits until
-// their ends are recorded or ctx ends: the daemon's shutdown step
-// "sessions".
+// their ends are recorded or ctx ends, as Interrupt does: the daemon's
+// shutdown step "sessions".
 func (s *Service) InterruptAll(ctx context.Context) error {
 	s.mu.Lock()
 	var runs []*run
@@ -111,12 +111,5 @@ func (s *Service) InterruptAll(ctx context.Context) error {
 		}
 	}
 	s.mu.Unlock()
-	for _, r := range runs {
-		select {
-		case <-r.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	return nil
+	return s.await(ctx, runs)
 }

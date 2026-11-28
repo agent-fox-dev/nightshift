@@ -11,10 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
 func TestPass_CallsEachItemsStepInAGoroutineOfItsOwn(t *testing.T) {
@@ -203,6 +205,7 @@ func TestRunSession_HoldsAnItemItsGuardRefuses(t *testing.T) {
 	}{
 		{"a guard that refuses", func() (bool, string, error) { return false, "waits for package 03", nil }, "waits for package 03"},
 		{"a guard that fails", func() (bool, string, error) { return false, "", errors.New("reading the packages failed\nat line 2") }, "reading the packages failed"},
+		{"a guard that panics", func() (bool, string, error) { panic("the packages are gone") }, "the start guard dependency panicked: the packages are gone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -366,5 +369,305 @@ func TestPass_LeavesAnItemWhoseStepReturnedAfterTheListToTheNextPass(t *testing.
 	}
 	if state := f.get(t, it.Number).State; state != item.StateImplementing {
 		t.Errorf("the item is %s, want implementing", state)
+	}
+}
+
+func TestRunSession_StartsNothingForAnItemThatIsAbandonedOrDone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	abandon := func(t *testing.T, f *fixture, n int64) {
+		if _, err := f.items.Abandon(ctx, n, "not wanted"); err != nil {
+			t.Fatalf("Abandon: %v", err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		end  func(t *testing.T, f *fixture, n int64)
+		// restart builds a new scheduler over the store once the item
+		// ended, which knows it only from the store.
+		restart bool
+	}{
+		{name: "abandoned", end: abandon},
+		{name: "done", end: func(t *testing.T, f *fixture, n int64) {
+			for _, to := range []string{item.StateReviewing, item.StateLanding, item.StateVerifying, item.StatePublishing, item.StateDone} {
+				if _, err := f.items.Transition(ctx, n, to, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+		{name: "abandoned before a restart", end: abandon, restart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := storetest.Path(t)
+			f := newFixtureAt(t, path, &clock{now: t0}, 1)
+			other := f.in(t, item.StateNew).Number
+			f.ask(t, ctx, other, sched.ClassItem)
+			f.passUntil(t, "the other item's session runs", func() bool { return len(f.runner.started()) == 1 })
+			n := f.in(t, item.StateImplementing).Number
+			waiting := f.ask(t, ctx, n, sched.ClassItem)
+
+			tc.end(t, f, n)
+
+			if err := f.returns(t, "the waiting request of the ended item returns", waiting); !errors.Is(err, sched.ErrNotStarted) {
+				t.Errorf("the request that waited returned %v, want sched.ErrNotStarted", err)
+			}
+			if tc.restart {
+				f = f.reopen(t, path)
+			} else {
+				f.runner.endSession(t, 0)
+				waitFor(t, "the other item's session ended", f.runner.idle)
+			}
+			sessions := len(f.runner.started())
+			if err := f.returns(t, "a request asked for the ended item returns", f.request(ctx, n)); !errors.Is(err, sched.ErrNotStarted) {
+				t.Errorf("a request asked for the ended item returned %v, want sched.ErrNotStarted", err)
+			}
+			for range 3 {
+				f.sched.Pass(ctx)
+			}
+			if got := len(f.runner.started()); got != sessions {
+				t.Errorf("%d sessions started for the ended item, want none", got-sessions)
+			}
+		})
+	}
+}
+
+func TestAbandon_EndsTheItemsStepBeforeItsSessionsAreEnded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, 1)
+	a := &asker{f: f}
+	f.sched.RegisterStep(item.StateImplementing, a.step)
+	other := f.in(t, item.StateNew).Number
+	f.ask(t, ctx, other, sched.ClassItem)
+	f.passUntil(t, "the other item's session runs", func() bool { return len(f.runner.started()) == 1 })
+	n := f.in(t, item.StateImplementing).Number
+	f.passUntil(t, "the item's step waits for a session", func() bool { return f.sched.QueuedFor(n) == 1 })
+	// What the session service's hook finds when it ends the item's
+	// sessions and removes its directory.
+	var stepping atomic.Bool
+	var queued atomic.Int32
+	f.items.OnAbandon("sessions", func(_ context.Context, it item.Item) error {
+		stepping.Store(f.sched.Stepping(it.Number))
+		queued.Store(int32(f.sched.QueuedFor(it.Number)))
+		// A pass between the hooks and the item's move.
+		f.sched.Pass(ctx)
+		return nil
+	})
+
+	if _, err := f.items.Abandon(ctx, n, "not wanted"); err != nil {
+		t.Fatalf("Abandon: %v", err)
+	}
+
+	if stepping.Load() || queued.Load() != 0 {
+		t.Errorf("when the item's sessions were ended, its step ran: %t, and %d of its requests waited; want neither", stepping.Load(), queued.Load())
+	}
+	calls := a.calls.get(n)
+	f.runner.endSession(t, 0)
+	for range 3 {
+		f.sched.Pass(ctx)
+	}
+	if got := a.calls.get(n); got != calls || calls != 1 {
+		t.Errorf("the step of the abandoned item was called %d times, %d of them after the abandon; want once, before it", got, got-calls)
+	}
+	if got := f.runner.started(); !slices.Equal(got, []int64{other}) {
+		t.Errorf("sessions started for the items %v, want only the other item's", got)
+	}
+}
+
+func TestAbandon_OfAnItemByItsOwnStepGoesThrough(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, 1)
+	f.sched.RegisterStep(item.StateImplementing, func(ctx context.Context, it item.Item) error {
+		_, err := f.items.Abandon(ctx, it.Number, "the step gave up")
+		return err
+	})
+	n := f.in(t, item.StateImplementing).Number
+
+	f.sched.Pass(context.Background())
+
+	waitFor(t, "the item is abandoned", func() bool { return f.get(t, n).State == item.StateAbandoned })
+	waitFor(t, "the step returned", func() bool { return !f.sched.Stepping(n) })
+}
+
+func TestAbandon_ThatIsRefusedAfterItsHooksLetsTheItemGoOn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, 1)
+	var calls counter
+	f.sched.RegisterStep(item.StateVerifying, func(_ context.Context, it item.Item) error {
+		calls.add(it.Number)
+		return nil
+	})
+	n := f.in(t, "landing").Number
+	// The item moves on while its abandon hooks run, to a state that is
+	// not abandoned.
+	f.items.OnAbandon("moves on", func(ctx context.Context, it item.Item) error {
+		_, err := f.items.Transition(ctx, it.Number, item.StateVerifying, "")
+		return err
+	})
+	if _, err := f.items.Abandon(ctx, n, "not wanted"); err == nil {
+		t.Fatal("the abandon of an item that became verifying went through")
+	}
+
+	f.sched.Pass(ctx)
+	if got := calls.get(n); got != 0 {
+		t.Errorf("the step was called %d times while the abandon may still go on, want none", got)
+	}
+	f.clock.Set(f.clock.Now().Add(sched.AbandonGrace))
+	f.passUntil(t, "the step of the item is called again", func() bool { return calls.get(n) > 0 })
+}
+
+func TestRunSession_GivesAPlaceFreedDuringAPassToTheNextPass(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, 1)
+	ctx := context.Background()
+	x := f.in(t, item.StateNew)
+	f.clock.Set(at(1))
+	b := f.in(t, item.StateReady)
+	f.clock.Set(at(2))
+	c := f.in(t, item.StateReady)
+	running := f.ask(t, ctx, x.Number, sched.ClassItem)
+	f.sched.Pass(ctx)
+	waitFor(t, "the first session runs", func() bool { return len(f.runner.started()) == 1 })
+	f.ask(t, ctx, b.Number, sched.ClassItem)
+	f.ask(t, ctx, c.Number, sched.ClassItem)
+	// The place becomes free once B, the first in the order, was looked
+	// at, while the pass asks about C.
+	var freed atomic.Bool
+	f.sched.RegisterGuard("frees the place", func(_ context.Context, it item.Item) (bool, string, error) {
+		if it.Number == c.Number && freed.CompareAndSwap(false, true) {
+			f.runner.endSession(t, 0)
+			<-running
+		}
+		return true, "", nil
+	})
+
+	f.sched.Pass(ctx)
+
+	if got := f.runner.started(); len(got) != 1 {
+		t.Fatalf("the sessions of %v started in the pass the place became free in, want only X %d's before it", got, x.Number)
+	}
+	f.passUntil(t, "the next session starts", func() bool { return len(f.runner.started()) == 2 })
+	if got := f.runner.started(); !slices.Equal(got, []int64{x.Number, b.Number}) {
+		t.Errorf("the sessions of %v started, want X %d's, then B %d's: B is before C in the order", got, x.Number, b.Number)
+	}
+}
+
+func TestRunSession_HoldsARequestWhoseItemGotADecisionDuringThePass(t *testing.T) {
+	t.Parallel()
+	var items *stalledItems
+	f := newFixture(t, 1, func(c *sched.Config) {
+		items = &stalledItems{Items: c.Items}
+		c.Items = items
+	})
+	ctx := context.Background()
+	it := f.in(t, item.StateImplementing)
+	f.ask(t, ctx, it.Number, sched.ClassItem)
+	listed, release := make(chan struct{}), make(chan struct{})
+	items.stallNext(listed, release)
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		f.sched.Pass(ctx)
+	}()
+	<-listed
+	d, err := f.inbox.Open(ctx, inbox.OpenRequest{Kind: "test", Thread: it.Thread, Question: "Go on?", Recommended: "yes", Blocks: "the item"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-passed
+
+	if got := f.runner.started(); len(got) != 0 {
+		t.Errorf("a session started for the item whose decision %d opened during the pass", d.ID)
+	}
+	if got, want := f.sched.Waiting(it.Number), fmt.Sprintf("the answer to decision %d", d.ID); got != want {
+		t.Errorf("Waiting = %q, want %q", got, want)
+	}
+}
+
+// gatedHub is a hub that says it is available once the test lets it.
+type gatedHub struct {
+	asked, release chan struct{}
+	once           sync.Once
+}
+
+func (h *gatedHub) Available(hub.Credential) bool {
+	h.once.Do(func() { close(h.asked) })
+	<-h.release
+	return true
+}
+
+func TestStop_RunsNothingOnceItsWaitReturned(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	gate := &gatedHub{asked: make(chan struct{}), release: make(chan struct{})}
+	var flushed atomic.Int32
+	f := newFixture(t, 1, func(c *sched.Config) {
+		c.Hub = gate
+		c.Flush = func(context.Context) { flushed.Add(1) }
+	})
+	var calls counter
+	f.sched.RegisterStep(item.StateImplementing, func(_ context.Context, it item.Item) error {
+		calls.add(it.Number)
+		return nil
+	})
+	n := f.in(t, item.StateImplementing).Number
+	// A pass is under way when the daemon stops.
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		f.sched.Pass(ctx)
+	}()
+	<-gate.asked
+
+	f.sched.Stop()
+	if err := f.sched.Wait(ctx); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	close(gate.release)
+	<-passed
+	// Whatever the pass started all the same has returned by now.
+	if err := f.sched.Wait(ctx); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if flushed.Load() != 0 || calls.get(n) != 0 {
+		t.Errorf("after the stop's wait returned, the pass flushed %d times and called the step %d times; want neither", flushed.Load(), calls.get(n))
+	}
+}
+
+func TestStop_FailsTheRequestsAndEndsTheSessions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, 1)
+	x, y := f.in(t, item.StateImplementing), f.in(t, item.StateImplementing)
+	running := f.ask(t, ctx, x.Number, sched.ClassItem)
+	f.passUntil(t, "the first session runs", func() bool { return f.running(t, x.Number) == 1 })
+	waiting := f.ask(t, ctx, y.Number, sched.ClassItem)
+
+	f.sched.Stop()
+	if err := f.sched.Wait(ctx); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	if !f.runner.idle() || f.runner.outcome(t, 0) != session.Interrupted {
+		t.Errorf("after the stop's wait returned the session is %s, want it ended as interrupted", f.runner.outcome(t, 0))
+	}
+	select {
+	case <-running:
+	case <-time.After(waitTimeout):
+		t.Error("the request whose session ran has not returned once the stop's wait returned")
+	}
+	if err := <-waiting; !errors.Is(err, sched.ErrStopped) {
+		t.Errorf("the request waiting at the stop returned %v, want sched.ErrStopped", err)
+	}
+	if err := <-f.request(ctx, y.Number); !errors.Is(err, sched.ErrStopped) {
+		t.Errorf("a request asked after the stop returned %v, want sched.ErrStopped", err)
+	}
+	f.sched.Pass(ctx)
+	if got := f.runner.started(); !slices.Equal(got, []int64{x.Number}) {
+		t.Errorf("sessions started for the items %v, want none but the one before the stop", got)
 	}
 }

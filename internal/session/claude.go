@@ -27,6 +27,10 @@ var claudeFlags = []string{
 	"--disallowedTools", "ScheduleWakeup,CronCreate",
 }
 
+// resultName is the file of a session's run directory that holds its
+// result.
+const resultName = "result.json"
+
 var (
 	placeholder = regexp.MustCompile(`\{result\}|\{input:([^}]*)\}`)
 	inputName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -34,17 +38,19 @@ var (
 
 // expandPrompt replaces {result} in prompt by the path of result.json in
 // runDir, and {input:<name>} by the path of the input file name there. A
-// name that is not among inputs is an error.
+// name that is not among inputs is an error, and so is an input named as
+// the result file, which would pass for the result of a session that wrote
+// none.
 func expandPrompt(prompt, runDir string, inputs map[string]string) (string, error) {
 	for name := range inputs {
-		if !inputName.MatchString(name) {
+		if !inputName.MatchString(name) || name == resultName {
 			return "", fmt.Errorf("invalid input name %q", name)
 		}
 	}
 	var unknown error
 	out := placeholder.ReplaceAllStringFunc(prompt, func(m string) string {
 		if m == "{result}" {
-			return filepath.Join(runDir, "result.json")
+			return filepath.Join(runDir, resultName)
 		}
 		name := placeholder.FindStringSubmatch(m)[1]
 		if _, ok := inputs[name]; !ok {
@@ -215,7 +221,7 @@ func (r *run) runClaude(ctx context.Context) (outcome, reason string) {
 	if err != nil {
 		return Failed, r.reasonOf(err)
 	}
-	st, err := s.follow(p, r.id, r.observe)
+	st, err := s.follow(p, r.id, secretForms(r.token.Secret), r.observe)
 	if err != nil {
 		return Failed, r.reasonOf(err)
 	}
@@ -232,7 +238,7 @@ func (r *run) runClaude(ctx context.Context) (outcome, reason string) {
 	case st.result == nil && st.outcome.ExitCode != 0:
 		return Failed, r.reason(failureOf(st.stderr, st.outcome.ExitCode))
 	}
-	data, err := s.d.Users.ReadFile(ctx, filepath.Join(r.runDir, "result.json"))
+	data, err := s.d.Users.ReadFile(ctx, filepath.Join(r.runDir, resultName))
 	if errors.Is(err, fs.ErrNotExist) || err == nil && !json.Valid(data) {
 		return Failed, "no result"
 	}

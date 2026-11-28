@@ -149,19 +149,26 @@ type Deps struct {
 	// Logger receives what the service cannot report otherwise; nil
 	// discards it.
 	Logger io.Writer
+	// HubTimeout bounds each call that reports a session's end to the hub;
+	// zero is DefaultHubTimeout.
+	HubTimeout time.Duration
+	// ReportWait is how long an interrupt waits, once a session's end is
+	// recorded, for the session's reports to reach the hub; zero is
+	// DefaultReportWait.
+	ReportWait time.Duration
 }
 
 // Service runs the sessions of the work items.
 type Service struct {
 	d  Deps
 	db *sql.DB
-	// flushing makes the reports of the hub go out one sender at a time.
-	flushing sync.Mutex
-	// mu guards running, the sessions running for each item, and
-	// observer.
+	// mu guards running, the sessions running for each item, observer,
+	// and sending, the sessions whose reports are being sent to the hub,
+	// each with a channel closed once its sender is done.
 	mu       sync.Mutex
 	running  map[int64]map[*run]struct{}
 	observer func(UsageChange)
+	sending  map[string]chan struct{}
 }
 
 // UsageChange is the growth of a running session's count of tokens, as
@@ -249,7 +256,13 @@ func NewService(d Deps) *Service {
 	if d.Environ == nil {
 		d.Environ = os.Environ
 	}
-	return &Service{d: d, db: d.Store.DB(), running: map[int64]map[*run]struct{}{}}
+	if d.HubTimeout <= 0 {
+		d.HubTimeout = DefaultHubTimeout
+	}
+	if d.ReportWait <= 0 {
+		d.ReportWait = DefaultReportWait
+	}
+	return &Service{d: d, db: d.Store.DB(), running: map[int64]map[*run]struct{}{}, sending: map[string]chan struct{}{}}
 }
 
 func init() {
@@ -309,16 +322,21 @@ type run struct {
 	runDir     string
 	prompt     string
 	usage      Usage
-	// observed is the count the observer was last given, and listed is set
-	// once the session is registered and runs; both are guarded by s.mu,
-	// since the status reads them.
+	// observed is the session's count so far, and listed is set once the
+	// session is registered and runs; both are guarded by s.mu, since the
+	// status reads them.
 	observed int64
 	listed   bool
-	res      RunResult
-	// cancel ends the session's context, and done is closed once the
-	// session has ended and its end is recorded.
+	// delivered is the count the observer has taken; only the goroutine
+	// that reads the session's stream uses it.
+	delivered int64
+	res       RunResult
+	// cancel ends the session's context. done is closed once the session
+	// has ended and its end is recorded, and sent once its reports were
+	// sent to the hub, or left in the store for a later pass.
 	cancel context.CancelFunc
 	done   chan struct{}
+	sent   chan struct{}
 }
 
 // Run runs the session spec asks for until it ends, and returns how it
@@ -331,10 +349,10 @@ func (s *Service) Run(ctx context.Context, spec Spec) (RunResult, error) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	r := &run{s: s, spec: spec, id: id, started: s.now(), cancel: cancel, done: make(chan struct{})}
+	r := &run{s: s, spec: spec, id: id, started: s.now(), cancel: cancel, done: make(chan struct{}), sent: make(chan struct{})}
 	r.res = RunResult{ID: id, StreamPath: s.streamPath(id)}
 	s.track(r)
-	defer s.untrack(r)
+	defer close(r.sent)
 	outcome, reason := Failed, ""
 	if err := r.start(ctx); err != nil {
 		reason = r.reasonOf(err)
@@ -376,7 +394,8 @@ func (s *Service) untrack(r *run) {
 
 // Interrupt ends the running sessions of the item n, each recorded as
 // interrupted and reported to the hub as failed with "interrupted", and
-// waits until their ends are recorded or ctx ends.
+// waits until their ends are recorded or ctx ends. It does not wait for
+// the hub: see await.
 func (s *Service) Interrupt(ctx context.Context, n int64) error {
 	s.mu.Lock()
 	var runs []*run
@@ -385,11 +404,32 @@ func (s *Service) Interrupt(ctx context.Context, n int64) error {
 		runs = append(runs, r)
 	}
 	s.mu.Unlock()
+	return s.await(ctx, runs)
+}
+
+// await waits until the ends of runs are recorded, or ctx ends. The
+// reports of a recorded end are in the store, and a hub that does not
+// answer must hold neither a pause nor the daemon's shutdown; since the
+// reports usually go out within a moment, and after a shutdown nothing
+// sends them before the next start, they are given the report wait to do
+// so, and no longer.
+func (s *Service) await(ctx context.Context, runs []*run) error {
 	for _, r := range runs {
 		select {
 		case <-r.done:
 		case <-ctx.Done():
 			return ctx.Err()
+		}
+	}
+	wait := time.NewTimer(s.d.ReportWait)
+	defer wait.Stop()
+	for _, r := range runs {
+		select {
+		case <-r.sent:
+		case <-wait.C:
+			return nil
+		case <-ctx.Done():
+			return nil
 		}
 	}
 	return nil
@@ -487,21 +527,27 @@ func (r *run) start(ctx context.Context) error {
 }
 
 // observe hands the observer the growth of the session's count to u. It
-// is called from the one goroutine that reads the session's stream.
+// is called from the one goroutine that reads the session's stream. The
+// count the observer has taken advances only once it returned: an observer
+// that panicked is logged and gets that growth again with the next, so
+// that what it counts does not fall behind the session unnoticed.
 func (r *run) observe(u Usage) {
 	tokens := u.Tokens()
 	r.s.mu.Lock()
-	if tokens <= r.observed {
-		r.s.mu.Unlock()
-		return
-	}
-	delta := tokens - r.observed
-	r.observed = tokens
+	r.observed = max(r.observed, tokens)
 	fn := r.s.observer
 	r.s.mu.Unlock()
-	if fn != nil {
-		fn(UsageChange{Session: r.id, Item: r.spec.Item, Workspace: r.item.Workspace, Role: r.spec.Role, Tokens: tokens, Delta: delta})
+	if fn == nil || tokens <= r.delivered {
+		return
 	}
+	defer func() {
+		if p := recover(); p != nil {
+			fmt.Fprintf(r.s.d.Logger, "session %s: the usage observer panicked: %v\n", r.id, p)
+		}
+	}()
+	fn(UsageChange{Session: r.id, Item: r.spec.Item, Workspace: r.item.Workspace, Role: r.spec.Role,
+		Tokens: tokens, Delta: tokens - r.delivered})
+	r.delivered = tokens
 }
 
 // work runs the session's process and decides its outcome.

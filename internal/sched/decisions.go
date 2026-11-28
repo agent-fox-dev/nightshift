@@ -46,8 +46,8 @@ type answerKey struct{ kind, option string }
 // carryOut is the handler the inbox is given for fn, the one way every
 // answer to the scheduler's decisions takes: the answer of an item a pause
 // holds is kept, to be carried out at its release; any other is carried
-// out, then a pass is woken, so that the item's step is called again at
-// once.
+// out and recorded as such, which lets the item go, then a pass is woken,
+// so that the item's step is called again at once.
 func (s *Scheduler) carryOut(fn inbox.Handler) inbox.Handler {
 	return func(ctx context.Context, d inbox.Decision) error {
 		if held, err := s.holdAnswer(ctx, d); err != nil || held {
@@ -56,9 +56,73 @@ func (s *Scheduler) carryOut(fn inbox.Handler) inbox.Handler {
 		if err := fn(ctx, d); err != nil {
 			return err
 		}
+		if err := s.settle(ctx, d.ID); err != nil {
+			return err
+		}
 		s.Wake()
 		return nil
 	}
+}
+
+// settle records that nothing of the decision id is left to carry out.
+func (s *Scheduler) settle(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sched_decisions SET carried_out = 1 WHERE decision = ?`, id)
+	return err
+}
+
+// pendingAnswers gives, for the item n or with 0 for every item, the
+// first decision of the item whose answer is not carried out yet: one the
+// scheduler opened that is answered and not settled, or one whose answer
+// is held for a paused item. Such an item is held: neither its step nor a
+// session of it starts on what the answer is about to change.
+func (s *Scheduler) pendingAnswers(ctx context.Context, n int64) (map[int64]int64, error) {
+	pending := map[int64]int64{}
+	var unsettled [][2]int64
+	for _, query := range []string{
+		`SELECT decision, item, 1 FROM sched_held_answers WHERE (? = 0 OR item = ?) ORDER BY seq`,
+		`SELECT decision, item, 0 FROM sched_decisions WHERE carried_out = 0 AND (? = 0 OR item = ?) ORDER BY decision`,
+	} {
+		rows, err := s.db.QueryContext(ctx, query, n, n)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, number int64
+			var held bool
+			if err := rows.Scan(&id, &number, &held); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if _, ok := pending[number]; held && !ok {
+				pending[number] = id
+			} else if !held {
+				unsettled = append(unsettled, [2]int64{id, number})
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	for _, u := range unsettled {
+		id, number := u[0], u[1]
+		d, err := s.c.Inbox.Decision(ctx, id)
+		switch {
+		case errors.Is(err, inbox.ErrNotFound) || err == nil && d.State == inbox.StateClosed:
+			// Closed without an answer, or gone with its workspace:
+			// nothing will be carried out.
+			if err := s.settle(ctx, id); err != nil {
+				return nil, err
+			}
+		case err != nil:
+			return nil, err
+		case d.Answer != nil:
+			if _, ok := pending[number]; !ok {
+				pending[number] = id
+			}
+		}
+	}
+	return pending, nil
 }
 
 // answerRetry carries out retry: the count of failures in a row of the

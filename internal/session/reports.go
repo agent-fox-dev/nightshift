@@ -13,9 +13,23 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 )
 
-// endTimeout bounds what a session's end writes and sends; the end is
-// carried out whether or not the session's context is cancelled.
+// endTimeout bounds what a session's end cleans up; the end is carried
+// out whether or not the session's context is cancelled.
 const endTimeout = 30 * time.Second
+
+// recordTimeout bounds recording a session's end in the store, the tries
+// after a write the store refused included. It is below the daemon's
+// shutdown step, which waits for the record.
+const recordTimeout = 20 * time.Second
+
+// DefaultHubTimeout bounds each call that reports a session's end to the
+// hub: a hub that accepts a call and never answers it holds the session's
+// reports no longer, and they stay in the store for the next pass.
+const DefaultHubTimeout = 10 * time.Second
+
+// DefaultReportWait is how long an interrupt waits for the reports of a
+// session whose end is recorded.
+const DefaultReportWait = 2 * time.Second
 
 // report is one call to the hub at a session's end.
 type report struct {
@@ -27,21 +41,39 @@ type report struct {
 	TokenID    string           `json:"token_id,omitempty"`
 }
 
-// end records how the session ended, writes its session_ended entry and
-// the event session.ended, and sends the hub its usage, its complete and
-// its token's revocation. The reports are stored with the end, and those
+// end records how the session ended, with its session_ended entry, the
+// event session.ended and its reports to the hub: its usage, its complete
+// and its token's revocation. Once that is in the store the session has
+// ended for who waits for it, and only then are the reports sent; those
 // the hub does not take stay stored for FlushReports.
 func (r *run) end(ctx context.Context, outcome, reason string) {
 	s := r.s
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endTimeout)
-	defer cancel()
-	ended := s.now()
+	ctx = context.WithoutCancel(ctx)
 	r.res.Outcome, r.res.Reason = outcome, reason
 	r.fillResult()
+	recorded := r.record(ctx, outcome, reason, s.now())
+	s.untrack(r)
+	if recorded {
+		s.flushSession(ctx, r.id)
+	}
+}
 
+// record writes the session's end and its reports to the store, and
+// reports whether it did. A write the store refuses, as one that waited
+// too long for another writer, is tried again until recordTimeout has
+// passed: a session whose end is not recorded stays running in the store,
+// with its token live, until the next start ends it.
+func (r *run) record(ctx context.Context, outcome, reason string, ended time.Time) bool {
+	s := r.s
 	reports, err := r.reports(outcome, reason, ended)
-	if err == nil {
-		err = s.d.Log.Tx(ctx, func(tx *event.Tx) error {
+	if err != nil {
+		fmt.Fprintf(s.d.Logger, "session %s: recording its end: %v\n", r.id, err)
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
+	for wait := 50 * time.Millisecond; ; wait = min(2*wait, time.Second) {
+		err := s.d.Log.Tx(ctx, func(tx *event.Tx) error {
 			if err := r.writeEnd(tx, outcome, reason, ended); err != nil {
 				return err
 			}
@@ -57,12 +89,17 @@ func (r *run) end(ctx context.Context, outcome, reason string) {
 			}
 			return nil
 		})
-	}
-	if err != nil {
+		if err == nil {
+			return true
+		}
 		fmt.Fprintf(s.d.Logger, "session %s: recording its end: %v\n", r.id, err)
-		return
+		select {
+		case <-ctx.Done():
+			fmt.Fprintf(s.d.Logger, "session %s: its end is not recorded; the next start ends it as interrupted\n", r.id)
+			return false
+		case <-time.After(wait):
+		}
 	}
-	s.flushSession(ctx, r.id)
 }
 
 // reports are the hub's calls at the session's end, in the order they are
@@ -129,7 +166,7 @@ func (r *run) writeEnd(tx *event.Tx, outcome, reason string, ended time.Time) er
 // FlushReports sends the reports the hub has not taken yet, each session's
 // in order, once; the scheduler calls it at each pass. A report the hub
 // takes, or refuses for good, is dropped; the others stay for the next
-// call.
+// call (see retry).
 func (s *Service) FlushReports(ctx context.Context) {
 	rows, err := s.db.QueryContext(ctx, `SELECT session FROM session_reports GROUP BY session ORDER BY MIN(seq)`)
 	if err != nil {
@@ -149,12 +186,44 @@ func (s *Service) FlushReports(ctx context.Context) {
 	}
 }
 
+// claim makes the caller the one sender of the session id's reports,
+// waiting while another sends them, so that no report goes out twice at
+// once and none out of order. It returns what gives the session up again,
+// or false when ctx ended first. The sessions do not wait for each other:
+// a hub that answers one slowly holds only that one's reports.
+func (s *Service) claim(ctx context.Context, id string) (release func(), ok bool) {
+	for {
+		s.mu.Lock()
+		busy, held := s.sending[id]
+		if !held {
+			done := make(chan struct{})
+			s.sending[id] = done
+			s.mu.Unlock()
+			return func() {
+				s.mu.Lock()
+				delete(s.sending, id)
+				s.mu.Unlock()
+				close(done)
+			}, true
+		}
+		s.mu.Unlock()
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
+}
+
 // flushSession sends the stored reports of the session id in order, and
 // stops at the first the hub did not take, so that a usage report never
 // comes after the complete.
 func (s *Service) flushSession(ctx context.Context, id string) {
-	s.flushing.Lock()
-	defer s.flushing.Unlock()
+	release, ok := s.claim(ctx, id)
+	if !ok {
+		return
+	}
+	defer release()
 	rows, err := s.db.QueryContext(ctx, `SELECT seq, kind, body FROM session_reports WHERE session = ? ORDER BY seq`, id)
 	if err != nil {
 		fmt.Fprintf(s.d.Logger, "session %s: reading its reports: %v\n", id, err)
@@ -184,7 +253,7 @@ func (s *Service) flushSession(ctx context.Context, id string) {
 			return
 		}
 		if err != nil && !(p.kind == "usage" && notActive(err)) {
-			fmt.Fprintf(s.d.Logger, "session %s: the hub refused the %s report: %v\n", id, p.kind, err)
+			fmt.Fprintf(s.d.Logger, "session %s: the hub refused the %s report for good: %v\n", id, p.kind, err)
 		}
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM session_reports WHERE seq = ?`, p.seq); err != nil {
 			fmt.Fprintf(s.d.Logger, "session %s: %v\n", id, err)
@@ -193,8 +262,10 @@ func (s *Service) flushSession(ctx context.Context, id string) {
 	}
 }
 
-// send makes one report's call to the hub.
+// send makes one report's call to the hub, within the hub timeout.
 func (s *Service) send(ctx context.Context, id, kind string, rep report) error {
+	ctx, cancel := context.WithTimeout(ctx, s.d.HubTimeout)
+	defer cancel()
 	switch {
 	case kind == "usage" && rep.Usage != nil:
 		return s.d.Hub.ReportUsage(ctx, id, *rep.Usage)
@@ -206,14 +277,24 @@ func (s *Service) send(ctx context.Context, id, kind string, rep report) error {
 	return fmt.Errorf("a %s report without its body", kind)
 }
 
-// retry reports whether a report the hub did not take is sent again: when
-// the hub gave no answer, refused the worker token, or failed itself.
+// retry reports whether a report the hub did not take is kept and sent
+// again: when the hub gave no answer, failed itself, or refused in a way
+// that says nothing about the report, as it refuses the worker token (401),
+// what the token may do (403), a slow request (408) or too many (429). A
+// complete or a revocation dropped on such an answer would leave the hub's
+// session active, or the session's token live until it expires. Any other
+// refusal says that the report is done or can never be taken, as 404, 409
+// or a request the hub finds invalid, and ends its tries.
 func retry(err error) bool {
 	var he *hub.Error
 	if !errors.As(err, &he) {
 		return true
 	}
-	return he.Status == http.StatusUnauthorized || he.Status >= 500
+	switch he.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return true
+	}
+	return he.Status >= 500
 }
 
 // notActive reports whether the hub answered that the session has ended,

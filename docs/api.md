@@ -449,8 +449,11 @@ already abandoned, `409 conflict` with `item <N> is already abandoned`.
 
 No body. A pause sets the item's pause flag, ends its running step and its
 running session (recorded as interrupted), keeps its state and appends
-`item.updated`; a resume clears the flag, appends `item.updated` and,
-unless the workspace is paused, lets the item's step run again. `200`
+`item.updated`; it answers once the item's step has returned and its
+sessions' ends are recorded. A resume clears the flag, appends
+`item.updated` and, unless the workspace is paused, carries out the
+answers held while the item was paused and lets the item's step run
+again. `200`
 answers the item, whose `markers` hold `paused` while it is held. A
 refusal is `409 conflict`: `item <N> is done`, `item <N> is abandoned`,
 `item <N> is already paused` (also when its workspace is paused), `item
@@ -473,7 +476,9 @@ for each thread.
 
 No body. Pauses or resumes every item of the workspace, as the item routes
 do, and appends `workspace.updated` (`{"workspace": "demo", "paused":
-true}`). An item paused by itself stays paused at the workspace's resume.
+true}`). A pause answers once the steps of the workspace's items have
+returned and their sessions' ends are recorded. An item paused by itself
+stays paused at the workspace's resume.
 `200` answers the workspace, whose `paused` is `true` after a pause and
 `false` after a resume; every workspace object carries `paused`. `409
 conflict`: `workspace <slug> is already paused`, `workspace <slug> is not
@@ -486,14 +491,20 @@ workspace, its role as `archetype`, its model, `{"item": <N>}` as
 `metadata`), and in the item's thread as the entries `session_started`
 (`<role> session <id> started on <model>`) and `session_ended` (`<role>
 session <id> <outcome>[: <reason>], <tokens> tokens`), neither marking the
-thread unread. The events are `session.started`
-and `session.ended`.
+thread unread. The events are `session.started`, whose data is `session`
+(the session's id), `item`, `workspace`, `role`, `model` and `step`, and
+`session.ended`, whose data has these and `outcome` (`completed`, `failed`
+or `interrupted`), `reason` (left out when empty) and `tokens`.
+
+When a workspace's count of the day reaches its daily limit, the
+workspace's thread gets one entry of the kind `daily_limit` per day,
+unread: `daily limit reached: <count> of <limit> tokens`.
 
 ### `GET /api/v1/sessions/{id}/log`
 
 `200`, `Content-Type: application/x-ndjson`: the lines the session wrote to
-its standard output, in the order written; for a running session, the lines
-so far. A session nightshift does not know, or an id that is not a UUID, is
+its standard output, in the order written, with `<redacted>` in place of
+the session's token; for a running session, the lines so far. A session nightshift does not know, or an id that is not a UUID, is
 `404 not_found` with `no session <id>`; a stream removed 30 days after the
 session ended is `404 not_found` with `the stream of session <id> is no
 longer kept`.
