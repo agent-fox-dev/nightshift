@@ -5,10 +5,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
-
-	"github.com/agent-fox-dev/nightshift/internal/cli"
 )
 
 const (
@@ -158,21 +155,8 @@ func TestWorkspaceShow_PrintsTheWorkspaceAndItsSensitivePaths(t *testing.T) {
 	}
 }
 
-// pausedColumn registers, once per test process, a column of `workspace
-// list` that marks a workspace whose paused member is true, as another
-// package would.
-var pausedColumn sync.Once
-
 func TestWorkspaceList_PrintsOneLinePerWorkspace(t *testing.T) {
 	t.Parallel()
-	pausedColumn.Do(func() {
-		cli.AddWorkspaceListColumn("paused", func(obj map[string]any) string {
-			if obj["paused"] == true {
-				return "paused"
-			}
-			return ""
-		})
-	})
 	const (
 		alpha = `{"slug":"alpha","state":"green","health_command":"make check","health_timeout":"30m0s",` +
 			`"daily_tokens":50000000,"tokens_used_today":0,"created_at":"2026-11-28T12:00:00Z"`
@@ -198,7 +182,7 @@ func TestWorkspaceList_PrintsOneLinePerWorkspace(t *testing.T) {
 			wantStdout: "no workspaces\n",
 		},
 		{
-			name:       "a registered column",
+			name:       "a paused workspace",
 			served:     `{"workspaces":[` + alpha + `,"paused":true},` + zeta + `,"paused":false}]}`,
 			wantStdout: alphaLine + "  paused\n" + zetaLine + "\n",
 		},
@@ -562,6 +546,10 @@ func TestWorkspaceCommands_RefuseAWrongCommandLine(t *testing.T) {
 		{[]string{"workspace", "list", "x"}, "usage: nightshift workspace list"},
 		{[]string{"workspace", "remove"}, "usage: nightshift workspace remove"},
 		{[]string{"workspace", "list", "--nope"}, "usage: nightshift workspace list"},
+		{[]string{"workspace", "pause"}, "usage: nightshift workspace pause"},
+		{[]string{"workspace", "pause", "a", "b"}, "usage: nightshift workspace pause"},
+		{[]string{"workspace", "resume"}, "usage: nightshift workspace resume"},
+		{[]string{"workspace", "resume", "a", "b"}, "usage: nightshift workspace resume"},
 	}
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {

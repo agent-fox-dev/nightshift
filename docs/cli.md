@@ -13,9 +13,12 @@ nightshiftd [--config <file>]
 |---|---|
 | `--config <file>` | the configuration file (default `~/.nightshift/config.toml`; see [configuration.md](configuration.md)) |
 
-The daemon runs its start checks (`config`, `hub`, `credentials`), opens
-its store, writes the client token where none exists, and serves the API
-until it is stopped.
+The daemon runs its start checks (`config`, `hub`, `credentials`, `roles`,
+`sessions`), opens its store, writes the client token where none exists,
+and serves the API until it is stopped. `nightshiftd session-helper` is the
+mode in which the daemon starts the commands of its sessions, as the session
+user ([configuration.md](configuration.md#sessions-and-their-user)); it reads
+one command from its standard input and is not run by hand.
 
 Exit codes:
 
@@ -29,7 +32,12 @@ Exit codes:
 
 - **`SIGTERM`, `SIGINT`**: the daemon stops accepting requests, ends the
   event streams, runs its shutdown steps, closes the store and exits with
-  code 0 within 30 seconds. A shutdown step still running 25 seconds after
+  code 0 within 30 seconds. The shutdown starts no further session, ends
+  the running ones (`SIGTERM` to their process group, `SIGKILL` 10 seconds
+  later) and records each as interrupted; at the next start each such item
+  gets a new session for the same step, and the interruption does not count
+  as a failure. A session that was running when the daemon died is
+  recorded as interrupted at the next start in the same way. A shutdown step still running 25 seconds after
   the signal is abandoned, and stderr names it (`shutdown step "<name>"
   abandoned`).
 - **`SIGHUP`**: the daemon reads `hub.worker_token` and `hub.approver_token`
@@ -80,7 +88,8 @@ A command that takes subcommands (`workspace`, `item`, `thread`,
 
 ### `nightshift status`
 
-Prints the daemon's version and whether it reaches the hub:
+Prints the daemon's version, whether it reaches the hub and the running
+sessions:
 
 ```
 nightshiftd dev
@@ -89,10 +98,14 @@ hub: https://hub.example reachable
 
 While the hub is unreachable, the second line is `hub: unreachable since
 <time>` (RFC 3339). A third line holds the credential error when there is
-one, such as `worker token: 401 unauthenticated`. Then one line per
-registered workspace, in the order of its slug:
+one, such as `worker token: 401 unauthenticated`. Then `sessions:
+unisolated` when sessions run as the daemon's user, one line per running
+session, oldest first, and one line per registered workspace, in the order
+of its slug:
 
 ```
+sessions: unisolated
+session 0b5f…-4c1e item 7 implementer sonnet 170 tokens
 workspace demo: green, 0 tokens today
 ```
 
@@ -168,12 +181,13 @@ approval or block; `sensitive paths: none` when there is none.
 
 ```
 $ nightshift workspace list
-demo  green  0/50000000 tokens  health: make check (30m0s)
+demo  green  0/50000000 tokens  health: make check (30m0s)  0 open  paused
 ```
 
 One line per workspace, ordered by slug, the columns separated by two
 spaces; `no workspaces` when none is registered. Other packages may add
-columns at the end of a line. The column of the work items gives the
+columns at the end of a line; the line of a paused workspace ends with
+`paused`. The column of the work items gives the
 workspace's open items, those neither `done` nor `abandoned`, by state in
 the order of the state table: `3 open (2 ready, 1 landing)`, or `0 open`.
 
@@ -185,6 +199,22 @@ nightshift workspace set <slug> [--health <command>] [--health-timeout <duration
 
 Changes the given settings from their next use on, and prints `updated
 <slug>`. At least one flag is required.
+
+#### `workspace pause`, `workspace resume`
+
+```
+nightshift workspace pause <slug>
+nightshift workspace resume <slug>
+```
+
+`pause` holds every item of the workspace, repairs and items created while
+it is paused included: their running sessions end, recorded as
+interrupted, and no step and no session starts for them. It prints `paused
+<slug>` once their steps have returned and their sessions' ends are
+recorded. `resume` lets them go on, each with the step of its state, and
+prints `resumed <slug>`; an item paused by itself stays paused. Pausing a
+paused workspace or resuming one that is not paused is exit code 1:
+`workspace demo is already paused`, `workspace demo is not paused`.
 
 #### `workspace remove`
 
@@ -247,9 +277,9 @@ than 20,000 Unicode code points, a `--kind` other than `defect` and
 `change_request`; `import` with both `--issue` and `--spec` or neither, an
 `--issue` that is not a positive integer, a `--spec` that is not two or more
 digits, or `--no-plan-approval` beside `--spec`; `list` with a `--state`
-that is not one of the eleven states, or with two slugs; `show` and
-`abandon` without a number, with one that is not a positive integer, or with
-a further argument.
+that is not one of the eleven states, or with two slugs; `show`,
+`abandon`, `pause` and `resume` without a number, with one that is not a
+positive integer, or with a further argument.
 
 #### `item new`
 
@@ -319,6 +349,37 @@ nightshift item abandon <N>
 Ends an item that has not landed and prints `item <N> abandoned`. An item
 that is `verifying`, `publishing`, `done` or already `abandoned` is
 refused, exit code 1.
+
+#### `item pause`, `item resume`
+
+```
+nightshift item pause <N>
+nightshift item resume <N>
+```
+
+`pause` ends the item's running session, recorded as interrupted, and
+holds the item: its state is kept, no session starts for it and it is not
+landed or published; `item show` and `item list` mark it `paused`. It
+prints `paused item <N>` once the item's step has returned and its
+session's end is recorded. `resume` continues it with the step it was at and
+prints `resumed item <N>`. A decision of a paused item can still be
+answered; the answer takes effect at the resume. Refusals, exit code 1:
+`item <N> is done`, `item <N> is abandoned`, `item <N> is already paused`
+(also for an item whose workspace is paused), `item <N> is not paused`,
+`item <N> is paused with its workspace <slug>`.
+
+### `nightshift session log`
+
+```
+nightshift session log <session-id>
+```
+
+Prints the session's stream, the JSON lines it wrote to its standard
+output, unchanged, with or without `--json`; for a session still running,
+the lines so far. Streams are kept for 30 days after the session ended. An
+unknown session is exit code 1 with `no session <id>`, a stream no longer
+kept with `the stream of session <id> is no longer kept`. No id is a usage
+error.
 
 ### `nightshift inbox`
 

@@ -52,7 +52,7 @@ and the body:
 {"version": "dev",
  "hub": {"endpoint": "https://hub.example", "reachable": true,
          "unreachable_since": null, "credential_error": null},
- "sessions": [],
+ "sessions": [], "isolation": "user",
  "workspaces": []}
 ```
 
@@ -66,7 +66,12 @@ and the body:
   `"approver token: 401 unauthenticated"` once the hub stops accepting that
   token while the daemon runs, until a reload takes new tokens; else `null`.
   When both tokens are refused, the worker token's error is shown.
-- `sessions`: an empty list in this version.
+- `sessions`: the running sessions, oldest first:
+  `{"id": "<uuid>", "item": 7, "workspace": "demo", "role": "implementer",
+  "model": "sonnet", "started_at": "<RFC 3339>", "tokens": 170}`, where
+  `tokens` is the input, cache-creation and output tokens so far.
+- `isolation`: `"user"` when sessions run as `[sessions] user`,
+  `"unisolated"` when they run as the daemon's user.
 - `workspaces`: one entry per registered workspace, ordered by slug:
   `{"slug": "demo", "state": "green", "tokens_used_today": 0}`. It is read
   from the store; the hub is not asked.
@@ -440,6 +445,22 @@ answers the item. An item that is `verifying`, `publishing` or `done` is
 `409 conflict` with `item <N> is <state> and cannot be abandoned`; one
 already abandoned, `409 conflict` with `item <N> is already abandoned`.
 
+### `POST /api/v1/items/{number}/pause`, `POST /api/v1/items/{number}/resume`
+
+No body. A pause sets the item's pause flag, ends its running step and its
+running session (recorded as interrupted), keeps its state and appends
+`item.updated`; it answers once the item's step has returned and its
+sessions' ends are recorded. A resume clears the flag, appends
+`item.updated` and, unless the workspace is paused, carries out the
+answers held while the item was paused and lets the item's step run
+again. `200`
+answers the item, whose `markers` hold `paused` while it is held. A
+refusal is `409 conflict`: `item <N> is done`, `item <N> is abandoned`,
+`item <N> is already paused` (also when its workspace is paused), `item
+<N> is not paused`, `item <N> is paused with its workspace <slug>`. An
+unknown item is `404 not_found`, a number that is not a positive integer
+`400 invalid_request`.
+
 ### The workspace's items
 
 The workspace object carries `items`, the counts of the workspace's items
@@ -450,6 +471,43 @@ the workspace has an item that is neither `done` nor `abandoned`, with
 of number; otherwise the workspace's items, its threads, their entries and
 their decisions go with it, and `thread.removed` (`{thread}`) is appended
 for each thread.
+
+### `POST /api/v1/workspaces/{slug}/pause`, `POST /api/v1/workspaces/{slug}/resume`
+
+No body. Pauses or resumes every item of the workspace, as the item routes
+do, and appends `workspace.updated` (`{"workspace": "demo", "paused":
+true}`). A pause answers once the steps of the workspace's items have
+returned and their sessions' ends are recorded. An item paused by itself
+stays paused at the workspace's resume.
+`200` answers the workspace, whose `paused` is `true` after a pause and
+`false` after a resume; every workspace object carries `paused`. `409
+conflict`: `workspace <slug> is already paused`, `workspace <slug> is not
+paused`; an unregistered slug is `404 not_found`.
+
+## Sessions
+
+Every agent session is recorded on the hub (a session of the item's
+workspace, its role as `archetype`, its model, `{"item": <N>}` as
+`metadata`), and in the item's thread as the entries `session_started`
+(`<role> session <id> started on <model>`) and `session_ended` (`<role>
+session <id> <outcome>[: <reason>], <tokens> tokens`), neither marking the
+thread unread. The events are `session.started`, whose data is `session`
+(the session's id), `item`, `workspace`, `role`, `model` and `step`, and
+`session.ended`, whose data has these and `outcome` (`completed`, `failed`
+or `interrupted`), `reason` (left out when empty) and `tokens`.
+
+When a workspace's count of the day reaches its daily limit, the
+workspace's thread gets one entry of the kind `daily_limit` per day,
+unread: `daily limit reached: <count> of <limit> tokens`.
+
+### `GET /api/v1/sessions/{id}/log`
+
+`200`, `Content-Type: application/x-ndjson`: the lines the session wrote to
+its standard output, in the order written, with `<redacted>` in place of
+the session's token; for a running session, the lines so far. A session nightshift does not know, or an id that is not a UUID, is
+`404 not_found` with `no session <id>`; a stream removed 30 days after the
+session ended is `404 not_found` with `the stream of session <id> is no
+longer kept`.
 
 ## Threads
 

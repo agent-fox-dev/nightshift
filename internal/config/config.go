@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -18,10 +20,68 @@ type Config struct {
 	Listen    string `toml:"listen"`
 	TokenFile string `toml:"token_file"`
 	// ClonesDir holds the workspaces' clones, one directory per slug.
-	ClonesDir string       `toml:"clones_dir"`
-	Store     StoreConfig  `toml:"store"`
-	Hub       HubConfig    `toml:"hub"`
-	Notify    NotifyConfig `toml:"notify"`
+	ClonesDir string         `toml:"clones_dir"`
+	Store     StoreConfig    `toml:"store"`
+	Hub       HubConfig      `toml:"hub"`
+	Notify    NotifyConfig   `toml:"notify"`
+	Roles     RolesConfig    `toml:"roles"`
+	Sessions  SessionsConfig `toml:"sessions"`
+	Items     ItemsConfig    `toml:"items"`
+	Limits    LimitsConfig   `toml:"limits"`
+}
+
+// RolesConfig is the [roles] tables: the model of each role, and the
+// reviewer's provider.
+type RolesConfig struct {
+	Planner     ModelRole    `toml:"planner"`
+	Implementer ModelRole    `toml:"implementer"`
+	Reviewer    ReviewerRole `toml:"reviewer"`
+}
+
+// ModelRole is the table of a role that runs on claude: its model alone.
+type ModelRole struct {
+	Model string `toml:"model"`
+}
+
+// ReviewerRole is the [roles.reviewer] table: the reviewer runs on any
+// provider agentkit-go lists.
+type ReviewerRole struct {
+	Provider string `toml:"provider"`
+	Model    string `toml:"model"`
+}
+
+// SessionsConfig is the [sessions] table.
+type SessionsConfig struct {
+	// User is the operating-system user sessions and every command run
+	// as; it wins over Unisolated.
+	User string `toml:"user"`
+	// Unisolated runs them as the daemon's user when no User is set.
+	Unisolated bool `toml:"unisolated"`
+	// Dir holds the clones and the files of the sessions; by default
+	// "nightshift" in the session user's home directory, or
+	// ~/.nightshift/work without a session user. Empty when the session
+	// user cannot be looked up, which the sessions start check reports.
+	Dir string `toml:"dir"`
+	// Stall is how long a session may write nothing before it is ended.
+	Stall time.Duration `toml:"stall"`
+	// MaxTokens is how many tokens one session may use.
+	MaxTokens int64 `toml:"max_tokens"`
+	// MaxParallel is how many sessions run at once.
+	MaxParallel int `toml:"max_parallel"`
+}
+
+// ItemsConfig is the [items] table.
+type ItemsConfig struct {
+	// MaxSessions is how many implementer and reviewer sessions an item
+	// runs before the person is asked.
+	MaxSessions int `toml:"max_sessions"`
+}
+
+// LimitsConfig is the [limits] table.
+type LimitsConfig struct {
+	// DailyTokens is the daily token limit a workspace is registered with
+	// when it names none of its own.
+	DailyTokens int64 `toml:"daily_tokens"`
 }
 
 // StoreConfig is the [store] table.
@@ -50,6 +110,14 @@ const (
 	DefaultTokenFile = "~/.nightshift/token"
 	DefaultStorePath = "~/.nightshift/store.db"
 	DefaultClonesDir = "~/.nightshift/clones"
+	// DefaultWorkDir is sessions.dir when no session user is configured.
+	DefaultWorkDir = "~/.nightshift/work"
+
+	DefaultMaxParallel = 3
+	DefaultMaxSessions = 12
+	DefaultStall       = 30 * time.Minute
+	DefaultMaxTokens   = 10_000_000
+	DefaultDailyTokens = 50_000_000
 )
 
 // DefaultPath is the configuration file read when no path is given.
@@ -104,6 +172,20 @@ func Load(path, home string) (Config, error) {
 	if cfg.Store.Path == "" {
 		cfg.Store.Path = DefaultStorePath
 	}
+	if err := sessionDefaults(&cfg, md); err != nil {
+		return Config{}, err
+	}
+	if cfg.Sessions.Dir == "" && cfg.Sessions.User == "" {
+		cfg.Sessions.Dir = DefaultWorkDir
+	}
+	if cfg.Sessions.Dir, err = expandHome(cfg.Sessions.Dir, home); err != nil {
+		return Config{}, fmt.Errorf("sessions.dir: %w", err)
+	}
+	// The session user cannot write in the daemon's home, so its clones go
+	// where it can, unless the file says otherwise.
+	if cfg.ClonesDir == "" && cfg.Sessions.User != "" && cfg.Sessions.Dir != "" {
+		cfg.ClonesDir = filepath.Join(cfg.Sessions.Dir, "workspaces")
+	}
 	if cfg.ClonesDir == "" {
 		cfg.ClonesDir = DefaultClonesDir
 	}
@@ -117,6 +199,48 @@ func Load(path, home string) (Config, error) {
 		return Config{}, fmt.Errorf("clones_dir: %w", err)
 	}
 	return cfg, nil
+}
+
+// sessionDefaults gives the session keys the file omits their defaults and
+// refuses a value out of its range. An omitted key is told from one set to
+// zero by the decoder's metadata.
+func sessionDefaults(cfg *Config, md toml.MetaData) error {
+	defaults := []struct {
+		key   []string
+		apply func()
+	}{
+		{[]string{"sessions", "max_parallel"}, func() { cfg.Sessions.MaxParallel = DefaultMaxParallel }},
+		{[]string{"items", "max_sessions"}, func() { cfg.Items.MaxSessions = DefaultMaxSessions }},
+		{[]string{"sessions", "stall"}, func() { cfg.Sessions.Stall = DefaultStall }},
+		{[]string{"sessions", "max_tokens"}, func() { cfg.Sessions.MaxTokens = DefaultMaxTokens }},
+		{[]string{"limits", "daily_tokens"}, func() { cfg.Limits.DailyTokens = DefaultDailyTokens }},
+	}
+	for _, d := range defaults {
+		if !md.IsDefined(d.key...) {
+			d.apply()
+		}
+	}
+	switch {
+	case cfg.Sessions.MaxParallel < 1 || cfg.Sessions.MaxParallel > 16:
+		return errors.New("sessions.max_parallel must be between 1 and 16")
+	case cfg.Items.MaxSessions < 2 || cfg.Items.MaxSessions > 100:
+		return errors.New("items.max_sessions must be between 2 and 100")
+	case cfg.Sessions.Stall <= 0:
+		return errors.New("sessions.stall must be greater than 0")
+	case cfg.Sessions.MaxTokens <= 0:
+		return errors.New("sessions.max_tokens must be greater than 0")
+	case cfg.Limits.DailyTokens <= 0:
+		return errors.New("limits.daily_tokens must be greater than 0")
+	}
+	if cfg.Sessions.Dir == "" && cfg.Sessions.User != "" {
+		// A user that cannot be looked up leaves the directory empty: the
+		// sessions start check names that user, which says more than an
+		// error here could.
+		if u, err := user.Lookup(cfg.Sessions.User); err == nil && u.HomeDir != "" {
+			cfg.Sessions.Dir = filepath.Join(u.HomeDir, "nightshift")
+		}
+	}
+	return nil
 }
 
 // expandHome replaces a leading "~/" of path with home.

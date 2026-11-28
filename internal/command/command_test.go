@@ -225,17 +225,17 @@ func TestRun_AppliesTheIdentityBeforeTheStart(t *testing.T) {
 
 	var runner command.Runner
 	calls := 0
-	runner.SetIdentity(func(cmd *exec.Cmd) error {
+	runner.SetIdentity(func(cmd *exec.Cmd) (func(), error) {
 		cmd.Env = append(cmd.Env, "WHO=other")
 		calls++
-		return nil
+		return nil, nil
 	})
 	res, err := runner.Run(t.Context(), spec("echo $WHO"))
 	if err != nil || !slices.Equal(res.Tail, []string{"other"}) || calls != 1 {
 		t.Errorf("with an identity: %+v, %v, %d calls; want the tail [other] and one call", res, err, calls)
 	}
 
-	runner.SetIdentity(func(*exec.Cmd) error { return errors.New("no such user") })
+	runner.SetIdentity(func(*exec.Cmd) (func(), error) { return nil, errors.New("no such user") })
 	res, err = runner.Run(t.Context(), spec("touch ran"))
 	if err == nil || !strings.Contains(err.Error(), "no such user") {
 		t.Errorf("with a failing identity: %v, want the identity's error", err)
@@ -264,4 +264,29 @@ func shorten(lines []string) []string {
 		out[i] = l
 	}
 	return out
+}
+
+func TestRunner_MakesAndRemovesDirectoriesAsItsUser(t *testing.T) {
+	t.Parallel()
+	var runner command.Runner
+	dir := filepath.Join(t.TempDir(), "it's", "deep")
+
+	if err := runner.MkdirAll(t.Context(), dir); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		t.Fatalf("after MkdirAll stat %s: %v, want a directory", dir, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.RemoveAll(t.Context(), filepath.Dir(dir)); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("after RemoveAll the tree is there (stat %v)", err)
+	}
+	if err := runner.RemoveAll(t.Context(), filepath.Dir(dir)); err != nil {
+		t.Errorf("RemoveAll of a path that does not exist: %v, want no error", err)
+	}
 }

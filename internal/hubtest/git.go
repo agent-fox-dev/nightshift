@@ -2,6 +2,7 @@ package hubtest
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -129,6 +131,28 @@ func (r *Repository) AddCommit(t testing.TB, files map[string]string, message st
 	return sha
 }
 
+// AddCommitTo commits files on top of branch, or of main for a branch
+// that does not exist yet, as a push from outside nightshift would, and
+// returns the new commit.
+func (r *Repository) AddCommitTo(t testing.TB, branch string, files map[string]string, message string) string {
+	t.Helper()
+	sha, err := commitTo(r.Dir(), "refs/heads/"+branch, files, message)
+	if err != nil {
+		t.Fatalf("hubtest: adding a commit to %s: %v", branch, err)
+	}
+	return sha
+}
+
+// BranchHead is the tip of branch, or empty when it does not exist.
+func (r *Repository) BranchHead(t testing.TB, branch string) string {
+	t.Helper()
+	sha, err := runGit(r.Dir(), nil, "", "rev-parse", "-q", "--verify", "refs/heads/"+branch)
+	if err != nil {
+		return ""
+	}
+	return sha
+}
+
 // Fetch is one git fetch or clone as the hub saw it: a run of consecutive
 // requests to one repository's git endpoint, since a fetch over smart
 // HTTP is several requests.
@@ -210,11 +234,120 @@ func (h *Hub) gitEndpoint(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, http.StatusUnauthorized, "unauthenticated", "missing, unknown or revoked credential, or no git:read")
 		return
 	}
-	if repo == nil {
+	// A bound token reaches its own workspace's repository alone.
+	if repo == nil || (copied.Workspace != "" && copied.Workspace != repo.slug) {
 		h.fail(w, r, http.StatusNotFound, "not_found", "no such repository")
 		return
 	}
+	push := strings.HasSuffix(r.URL.Path, "/git-receive-pack") || r.URL.Query().Get("service") == "git-receive-pack"
+	if push && !slices.Contains(copied.Permissions, "git:write") {
+		h.fail(w, r, http.StatusForbidden, "insufficient_scope", "a push needs git:write")
+		return
+	}
+	if push && r.Method == http.MethodPost {
+		if !h.recordPush(w, r, repo, pat) {
+			return
+		}
+	}
 	repo.backend.ServeHTTP(&noting{ResponseWriter: w, hub: h, r: r}, r)
+}
+
+// Push is one git push the hub received.
+type Push struct {
+	// Repository is the repository's path, /git/<org>/<slug>.git.
+	Repository string
+	// Credential is the HTTP Basic password the push was sent with.
+	Credential string
+	// Refs are the refs it updates, and Options its push options
+	// (git push -o), in the order sent.
+	Refs, Options []string
+}
+
+// Pushes is every push the hub received, in order.
+func (h *Hub) Pushes() []Push {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.pushes)
+}
+
+// recordPush reads the commands and push options of a receive-pack
+// request, records them and gives the body back to the request for git
+// http-backend. A body it cannot read is answered 400.
+func (h *Hub) recordPush(w http.ResponseWriter, r *http.Request, repo *Repository, credential string) bool {
+	body, err := io.ReadAll(r.Body)
+	r.Body.Close()
+	if err != nil {
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "reading the push: "+err.Error())
+		return false
+	}
+	// The body goes on with its length, so that git http-backend gets a
+	// CONTENT_LENGTH rather than a chunked body.
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	r.TransferEncoding = nil
+	plain := body
+	if r.Header.Get("Content-Encoding") == "gzip" {
+		zr, err := gzip.NewReader(bytes.NewReader(body))
+		if err == nil {
+			plain, _ = io.ReadAll(zr)
+		}
+	}
+	refs, options := parsePush(plain)
+	h.mu.Lock()
+	h.pushes = append(h.pushes, Push{Repository: repo.Path(), Credential: credential, Refs: refs, Options: options})
+	h.mu.Unlock()
+	return true
+}
+
+// parsePush reads the pkt-lines of a receive-pack request: the commands
+// "<old> <new> <ref>" up to a flush, the first carrying the capabilities
+// after a NUL, then the push options up to a flush when the capabilities
+// name push-options.
+func parsePush(body []byte) (refs, options []string) {
+	next := func() (string, bool) {
+		if len(body) < 4 {
+			return "", false
+		}
+		n, err := strconv.ParseUint(string(body[:4]), 16, 16)
+		if err != nil {
+			return "", false
+		}
+		if n == 0 {
+			body = body[4:]
+			return "", false
+		}
+		if int(n) > len(body) || n < 4 {
+			body = nil
+			return "", false
+		}
+		line := strings.TrimSuffix(string(body[4:n]), "\n")
+		body = body[n:]
+		return line, true
+	}
+	withOptions := false
+	for {
+		line, ok := next()
+		if !ok {
+			break
+		}
+		cmd, caps, found := strings.Cut(line, "\x00")
+		if found && slices.Contains(strings.Fields(caps), "push-options") {
+			withOptions = true
+		}
+		if f := strings.Fields(cmd); len(f) == 3 {
+			refs = append(refs, f[2])
+		}
+	}
+	if withOptions {
+		for {
+			line, ok := next()
+			if !ok {
+				break
+			}
+			options = append(options, line)
+		}
+	}
+	return refs, options
 }
 
 // noting notes the status git http-backend answers in the request log
@@ -283,6 +416,13 @@ func buildFixture() ([]fixtureFile, error) {
 	if _, err := runGit(scratch, nil, "", "init", "-q", "--bare", "--template=", "--initial-branch=main", dir); err != nil {
 		return nil, err
 	}
+	// Pushes are taken without a REMOTE_USER, and with their push options,
+	// as Parley takes them.
+	for _, kv := range [][2]string{{"http.receivepack", "true"}, {"receive.advertisePushOptions", "true"}} {
+		if _, err := runGit(dir, nil, "", "config", kv[0], kv[1]); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := commit(dir, map[string]string{
 		"README.md":  "# demo\n\nThe fake hub's repository.\n",
 		".gitignore": "*.log\n",
@@ -321,13 +461,22 @@ func buildFixture() ([]fixtureFile, error) {
 // commit writes files on top of the bare repository's HEAD with git's
 // plumbing, which needs no work tree.
 func commit(gitDir string, files map[string]string, message string) (string, error) {
+	return commitTo(gitDir, "HEAD", files, message)
+}
+
+// commitTo is commit on top of ref, or of HEAD for a ref that does not
+// exist yet, moving ref to the new commit.
+func commitTo(gitDir, ref string, files map[string]string, message string) (string, error) {
 	scratch, err := os.MkdirTemp("", "hubtest-index-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(scratch)
 	env := []string{"GIT_DIR=" + gitDir, "GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}
-	parent, err := runGit(scratch, env, "", "rev-parse", "--verify", "-q", "HEAD")
+	parent, err := runGit(scratch, env, "", "rev-parse", "--verify", "-q", ref)
+	if err != nil {
+		parent, err = runGit(scratch, env, "", "rev-parse", "--verify", "-q", "HEAD")
+	}
 	if err == nil {
 		if _, err := runGit(scratch, env, "", "read-tree", parent); err != nil {
 			return "", err
@@ -361,7 +510,7 @@ func commit(gitDir string, files map[string]string, message string) (string, err
 	if err != nil {
 		return "", err
 	}
-	if _, err := runGit(scratch, env, "", "update-ref", "HEAD", sha); err != nil {
+	if _, err := runGit(scratch, env, "", "update-ref", ref, sha); err != nil {
 		return "", err
 	}
 	return sha, nil

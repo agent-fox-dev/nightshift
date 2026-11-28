@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -85,7 +84,7 @@ func (s *Service) Register(ctx context.Context, r Registration) (Registered, err
 	if err != nil && cloned {
 		// A refused registration leaves no clone behind; the daemon's start
 		// removes one a crash left.
-		os.RemoveAll(s.cloneDir(r.Slug))
+		s.removeClone(ctx, r.Slug)
 	}
 	return out, err
 }

@@ -290,3 +290,138 @@ func (c *Client) Token(ctx context.Context, cred Credential, tokenID string) (To
 	}
 	return tok, nil
 }
+
+// Session is the part of Parley's agent session object nightshift reads.
+type Session struct {
+	ID            string `json:"id"`
+	WorkspaceSlug string `json:"workspace_slug"`
+	Archetype     string `json:"archetype"`
+	Model         string `json:"model"`
+	Status        string `json:"status"`
+}
+
+// NewSession is the body of POST /api/v1/sessions.
+type NewSession struct {
+	ID            string `json:"id"`
+	WorkspaceSlug string `json:"workspace_slug"`
+	Archetype     string `json:"archetype"`
+	Model         string `json:"model"`
+	Metadata      any    `json:"metadata,omitempty"`
+}
+
+// UsageRecord is the body of POST /api/v1/sessions/{id}/usage: an
+// increment, not a running total.
+type UsageRecord struct {
+	// ID makes a report sent again count once.
+	ID              string `json:"id"`
+	Model           string `json:"model"`
+	InputTokens     int64  `json:"input_tokens"`
+	OutputTokens    int64  `json:"output_tokens"`
+	CacheReadTokens int64  `json:"cache_read_tokens"`
+}
+
+// Completion is the body of POST /api/v1/sessions/{id}/complete.
+type Completion struct {
+	// Status is completed, failed or timeout.
+	Status                   string `json:"status"`
+	ErrorMessage             string `json:"error_message,omitempty"`
+	DurationMS               int64  `json:"duration_ms"`
+	CacheCreationInputTokens int64  `json:"cache_creation_input_tokens"`
+}
+
+// NewToken is the body of POST /api/v1/workspaces/{slug}/tokens.
+type NewToken struct {
+	Name        string   `json:"name"`
+	Permissions []string `json:"permissions"`
+	// Expires is the lifetime in days: 0, 30, 60 or 90.
+	Expires int `json:"expires"`
+}
+
+// MintedToken is a token the hub minted: its Token object and its text.
+type MintedToken struct {
+	Token
+	// Secret is the token's text, parley_pat_<token_id>_<secret>.
+	Secret string `json:"token"`
+}
+
+// CreateSession creates an agent session with the worker credential. The
+// same id again for the same workspace answers the stored session, so the
+// call is safe to repeat.
+func (c *Client) CreateSession(ctx context.Context, s NewSession) (Session, error) {
+	var out Session
+	if err := c.sendJSON(ctx, http.MethodPost, "/api/v1/sessions", s, &out); err != nil {
+		return Session{}, fmt.Errorf("creating the session %s: %w", s.ID, err)
+	}
+	return out, nil
+}
+
+// ReportUsage reports one usage record of the session id with the worker
+// credential. A session that has ended answers 409 session_not_active.
+func (c *Client) ReportUsage(ctx context.Context, id string, u UsageRecord) error {
+	if err := c.sendJSON(ctx, http.MethodPost, sessionPath(id)+"/usage", u, nil); err != nil {
+		return fmt.Errorf("reporting the usage of the session %s: %w", id, err)
+	}
+	return nil
+}
+
+// CompleteSession ends the session id on the hub with the worker
+// credential; completing a session that has ended changes nothing.
+func (c *Client) CompleteSession(ctx context.Context, id string, done Completion) error {
+	if err := c.sendJSON(ctx, http.MethodPost, sessionPath(id)+"/complete", done, nil); err != nil {
+		return fmt.Errorf("completing the session %s: %w", id, err)
+	}
+	return nil
+}
+
+// MintWorkspaceToken mints a token bound to the workspace slug with the
+// worker credential, which can grant only the scopes it holds itself.
+func (c *Client) MintWorkspaceToken(ctx context.Context, slug string, t NewToken) (MintedToken, error) {
+	var tok MintedToken
+	if err := c.sendJSON(ctx, http.MethodPost, workspacePath(slug)+"/tokens", t, &tok); err != nil {
+		return MintedToken{}, fmt.Errorf("minting a token of %s: %w", slug, err)
+	}
+	return tok, nil
+}
+
+// RevokeToken revokes the token tokenID with the worker credential;
+// revoking a revoked token changes nothing.
+func (c *Client) RevokeToken(ctx context.Context, tokenID string) error {
+	req, err := c.NewRequest(ctx, http.MethodDelete, "/api/v1/user/tokens/"+url.PathEscape(tokenID), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Do(ctx, Worker, req)
+	if err != nil {
+		return fmt.Errorf("revoking the token %s: %w", tokenID, err)
+	}
+	resp.Body.Close()
+	return nil
+}
+
+func sessionPath(id string) string { return "/api/v1/sessions/" + url.PathEscape(id) }
+
+// sendJSON sends body as JSON for path with the worker credential and
+// decodes the answer into v unless v is nil.
+func (c *Client) sendJSON(ctx context.Context, method, path string, body, v any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := c.NewRequest(ctx, method, path, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(ctx, Worker, req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if v == nil {
+		return nil
+	}
+	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+		return fmt.Errorf("decoding the answer: %w", err)
+	}
+	return nil
+}

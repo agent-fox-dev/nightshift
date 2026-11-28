@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -37,7 +38,9 @@ type Spec struct {
 	// TailLines is how many of the last lines of output are kept; greater
 	// than zero.
 	TailLines int
-	// Env holds KEY=value entries added to the daemon's environment.
+	// Env holds KEY=value entries added to the daemon's environment, or,
+	// with an identity, the command's only variables beside PWD and those
+	// the identity gives it.
 	Env []string
 }
 
@@ -55,10 +58,17 @@ type Result struct {
 }
 
 // Identity prepares a command to run as another operating-system user, for
-// example by setting cmd.SysProcAttr.Credential. It is called with the
-// command's Dir, Env and SysProcAttr set, before the command starts; an
-// error keeps it from starting.
-type Identity func(cmd *exec.Cmd) error
+// example by setting cmd.SysProcAttr.Credential, or by making the process
+// started a helper that runs the command as that user. It is called with
+// the command's Dir, Env and SysProcAttr set, before the command starts;
+// Env then holds PWD and Spec.Env alone, never the daemon's environment,
+// which the identity decides about. An error keeps it from starting.
+//
+// end, when not nil, ends the command: Run calls it in place of
+// signalling the process group, at the timeout, at a cancel and once the
+// process has exited, because the daemon cannot signal a process of
+// another user.
+type Identity func(cmd *exec.Cmd) (end func(), err error)
 
 // Runner runs commands. The zero value is ready for use and runs them as
 // the daemon's user; it is safe for concurrent use.
@@ -89,7 +99,10 @@ func (r *Runner) SetIdentity(id Identity) {
 // it (other than Linux, macOS and the BSDs) is an error with the zero
 // Result.
 func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
-	if err := validate(spec); err != nil {
+	r.mu.Lock()
+	identity := r.identity
+	r.mu.Unlock()
+	if err := validate(spec, identity == nil); err != nil {
 		return Result{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -104,15 +117,17 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
 	cmd.Dir = dir
 	// PWD is the directory, as os/exec sets it for a command with no Env of
 	// its own, so that the shell's pwd names Dir as given.
-	cmd.Env = append(append(os.Environ(), "PWD="+dir), spec.Env...)
+	base := os.Environ()
+	if identity != nil {
+		base = nil
+	}
+	cmd.Env = append(append(base, "PWD="+dir), spec.Env...)
 	// A group of its own lets a timeout kill every process the command
 	// started, not only the shell.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	r.mu.Lock()
-	identity := r.identity
-	r.mu.Unlock()
+	var end func()
 	if identity != nil {
-		if err := identity(cmd); err != nil {
+		if end, err = identity(cmd); err != nil {
 			return Result{}, fmt.Errorf("command: identity: %w", err)
 		}
 		if cmd.SysProcAttr == nil {
@@ -155,16 +170,16 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
 	case awaitErr = <-exited:
 	case <-timer.C:
 		timedOut = true
-		r.killGroup(cmd)
+		r.killGroup(cmd, end)
 		awaitErr = <-exited
 	case <-ctx.Done():
 		ctxErr = ctx.Err()
-		r.killGroup(cmd)
+		r.killGroup(cmd, end)
 		awaitErr = <-exited
 	}
 	// The processes the command left behind end with it, so that none runs
 	// on in the checkout or holds the pipe.
-	r.killGroup(cmd)
+	r.killGroup(cmd, end)
 	waitErr := cmd.Wait()
 	select {
 	case <-read:
@@ -190,7 +205,10 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
 	return res, nil
 }
 
-func validate(spec Spec) error {
+// validate refuses a spec that cannot run. Its directory is checked only
+// for a command run as the daemon's user: one run as another user is in a
+// directory of that user's, which the helper checks as that user.
+func validate(spec Spec, checkDir bool) error {
 	if spec.Line == "" {
 		return errors.New("command: the command line is empty")
 	}
@@ -199,6 +217,9 @@ func validate(spec Spec) error {
 	}
 	if spec.TailLines <= 0 {
 		return fmt.Errorf("command: the tail of %d lines is not greater than zero", spec.TailLines)
+	}
+	if !checkDir {
+		return nil
 	}
 	info, err := os.Stat(spec.Dir)
 	if err != nil {
@@ -210,10 +231,14 @@ func validate(spec Spec) error {
 	return nil
 }
 
-// killGroup kills the command's process group. The group's id is the
-// shell's process id, which no other group can take while the shell is
-// not reaped.
-func (r *Runner) killGroup(cmd *exec.Cmd) {
+// killGroup kills the command's process group, or ends the command through
+// end when the identity gave one. The group's id is the shell's process
+// id, which no other group can take while the shell is not reaped.
+func (r *Runner) killGroup(cmd *exec.Cmd, end func()) {
+	if end != nil {
+		end()
+		return
+	}
 	if r.beforeSignal != nil {
 		r.beforeSignal(cmd.Process.Pid)
 	}
@@ -287,4 +312,40 @@ func (r *ring) lines() []string {
 	out := make([]string, 0, len(r.buf))
 	out = append(out, r.buf[r.start:]...)
 	return append(out, r.buf[:r.start]...)
+}
+
+// fileTimeout bounds a file operation the Runner runs.
+const fileTimeout = 5 * time.Minute
+
+// MkdirAll makes the directory path and its parents as the runner's user,
+// so that it is that user's to write in.
+func (r *Runner) MkdirAll(ctx context.Context, path string) error {
+	return r.file(ctx, "mkdir -p -- "+Quote(path), "making "+path)
+}
+
+// RemoveAll removes path and everything under it as the runner's user,
+// who can remove what its commands wrote; a path that does not exist is no
+// error.
+func (r *Runner) RemoveAll(ctx context.Context, path string) error {
+	return r.file(ctx, "rm -rf -- "+Quote(path), "removing "+path)
+}
+
+func (r *Runner) file(ctx context.Context, line, what string) error {
+	res, err := r.Run(ctx, Spec{Dir: "/", Line: line, Timeout: fileTimeout, TailLines: 1})
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if res.TimedOut || res.ExitCode != 0 {
+		last := fmt.Sprintf("exited %d", res.ExitCode)
+		if len(res.Tail) > 0 {
+			last = res.Tail[0]
+		}
+		return fmt.Errorf("%s: %s", what, last)
+	}
+	return nil
+}
+
+// Quote quotes s for sh, so that no character of it is the shell's.
+func Quote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

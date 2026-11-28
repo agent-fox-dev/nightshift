@@ -207,11 +207,11 @@ func recordingRunner() (*command.Runner, func() []string) {
 	var mu sync.Mutex
 	var seen []string
 	runner := &command.Runner{}
-	runner.SetIdentity(func(cmd *exec.Cmd) error {
+	runner.SetIdentity(func(cmd *exec.Cmd) (func(), error) {
 		mu.Lock()
 		defer mu.Unlock()
 		seen = append(seen, strings.Join(cmd.Args, " "))
-		return nil
+		return nil, nil
 	})
 	return runner, func() []string {
 		mu.Lock()

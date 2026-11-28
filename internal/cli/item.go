@@ -26,7 +26,7 @@ const maxText = 20_000
 
 func init() {
 	AddWorkspaceListColumn("items", openItems)
-	registerGroup("item", "take in work items, list, show and abandon them", itemCommands)
+	registerGroup("item", "take in work items, list, show, pause, resume and abandon them", itemCommands)
 }
 
 // itemCommands are the commands of nightshift item, in the order its usage
@@ -61,6 +61,18 @@ var itemCommands = []subcommand{
 		synopsis: "abandon <N>",
 		summary:  "end a work item that has not landed",
 		setup:    setupItemAbandon,
+	},
+	{
+		name:     "pause",
+		synopsis: "pause <N>",
+		summary:  "hold a work item: end its session and start none until it is resumed",
+		setup:    setupItemPause,
+	},
+	{
+		name:     "resume",
+		synopsis: "resume <N>",
+		summary:  "let a paused work item go on with the step of its state",
+		setup:    setupItemResume,
 	},
 }
 

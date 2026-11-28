@@ -363,6 +363,11 @@ func eventOf(it Item) itemEvent {
 	return itemEvent{Item: it.Number, Workspace: it.Workspace, State: it.State, Thread: threadPath(it.Thread)}
 }
 
+// AppendUpdated appends to tx the event item.updated of it, for a package
+// that changes what is reported of an item without a transition, such as
+// its markers.
+func AppendUpdated(tx *event.Tx, it Item) error { return tx.Append("item.updated", eventOf(it)) }
+
 // threadPath is the API's path of the thread id.
 func threadPath(id int64) string { return "/api/v1/threads/" + strconv.FormatInt(id, 10) }
 

@@ -11,7 +11,7 @@ func init() {
 	Register(Command{
 		Name:     "status",
 		Synopsis: "status",
-		Summary:  "show the daemon's version and whether it reaches the hub",
+		Summary:  "show the daemon's version, whether it reaches the hub and the running sessions",
 		Setup: func(*flag.FlagSet) func(*Call, []string) int {
 			return runStatus
 		},
@@ -38,6 +38,15 @@ func runStatus(c *Call, args []string) int {
 			UnreachableSince *string `json:"unreachable_since"`
 			CredentialError  *string `json:"credential_error"`
 		} `json:"hub"`
+		// Isolation is "user" or "unisolated".
+		Isolation string `json:"isolation"`
+		Sessions  []struct {
+			ID     string `json:"id"`
+			Item   int64  `json:"item"`
+			Role   string `json:"role"`
+			Model  string `json:"model"`
+			Tokens int64  `json:"tokens"`
+		} `json:"sessions"`
 		Workspaces []struct {
 			Slug            string `json:"slug"`
 			State           string `json:"state"`
@@ -59,6 +68,12 @@ func runStatus(c *Call, args []string) int {
 	}
 	if st.Hub.CredentialError != nil {
 		fmt.Fprintln(c.Stdout, *st.Hub.CredentialError)
+	}
+	if st.Isolation == "unisolated" {
+		fmt.Fprintln(c.Stdout, "sessions: unisolated")
+	}
+	for _, s := range st.Sessions {
+		fmt.Fprintf(c.Stdout, "session %s item %d %s %s %d tokens\n", s.ID, s.Item, s.Role, s.Model, s.Tokens)
 	}
 	for _, w := range st.Workspaces {
 		fmt.Fprintf(c.Stdout, "workspace %s: %s, %d tokens today\n", w.Slug, w.State, w.TokensUsedToday)

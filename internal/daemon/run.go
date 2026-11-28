@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"os/user"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -25,6 +27,8 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
+	"github.com/agent-fox-dev/nightshift/internal/sched"
+	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
@@ -33,6 +37,10 @@ import (
 // its retention, after the prune at start, unless Env.PruneInterval says
 // otherwise.
 const pruneInterval = time.Hour
+
+// streamPruneInterval is how often the streams of old sessions are
+// removed, after the removal at start.
+const streamPruneInterval = 24 * time.Hour
 
 // Env is what Run takes from the process, so that tests run the daemon in
 // the test process.
@@ -73,11 +81,36 @@ type Env struct {
 	// HubWatchInterval is how often the hub watch checks the hub monitor;
 	// zero means 30 seconds.
 	HubWatchInterval time.Duration
+	// PassInterval is how often the scheduler runs a pass when nothing
+	// woke one; zero means sched.DefaultInterval.
+	PassInterval time.Duration
 	// Wire, when set, is called at each start once every package is wired,
 	// before the inbox carries out the answers a stopped daemon left and
 	// before the API serves, so that a test registers what a later package
 	// would, such as a decision kind and its handlers.
 	Wire func(*Daemon)
+
+	// Stdin is what the session helper reads its command from; nil means
+	// the process's standard input.
+	Stdin io.Reader
+	// RunAs gives the argument list that starts the session helper as the
+	// session user; nil means session.HelperArgv, which starts it with
+	// sudo. A test starts the helper directly.
+	RunAs session.RunAs
+	// HelperEnv is the environment the session helper is started with;
+	// nil means the daemon's own.
+	HelperEnv []string
+	// LookupUser looks the session user up; nil means user.Lookup.
+	LookupUser func(name string) (*user.User, error)
+	// SessionGrace is how long the helper waits after SIGTERM before it
+	// kills what remains of a command; zero means 10 seconds.
+	SessionGrace time.Duration
+	// ClaudeTimeout bounds claude --version in the sessions start check;
+	// zero means 30 seconds.
+	ClaudeTimeout time.Duration
+	// HelperOptions are given to the session helper when Run runs as one,
+	// so that a test runs its reviews on a scripted provider.
+	HelperOptions []session.HelperOption
 }
 
 // Run runs the daemon with the command-line arguments args (without the
@@ -86,6 +119,15 @@ type Env struct {
 // error. Once serving, it runs until SIGTERM or SIGINT, reloading its hub
 // tokens on SIGHUP, and rides out an outage of the hub.
 func Run(args []string, env Env) int {
+	// The helper reads its command from its standard input and takes no
+	// flags: sudo starts it with this argument alone.
+	if len(args) > 0 && args[0] == session.HelperArg {
+		stdin := env.Stdin
+		if stdin == nil {
+			stdin = os.Stdin
+		}
+		return session.HelperMain(stdin, env.Stdout, env.Stderr, env.HelperOptions...)
+	}
 	fs := flag.NewFlagSet("nightshiftd", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	configPath := fs.String("config", "", "the configuration `file` (default ~/.nightshift/config.toml)")
@@ -106,6 +148,9 @@ func Run(args []string, env Env) int {
 	d := &Daemon{env: env, configPath: *configPath, stderr: &lockedWriter{w: env.Stderr}}
 	if !d.runStartChecks(context.Background()) {
 		return 1
+	}
+	if d.users.User() == "" {
+		fmt.Fprintln(env.Stderr, "warning: sessions run as the daemon's user and can read its credentials")
 	}
 
 	// Listen for the signals before serving, so that none sent once the
@@ -131,9 +176,13 @@ func Run(args []string, env Env) int {
 	// monitor probes while the hub is unreachable. Both loops, and any
 	// reload, run until the shutdown stops them, before the store closes.
 	d.prune(context.Background())
+	d.pruneStreams(context.Background())
 	d.removeStrayClones(context.Background())
+	d.recoverSessions(context.Background())
 	d.startInbox()
 	d.startHubWatch()
+	d.stopSessionsAtShutdown()
+	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
 	// when it ends the commands still running.
 	d.OnShutdown("notify", func(context.Context) error {
@@ -143,6 +192,7 @@ func Run(args []string, env Env) int {
 	loops, stopLoops := context.WithCancel(context.Background())
 	var background sync.WaitGroup
 	background.Go(func() { d.pruneLoop(loops, orDefault(env.PruneInterval, pruneInterval)) })
+	background.Go(func() { d.streamPruneLoop(loops, streamPruneInterval) })
 	background.Go(func() { d.hub.Monitor().Run(loops) })
 
 	streams, stopStreams := context.WithCancel(context.Background())
@@ -190,10 +240,18 @@ func (d *Daemon) open() error {
 	}
 	d.store, d.log, d.ln = st, log, ln
 	d.api = api.New(token, api.HubReporterFunc(d.hubState), api.WithErrorLog(d.stderr))
-	// One runner for every command the daemon runs, so that the identity
-	// another package gives it applies to all of them.
+	// One runner for every command the daemon runs, so that every one of
+	// them runs through the helper as the session user.
 	d.runner = &command.Runner{}
+	d.runner.SetIdentity(d.users.Identity())
+	d.api.SetStatusSource("isolation", func(context.Context) (any, error) {
+		if d.users.User() == "" {
+			return "unisolated", nil
+		}
+		return "user", nil
+	})
 	d.workspaces = workspace.New(st, d.hub, d.runner, d.cfg.ClonesDir)
+	d.workspaces.DefaultDailyTokens = d.cfg.Limits.DailyTokens
 	d.workspaces.Mount(d.api)
 	d.notifier = notify.New(d.cfg.Notify.Command, d.stderr)
 	d.inbox = inbox.New(st, log, d.clock(), d.workspaces, inbox.WithLog(d.stderr), inbox.WithNotifier(d.notifier))
@@ -202,6 +260,40 @@ func (d *Daemon) open() error {
 		item.WithHub(d.hub), item.WithCheckout(item.HubCheckout(d.hub, d.workspaces, d.runner, d.cfg.ClonesDir)))
 	d.items.RegisterWith(d.workspaces)
 	d.items.Mount(d.api)
+	d.sessions = session.NewService(session.Deps{
+		Store: st, Log: log, Hub: d.hub, Items: d.items, Inbox: d.inbox, Users: d.users,
+		Roles: d.cfg.Roles, Dir: d.cfg.Sessions.Dir, Streams: filepath.Join(filepath.Dir(d.cfg.Store.Path), "streams"),
+		Stall: d.cfg.Sessions.Stall, MaxTokens: d.cfg.Sessions.MaxTokens, Git: d.runner,
+		Clock: d.clock(), Logger: d.stderr,
+	})
+	d.sessions.Mount(d.api)
+	// The scheduler runs the sessions through the service, and resends at
+	// each pass the reports the hub has not taken. It counts an item's
+	// sessions in the service's history and each workspace's tokens of the
+	// day as the service observes them, which the workspaces report as
+	// their tokens used today.
+	d.sched, err = sched.New(sched.Config{
+		Log: log, Store: st, Items: d.items, Inbox: d.inbox, Runner: d.sessions, Hub: d.hub,
+		History: d.sessions, MaxSessions: d.cfg.Items.MaxSessions, Workspaces: d.workspaces,
+		MaxParallel: d.cfg.Sessions.MaxParallel, Interval: d.env.PassInterval,
+		Flush: d.sessions.FlushReports, Clock: d.clock(), Logger: d.stderr,
+	})
+	if err != nil {
+		st.Close()
+		return fmt.Errorf("scheduler: %w", err)
+	}
+	// The scheduler's hooks come before the session service's: when an
+	// item is abandoned or done, its step and its waiting requests are
+	// ended first, so that nothing asks for a session of it once its
+	// sessions are ended and its directory is removed.
+	d.sched.RegisterWith(d.items)
+	d.sessions.RegisterWith(d.items)
+	d.sched.Mount(d.api)
+	// A workspace added again after its removal is not paused.
+	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
+	d.workspaces.Decorate(d.sched.DecorateWorkspace)
+	d.sessions.ObserveUsage(d.sched.ObserveUsage)
+	d.workspaces.SetTokensUsed(d.sched.TokensToday)
 	return nil
 }
 
@@ -210,6 +302,35 @@ func (d *Daemon) open() error {
 // until the shutdown step inbox stops it, before the store closes. The
 // packages have registered their decision kinds and handlers by then.
 func (d *Daemon) startInbox() { d.runUntilShutdown("inbox", d.inbox.Run) }
+
+// recoverSessions records the sessions a daemon that died left running as
+// interrupted, before the scheduler starts, so that each item's step asks
+// for a new session at its first pass; a failure is reported and the
+// daemon goes on, since the next start tries again.
+func (d *Daemon) recoverSessions(ctx context.Context) {
+	if err := d.sessions.Recover(ctx); err != nil {
+		fmt.Fprintf(d.stderr, "sessions: %v\n", err)
+	}
+}
+
+// stopSessionsAtShutdown registers the shutdown step "sessions", before
+// the step "scheduler": it stops the passes and the waiting requests and
+// ends the steps' context, ends every running session, a step's or not, as
+// interrupted, and returns once their ends are recorded and the steps
+// have returned, while the store is open.
+func (d *Daemon) stopSessionsAtShutdown() {
+	d.OnShutdown("sessions", func(ctx context.Context) error {
+		d.sched.Stop()
+		ended := d.sessions.InterruptAll(ctx)
+		return errors.Join(ended, d.sched.Wait(ctx))
+	})
+}
+
+// startScheduler runs the scheduler's passes, which the API's listener is
+// open for, until the shutdown step "scheduler" stops them; the steps
+// still running are ended and waited for, before the notifier and the
+// store stop.
+func (d *Daemon) startScheduler() { d.runUntilShutdown("scheduler", d.sched.Run) }
 
 // startHubWatch runs the hub watch, which writes the hub's outage and a
 // refused token to the workspaces' threads, until the shutdown step
@@ -276,6 +397,29 @@ func (d *Daemon) prune(ctx context.Context) {
 	}
 }
 
+// pruneStreams removes the streams of the sessions that ended more than 30
+// days ago; a failure is reported and the daemon goes on, since the
+// streams are only kept longer.
+func (d *Daemon) pruneStreams(ctx context.Context) {
+	if err := d.sessions.PruneStreams(ctx); err != nil && ctx.Err() == nil {
+		fmt.Fprintf(d.stderr, "sessions: %v\n", err)
+	}
+}
+
+// streamPruneLoop prunes the streams every interval until ctx is done.
+func (d *Daemon) streamPruneLoop(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			d.pruneStreams(ctx)
+		}
+	}
+}
+
 // pruneLoop prunes the event log every interval until ctx is done.
 func (d *Daemon) pruneLoop(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
@@ -301,9 +445,12 @@ type Daemon struct {
 	ln         net.Listener
 	api        *api.Server
 	runner     *command.Runner
+	users      *session.UserRunner
 	workspaces *workspace.Service
 	inbox      *inbox.Inbox
 	items      *item.Service
+	sessions   *session.Service
+	sched      *sched.Scheduler
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
@@ -326,8 +473,12 @@ func (d *Daemon) Log() *event.Log { return d.log }
 
 // Runner runs every shell command of the daemon: the health commands and
 // git of the workspaces, and the commands of the packages built after
-// them.
+// them, all through the helper as the session user.
 func (d *Daemon) Runner() *command.Runner { return d.runner }
+
+// Users runs commands and reads, writes and removes files as the session
+// user, or as the daemon's user when sessions are unisolated.
+func (d *Daemon) Users() *session.UserRunner { return d.users }
 
 // Workspaces is the service of the registered workspaces.
 func (d *Daemon) Workspaces() *workspace.Service { return d.workspaces }
@@ -338,6 +489,14 @@ func (d *Daemon) Inbox() *inbox.Inbox { return d.inbox }
 // Items is the daemon's work items, which other packages move through
 // their states.
 func (d *Daemon) Items() *item.Service { return d.items }
+
+// Sessions runs the agent sessions of the work items.
+func (d *Daemon) Sessions() *session.Service { return d.sessions }
+
+// Scheduler calls the items' steps and runs the sessions they ask for;
+// the packages that drive the items register their steps and start
+// guards with it.
+func (d *Daemon) Scheduler() *sched.Scheduler { return d.sched }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

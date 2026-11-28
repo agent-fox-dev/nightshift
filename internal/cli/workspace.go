@@ -86,6 +86,18 @@ var workspaceCommands = []workspaceCommand{
 		summary:  "remove a rule protect wrote from the hub's policy",
 		setup:    setupWorkspaceUnprotect,
 	},
+	{
+		name:     "pause",
+		synopsis: "pause <slug>",
+		summary:  "hold every work item of a workspace until it is resumed",
+		setup:    setupWorkspacePause,
+	},
+	{
+		name:     "resume",
+		synopsis: "resume <slug>",
+		summary:  "let the work items of a paused workspace go on",
+		setup:    setupWorkspaceResume,
+	},
 }
 
 // listColumns are the columns other packages add to the lines of
