@@ -486,6 +486,7 @@ func TestDaemon_InterruptsTheRunningSessionsAtAStop(t *testing.T) {
 	r := startDaemon(t, w.files, daemon.Env{
 		HelperEnv:    sessiontest.Env(sessiontest.PathWith(bin)),
 		SessionGrace: 200 * time.Millisecond,
+		NoPlanSteps:  true,
 		Wire: func(d *daemon.Daemon) {
 			d.Scheduler().RegisterStep(item.StateImplementing, func(ctx context.Context, it item.Item) error {
 				calls.Add(1)

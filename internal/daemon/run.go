@@ -28,6 +28,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
+	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
@@ -90,6 +91,10 @@ type Env struct {
 	// before the API serves, so that a test registers what a later package
 	// would, such as a decision kind and its handlers.
 	Wire func(*Daemon)
+	// NoPlanSteps starts the daemon without the steps that plan an item:
+	// a new item stays new until something else moves it, so that a test
+	// walks its items through their states by hand.
+	NoPlanSteps bool
 
 	// Stdin is what the session helper reads its command from; nil means
 	// the process's standard input.
@@ -294,6 +299,17 @@ func (d *Daemon) open() error {
 	// the hub has closed.
 	d.changes = change.New(st, log, d.hub, d.items, d.inbox)
 	d.changes.RegisterWith(d.items)
+	// After the change service, whose forks a plan's package number is read
+	// through. The steps are what plans an item by itself; the route and
+	// the service are there without them.
+	d.plans = plan.New(plan.Config{
+		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Changes: d.changes, Hub: d.hub,
+		Sessions: d.sched, Runner: d.runner, ClonesDir: d.cfg.ClonesDir,
+	})
+	d.plans.Mount(d.api)
+	if !d.env.NoPlanSteps {
+		d.sched.RegisterStep(item.StateNew, d.plans.StepNew)
+	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -458,6 +474,7 @@ type Daemon struct {
 	sessions   *session.Service
 	sched      *sched.Scheduler
 	changes    *change.Service
+	plans      *plan.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
@@ -508,6 +525,10 @@ func (d *Daemon) Scheduler() *sched.Scheduler { return d.sched }
 // Changes holds each item's task fork and change on the hub; the packages
 // that plan, implement and land an item create and read them through it.
 func (d *Daemon) Changes() *change.Service { return d.changes }
+
+// Plans holds each item's plan: its package number, its package and what
+// its reviews and the person said of it.
+func (d *Daemon) Plans() *plan.Service { return d.plans }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

@@ -3,7 +3,7 @@
   "spec_id": "05",
   "spec_name": "planning",
   "schema_version": 3,
-  "updated_at": "2026-11-28T22:12:43Z",
+  "updated_at": "2026-11-28T22:23:49Z",
   "tasks": [
     {
       "id": 1,
@@ -197,7 +197,154 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepNew_StartsPlanningReadiesAPackageOrLeavesTheItem",
+              "failed": {
+                "at": "2026-11-28T22:19:30Z",
+                "tree": "0dcf7d7ec4c8ba5c1351451b3a08c75c1dda94be"
+              },
+              "passed": {
+                "at": "2026-11-28T22:23:43Z",
+                "tree": "167c2f55950b5cef8e6c92f00e4f13970664eaa8"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepNew_StartsPlanningReadiesAPackageOrLeavesTheItem",
+              "failed": {
+                "at": "2026-11-28T22:19:30Z",
+                "tree": "0dcf7d7ec4c8ba5c1351451b3a08c75c1dda94be"
+              },
+              "passed": {
+                "at": "2026-11-28T22:23:43Z",
+                "tree": "167c2f55950b5cef8e6c92f00e4f13970664eaa8"
+              }
+            },
+            {
+              "test": "./internal/daemon:TestDaemon_StartsThePlanningOfANewItem",
+              "failed": {
+                "at": "2026-11-28T22:19:30Z",
+                "tree": "0dcf7d7ec4c8ba5c1351451b3a08c75c1dda94be"
+              },
+              "passed": {
+                "at": "2026-11-28T22:23:43Z",
+                "tree": "167c2f55950b5cef8e6c92f00e4f13970664eaa8"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepNew_StartsPlanningReadiesAPackageOrLeavesTheItem",
+              "failed": {
+                "at": "2026-11-28T22:19:30Z",
+                "tree": "0dcf7d7ec4c8ba5c1351451b3a08c75c1dda94be"
+              },
+              "passed": {
+                "at": "2026-11-28T22:23:43Z",
+                "tree": "167c2f55950b5cef8e6c92f00e4f13970664eaa8"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/plan:TestPlanRoute_StoresThatThePlanWasAskedForAndItsOption",
+              "failed": {
+                "at": "2026-11-28T22:19:30Z",
+                "tree": "0dcf7d7ec4c8ba5c1351451b3a08c75c1dda94be"
+              },
+              "passed": {
+                "at": "2026-11-28T22:23:43Z",
+                "tree": "167c2f55950b5cef8e6c92f00e4f13970664eaa8"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./internal/plan:TestPlanRoute_RefusesARequestAndStoresNothing",
+              "failed": {
+                "at": "2026-11-28T22:19:30Z",
+                "tree": "0dcf7d7ec4c8ba5c1351451b3a08c75c1dda94be"
+              },
+              "passed": {
+                "at": "2026-11-28T22:23:43Z",
+                "tree": "167c2f55950b5cef8e6c92f00e4f13970664eaa8"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.6",
+          "tests": [
+            {
+              "test": "./internal/cli:TestItemPlan_AsksForTheItemsPlan",
+              "failed": {
+                "at": "2026-11-28T22:19:30Z",
+                "tree": "0dcf7d7ec4c8ba5c1351451b3a08c75c1dda94be"
+              },
+              "passed": {
+                "at": "2026-11-28T22:23:43Z",
+                "tree": "167c2f55950b5cef8e6c92f00e4f13970664eaa8"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.7",
+          "tests": [
+            {
+              "test": "./internal/plan:TestNumber_IsOneAboveTheDefaultBranchAndTheOpenItemsOfTheWorkspace",
+              "failed": {
+                "at": "2026-11-28T22:19:30Z",
+                "tree": "0dcf7d7ec4c8ba5c1351451b3a08c75c1dda94be"
+              },
+              "passed": {
+                "at": "2026-11-28T22:23:43Z",
+                "tree": "167c2f55950b5cef8e6c92f00e4f13970664eaa8"
+              }
+            },
+            {
+              "test": "./internal/plan:TestNumber_GivesItemsThatAskAtOnceDifferentNumbers",
+              "failed": {
+                "at": "2026-11-28T22:19:30Z",
+                "tree": "0dcf7d7ec4c8ba5c1351451b3a08c75c1dda94be"
+              },
+              "passed": {
+                "at": "2026-11-28T22:23:43Z",
+                "tree": "167c2f55950b5cef8e6c92f00e4f13970664eaa8"
+              }
+            },
+            {
+              "test": "./internal/plan:TestNumber_ReadsTheDefaultBranchThroughTheItemsOwnCloneOfItsFork",
+              "failed": {
+                "at": "2026-11-28T22:19:30Z",
+                "tree": "0dcf7d7ec4c8ba5c1351451b3a08c75c1dda94be"
+              },
+              "passed": {
+                "at": "2026-11-28T22:23:43Z",
+                "tree": "167c2f55950b5cef8e6c92f00e4f13970664eaa8"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,

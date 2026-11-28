@@ -290,3 +290,91 @@ func TestItemListShowAndAbandon_PrintWhatTheDaemonAnswered(t *testing.T) {
 		}
 	})
 }
+
+func TestItemPlan_AsksForTheItemsPlan(t *testing.T) {
+	t.Parallel()
+	served := itemJSON(`"number": 12, "kind": "defect", "source": {"type": "item", "item": 3, "text": "Part"}`)
+	tests := []struct {
+		name     string
+		args     []string
+		wantBody map[string]any
+	}{
+		{"the number alone", []string{"item", "plan", "12"}, map[string]any{}},
+		{"without plan approval, before the number", []string{"item", "plan", "--no-plan-approval", "12"}, map[string]any{"no_plan_approval": true}},
+		{"without plan approval, after the number", []string{"item", "plan", "12", "--no-plan-approval"}, map[string]any{"no_plan_approval": true}},
+	}
+	for _, tt := range tests {
+		for _, asJSON := range []bool{false, true} {
+			name := tt.name
+			if asJSON {
+				name += " as JSON"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				d := newFakeDaemon(t, http.StatusOK, served)
+				args := append(slices.Clone(tt.args), "--addr", d.addr())
+				if asJSON {
+					args = append(args, "--json")
+				}
+
+				code, stdout, stderr := newClient(t).run(args...)
+
+				if code != 0 {
+					t.Fatalf("exit code = %d, want 0 (stderr %q)", code, stderr)
+				}
+				if asJSON {
+					assertSameJSON(t, stdout, served)
+				} else if want := "planning item 12\n"; stdout != want {
+					t.Errorf("stdout = %q, want %q", stdout, want)
+				}
+				got := d.seen()
+				if len(got) != 1 || got[0].method != http.MethodPost || got[0].path != "/api/v1/items/12/plan" {
+					t.Fatalf("the daemon saw %+v, want one POST /api/v1/items/12/plan", got)
+				}
+				var body map[string]any
+				if err := json.Unmarshal([]byte(got[0].body), &body); err != nil {
+					t.Fatalf("the request's body %q is not JSON: %v", got[0].body, err)
+				}
+				if !reflect.DeepEqual(body, tt.wantBody) {
+					t.Errorf("the request's body = %v, want %v", body, tt.wantBody)
+				}
+			})
+		}
+	}
+
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+		d := newFakeDaemon(t, http.StatusConflict, `{"error_type":"conflict","message":"item 12 is ready, not new"}`)
+
+		code, stdout, stderr := newClient(t).run("item", "plan", "12", "--addr", d.addr())
+
+		if code != 1 || stdout != "" || stderr != "item 12 is ready, not new\n" {
+			t.Errorf("a refused plan = %d, stdout %q, stderr %q; want 1, nothing, the message", code, stdout, stderr)
+		}
+	})
+
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{"without a number", []string{"item", "plan"}},
+		{"of x", []string{"item", "plan", "x"}},
+		{"of 0", []string{"item", "plan", "0"}},
+		{"of two numbers", []string{"item", "plan", "12", "13"}},
+		{"with the option alone", []string{"item", "plan", "--no-plan-approval"}},
+	} {
+		t.Run("a wrong command line "+tt.name, func(t *testing.T) {
+			t.Parallel()
+			d := newFakeDaemon(t, http.StatusOK, served)
+
+			code, stdout, stderr := newClient(t).run(append(slices.Clone(tt.args), "--addr", d.addr())...)
+
+			if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: nightshift item plan <N> [--no-plan-approval]") {
+				t.Errorf("exit code = %d, stdout %q, stderr %q; want 2, nothing, the command's usage", code, stdout, stderr)
+			}
+			if got := d.seen(); len(got) != 0 {
+				t.Errorf("the daemon saw %+v, want no request", got)
+			}
+		})
+	}
+}
