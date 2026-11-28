@@ -28,7 +28,26 @@ Then write `~/.nightshift/config.toml`:
 endpoint = "https://hub.example"
 worker_token = "parley_pat_<token_id>_<secret>"
 approver_token = "parley_pat_<token_id>_<secret>"
+
+[roles.planner]
+model = "opus"
+
+[roles.implementer]
+model = "sonnet"
+
+[roles.reviewer]
+provider = "anthropic"
+model = "opus"
+
+[sessions]
+user = "nightshift-agent"
 ```
+
+Agent sessions run as the operating-system user `[sessions] user`, which
+the daemon's user must be allowed to become with `sudo -n`, and `claude`
+must run as that user ([docs/configuration.md](docs/configuration.md#sessions-and-their-user)).
+`unisolated = true` in place of `user` runs them as the daemon's user, with
+a warning at start.
 
 Start the daemon and ask it for its status:
 

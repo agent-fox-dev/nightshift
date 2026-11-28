@@ -138,6 +138,21 @@ grepping for declarations.
       the format's validation (`400 invalid_policy` with `details`);
       `Policy`, `SetPolicy`, `ReplacePolicy`, `OnPolicyGet`, `OnPolicyPut`,
       `FailNextPolicyPut` and `PolicyPuts`.
+    - **agent sessions**: `POST /api/v1/sessions` (an id replayed answers
+      `200`), `…/usage` (`409 session_not_active` after the end),
+      `…/complete`, `POST /api/v1/workspaces/{slug}/tokens` (bound to the
+      slug, the exact-name subset rule, `expires` in days) and `DELETE
+      /api/v1/user/tokens/{token_id}`; `Session`, `Sessions`, `Usage`,
+      `MintedTokens`, `SetError(route, …)`. Forks are workspaces with
+      `Kind: "fork"`; `Pushes()` records each push's credential, refs and
+      push options; `AddCommitTo` and `BranchHead` on a `*Repository`.
+  - `internal/session/sessiontest`: `Main(m)` (a test binary started as the
+    session helper runs it; call it from `TestMain`), `HelperOptions`,
+    `NewClaude` (a fake `claude` that records each call's arguments and
+    directory and runs the test's `Script`, with `$rec`, `$prompt` and
+    `arg <flag>`), `Bin`, `Env` and `PathWith` for the helper's environment,
+    and `NewFaux` (a scripted reviewer's provider, `Script`, `Requests`,
+    `Env`).
   - `internal/store/storetest`: `storetest.Path(t)` and `storetest.Open(t)`
     give a copy of a store migrated once per test process with every
     registered migration.
@@ -146,5 +161,12 @@ grepping for declarations.
     `nightshift` (any client command against it), `signal`, `stop`,
     `openStream` and `appendEvents` on its handle; `withWorkspace(t, slug)`
     gives the files of a fake hub holding a workspace with a repository.
+    The daemons of these tests run sessions unisolated with a fake `claude`
+    (`writeConfig` writes the roles and `[sessions] unisolated = true`;
+    `daemon.Env` takes `HelperEnv`, `RunAs`, `SessionGrace` and
+    `HelperOptions`), and `Daemon.Scheduler()` and `Daemon.Sessions()` give a
+    test the scheduler, to register steps in `Env.Wire`, and the session
+    service; `newSessionFlow` gives a hub with the workspace `demo`, its
+    forks, a fake `claude` and a `Faux`.
 - **Sandboxed runs.** Where the default Go build cache is not writable, set
   `GOCACHE` to a writable directory (for example `$TMPDIR/go-build`).

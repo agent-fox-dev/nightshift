@@ -31,6 +31,9 @@ exit code. That is how the tests run both programs in-process.
 | `internal/workspace` | the registered workspaces: registration through its five checks, settings, state, removal, protection of paths, the health run, and their API routes |
 | `internal/inbox` | the threads with their entries and unread marks, the decisions with the registry of their kinds, the dispatch of answers to their handlers, the reminders, the hub watch, and their API routes |
 | `internal/item` | the work items: creation from a text, an issue or a spec package, the transition table, abandoning, linked items, their ties to the workspaces, and their API routes; it imports `internal/inbox`, never the reverse |
+| `internal/session` | the agent sessions: the start checks `roles` and `sessions`, the helper mode and `UserRunner` that run every command as the session user, `Service` (a session's hub record and token, its clone, `claude -p` or the review, its stream, its bounds, its end reports), recovery at start, the log route and the `sessions` status source |
+| `internal/session/sessiontest` | test helper: the helper re-executed from a test binary, a fake `claude`, a scripted reviewer's provider (`Faux`) |
+| `internal/sched` | the scheduler: the items' steps, the queue of sessions in their start order under the limits, the failures in a row, the decisions `session_failed` and `session_limit`, the daily count, pausing and its routes |
 | `internal/notify` | runs the `[notify] command` for an event, with its JSON on standard input, in a process group of its own, with a timeout |
 | `internal/buildinfo` | the version, set at link time by `make build` |
 
@@ -42,8 +45,11 @@ exit code. That is how the tests run both programs in-process.
 2. Run the start checks in order, from one list in
    `internal/daemon/checks.go`: `config` (loads the file and makes the hub
    client), `hub` (`GET /readyz`, 10 seconds), `credentials`
-   (`CheckCredentials`). The first failure prints `<check>: <reason>` and
-   returns 1. Nothing has been opened yet.
+   (`CheckCredentials`), `roles` (`session.CheckRoles`) and `sessions`
+   (`session.CheckUser`). The first failure prints `<check>: <reason>` and
+   returns 1. Nothing has been opened yet. With unisolated sessions the
+   warning line follows. `nightshiftd session-helper` returns before all
+   this: it is the helper mode (see *Sessions*).
 3. Open the store, open the event log over it, ensure the client token, and
    listen. A failure prints `store: `, `token: ` or `listen: ` and returns 1.
    Then build the API, one `command.Runner` and the `workspace.Service`
@@ -84,6 +90,105 @@ The two tokens sit behind a lock in the client. A reload checks new tokens
 on a separate client without a monitor, so a refusal of the new tokens is
 not recorded against the ones in use, and swaps them in with `SetTokens`
 only when they pass.
+
+## Sessions
+
+**Running as the session user.** Every process of a session, and every
+command of the daemon's one `command.Runner` (the health command, the gate,
+git of the clones), is started as `sudo -n -H -u <user> -- <nightshiftd>
+session-helper`, or the helper alone when sessions are unisolated
+(`session.HelperArgv`). The helper reads one JSON document from its
+standard input (the command, its directory, its variables, a review), runs
+the command in a process group of its own with only `HOME`, `USER`,
+`LOGNAME`, `PATH`, `PWD` and the given variables, and passes its output
+through. When its standard input closes it sends `SIGTERM` to the group,
+`SIGKILL` 10 seconds later, and exits: that is how the daemon ends a
+process of another user, and why no session outlives the daemon.
+`command.Runner`'s identity (`UserRunner.Identity`) turns each command into
+a helper call and ends it by closing that pipe; `gitclone` creates, resets
+and removes its directories through the same runner
+([ADR 04](adr/04-run-every-command-of-a-session-as-its-user-through-the-helper.md)).
+
+**A session** (`(*session.Service).Run(ctx, Spec)`) gets a UUID, is
+created on the hub on the item's workspace (archetype, model, `{"item":
+N}`), gets a token minted on the item's fork (`git:write`, a reviewer's
+`git:read`, `expires` 30 days) and a `running` row, then:
+
+- a planner or an implementer brings `<sessions.dir>/items/<N>/clone` to
+  its branch of the fork (cloned, or fetched; the branch created from the
+  default branch, moved to the fork's head when the fork has commits it
+  lacks, left otherwise; untracked files kept), writes its inputs to
+  `<sessions.dir>/items/<N>/run/<id>/` and runs `claude -p <prompt> --model
+  <m> --output-format stream-json --verbose --permission-mode
+  bypassPermissions --disallowedTools ScheduleWakeup,CronCreate` there.
+  git gets the token only through `GIT_CONFIG_COUNT` (an
+  `http.<origin>.extraHeader`) and every push carries
+  `parley.session=<id>`; `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` is the stall
+  time. Its result is `result.json` in the run directory, one JSON
+  document.
+- a reviewer gets a clone of its own at the commit,
+  `<sessions.dir>/items/<N>/review/<id>/`, removed when it ends, and runs in
+  the helper's review mode: an `agentkit-go` agent on the role's provider
+  and model, with no earlier message, the prompt as its one message, and
+  `read_file` and the six file navigation tools over that clone, no shell or
+  write tool ([ADR 03](adr/03-give-the-reviewer-read-file-beside-the-navigation-tools.md)).
+  Its verdict is the object from the first `{` to the last `}` of its last
+  message: `{"verdict": "agree" | "object", "findings": [{"text", "file",
+  "line", "criterion"}]}`, with at least one finding for `object`.
+
+Every line of standard output goes to `<dir of store.path>/streams/<id>.jsonl`
+as it arrives (standard error to `<id>.stderr`); both are removed 30 days
+after the session ended, at start and once a day. The tokens are counted
+from the stream (input + cache creation + output, cache reads apart), and
+the session is ended at `[sessions] stall` without output (`stalled`) or at
+`[sessions] max_tokens` (`token limit`). At its end, whatever its outcome
+(`completed`, `failed` with a reason, `interrupted`), one usage record and
+the complete are sent to the hub and the token is revoked; a report the hub
+did not take stays in `session_reports` and is sent again at each pass of
+the scheduler. `Interrupt(ctx, item)` ends an item's sessions as
+interrupted; `EndItem` also removes `<sessions.dir>/items/<N>`, on the
+item's abandon and its move to `done`. `Recover`, at start, records every
+session still `running` as interrupted and reports it to the hub.
+
+**The scheduler** (`internal/sched`) runs a pass once a second and at every
+`item.*`, `decision.*` and `session.*` event. A pass calls, each in a
+goroutine of its own, the step registered for the state of every item that
+is not paused, waits on no decision and has no step running; an item whose
+step returned after the pass listed the items is left to the next pass,
+which reads it as that step left it. A step asks for a session with
+`RunSession`, which waits for its turn. A waiting request starts once it
+passes the start checks in order: the hub is available for the worker
+token (`the hub`), its item waits on no decision, its item is not paused
+(`the resume`), its workspace is below its daily limit unless it is a
+repair (`the daily limit`), every guard allows it (the guard's reason), a
+place is free among `[sessions] max_parallel` (`a free session`). Waiting
+requests start in the order repairs, `implementing` or `reviewing` items,
+`ready` items by the time they became ready, then the rest by creation.
+`Waiting(item)` gives the reason.
+
+A failed session (or `RecordFailure`) adds one to the failures in a row of
+its item and step, a completed one clears them, an interrupted one changes
+nothing; at the second failure in a row the decision `session_failed` opens
+(`retry`, recommended: the step's failures go to zero; `abandon`), its
+evidence both reasons and both stream paths. An implementer or reviewer
+session asked for at `[items] max_sessions` returns `sched.ErrNotStarted`
+and opens `session_limit` (`continue`, recommended: the count starts again
+at the answer; `abandon`), its evidence each counted session's role,
+outcome and tokens. `abandon` goes through `items.Abandon`. Each session's
+growing count is added to its workspace's count for the local day; the
+first time a day's count reaches the limit, the workspace's thread gets the
+unread entry `daily limit reached: <count> of <limit> tokens`.
+
+**Pausing** is two flags, one per item and one per workspace; an item is
+held while either is set. A pause cancels the item's running step, ends its
+sessions as interrupted and calls the `OnPause` hooks; a resume calls the
+`OnResume` hooks and lets the step run again. Answers to `session_failed`
+and `session_limit` of a held item are kept and carried out at its
+release, in the order given.
+
+**Stopping.** The shutdown steps run in the order `inbox`, `hub watch`,
+`sessions` (stop the scheduler's passes and queue, interrupt every running
+session, wait for the steps), `scheduler` and `notify`.
 
 ## Work items and the inbox
 
@@ -176,7 +281,12 @@ workspace, one brief, by partial unique indexes), `entries(thread_id, seq,
 time, kind, text)` and `decisions` (options and evidence as JSON, the
 answer, whether it was carried out, the next attempt and the last
 reminder); the item service keeps `items` (the source as JSON, the parent,
-the thread). Thread ids, decision ids and item numbers come from
+the thread). The session service keeps `sessions` (role, model, step,
+outcome, reason, the four token counts, the hub token's id, never its
+value) and `session_reports`; the scheduler keeps `sched_failures`,
+`sched_ready`, `sched_decisions`, `sched_daily`, `sched_paused_items`,
+`sched_paused_workspaces` and `sched_held_answers`. Streams are files beside
+the store, under `streams/`. Thread ids, decision ids and item numbers come from
 `AUTOINCREMENT` and are never given twice; removing a workspace deletes its
 items and threads, and the entries and decisions go with their threads.
 
@@ -212,4 +322,10 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | a marker of an item (`paused`) | `(*item.Service).RegisterMarker(name, func(ctx, item.Item) bool)` |
 | an entry in a thread | `(*inbox.Inbox).Append(ctx, threadID, inbox.Entry{Kind, Text, Unread})`; `WorkspaceThread(ctx, slug)` and `BriefThread(ctx)` give the threads of no item; on `Daemon.Inbox()` |
 | a decision kind and its answers | `(*inbox.Inbox).RegisterKind(inbox.Kind{Name, Options})`, `AddOption(kind, option)`, `OnAnswer(kind, option, handler)`, then `Open(ctx, inbox.OpenRequest{…})` and `Close(ctx, id, reason)` |
+| the step of an item's state | `(*sched.Scheduler).RegisterStep(state, func(ctx, item.Item) error)`, on `Daemon.Scheduler()`; the context ends at a pause and at the stop |
+| ask for a session and wait for its end | `(*sched.Scheduler).RunSession(ctx, sched.Request{Spec: session.Spec{Item, Role, Step, Fork, Branch, Commit, Prompt, Inputs, Accept}, Class})` gives a `session.RunResult` (`Outcome` `completed`, `failed` or `interrupted`); `sched.ErrNotStarted` at the limit per item; `sched.ClassRepair` for a repair |
+| hold an item's sessions | `(*sched.Scheduler).RegisterGuard(name, guard)`; `Waiting(item)` gives what an item waits for |
+| a failure that was not a session's, or the decision opened directly | `(*sched.Scheduler).RecordFailure(ctx, item, step, reason, streamPath)`, `OpenSessionFailed(ctx, item, step, failures)` |
+| pausing | `(*sched.Scheduler).Paused(item)`, `OnPause(fn)`, `OnResume(fn)` |
+| run a command as the session user | `Daemon.Runner()`: from this package on it runs every command through the helper |
 | tell the person | `(*notify.Notifier).Notify(notify.Event{…})`, on `Daemon.Notifier()`; it returns at once |

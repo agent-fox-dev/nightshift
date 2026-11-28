@@ -16,9 +16,23 @@ configuration file; see [cli.md](cli.md) for its flags and environment.
 | `[hub] worker_token` | the worker token | none, required |
 | `[hub] approver_token` | the approver token | none, required |
 | `[notify] command` | the command that tells the person they are needed (see *Telling the person*) | none: nothing is run |
+| `[roles.planner] model` | the model the planner's `claude -p` runs | none, required |
+| `[roles.implementer] model` | the model the implementer's `claude -p` runs | none, required |
+| `[roles.reviewer] provider` | the reviewer's `agentkit-go` provider: `anthropic`, `openrouter` or `ollama` | none, required |
+| `[roles.reviewer] model` | the reviewer's model, a model id or a tier name | none, required |
+| `[sessions] user` | the operating-system user sessions, the gate and the health command run as (see *Sessions and their user*) | none |
+| `[sessions] unisolated` | `true`: run sessions as the daemon's user | `false` |
+| `[sessions] dir` | where the items' clones and the sessions' files are kept | `nightshift` in the session user's home directory; `~/.nightshift/work` without a user |
+| `[sessions] stall` | how long a session may write nothing before it is ended, a Go duration | `"30m"` |
+| `[sessions] max_tokens` | the tokens one session may use | `10000000` |
+| `[sessions] max_parallel` | the sessions that run at once, over all workspaces, 1 to 16 | `3` |
+| `[items] max_sessions` | the implementer and reviewer sessions of one item between two answers of the person, 2 to 100 | `12` |
+| `[limits] daily_tokens` | the daily token limit a workspace gets at its registration | `50000000` |
 
-A leading `~/` in `token_file`, `clones_dir` and `[store] path` is the home
-directory of the daemon's user. The parent directories of the store and the token file
+A leading `~/` in `token_file`, `clones_dir`, `[store] path` and
+`[sessions] dir` is the home directory of the daemon's user. With a session
+user and no `clones_dir` in the file, the workspaces' clones are kept in
+`<sessions.dir>/workspaces`, where that user can write. The parent directories of the store and the token file
 are created with mode `0700` where they do not exist.
 
 ```toml
@@ -31,7 +45,89 @@ path = "~/.nightshift/store.db"
 endpoint = "https://hub.example"
 worker_token = "parley_pat_<token_id>_<secret>"
 approver_token = "parley_pat_<token_id>_<secret>"
+
+[roles.planner]
+model = "opus"
+
+[roles.implementer]
+model = "sonnet"
+
+[roles.reviewer]
+provider = "anthropic"
+model = "opus"
+
+[sessions]
+user = "nightshift-agent"
 ```
+
+## Sessions and their user
+
+Every agent session (a planner's, an implementer's, a reviewer's), and the
+gate and the health command, which run code a session wrote, run as the
+operating-system user `[sessions] user`, not as the daemon's user, so that
+they cannot read the daemon's configuration, its client token or its store.
+The daemon starts each of them as
+`sudo -n -H -u <user> -- <path of nightshiftd> session-helper`, so the
+daemon's user must be allowed to run exactly that without a password, for
+example with this `sudoers` line:
+
+```
+nightshift ALL=(nightshift-agent) NOPASSWD: /usr/local/bin/nightshiftd session-helper
+```
+
+The helper gets the command, its directory and its variables on its
+standard input, never on a command line. The command's environment holds
+`HOME`, `USER`, `LOGNAME` and `PATH` as the helper has them, `PWD`, and the
+variables nightshift gives it, and nothing of the daemon's own environment.
+The items' clones (`<sessions.dir>/items/<N>/clone`) and the sessions'
+files belong to the session user.
+
+With `unisolated = true` and no `user`, sessions run as the daemon's user,
+through the same helper without `sudo`. The daemon then prints `warning:
+sessions run as the daemon's user and can read its credentials` at start,
+and the status reports `"isolation": "unisolated"`. A `user` wins over
+`unisolated = true`.
+
+`claude` must run as the session user: the planner and the implementer are
+`claude -p` sessions. The reviewer runs inside the helper through
+`agentkit-go`; its process is given the daemon's environment variables whose
+names begin with `ANTHROPIC_`, `OPENROUTER_` or `OLLAMA_`, and no others, so
+the provider's credential is one of those. A missing credential fails the
+review session with the provider's error; it is not checked at start.
+
+A session's git authenticates with a token nightshift mints for it on the
+item's fork (`git:write`, a reviewer's `git:read`), and revokes when the
+session ends. The hub lets a token grant only the scopes it holds by exact
+name, so the worker token must hold `git:read` beside `git:write` for
+reviews, and `tokens:manage` and `sessions:write` for every session.
+
+## Limits
+
+- **A session** writes nothing to its output for `[sessions] stall` and it
+  is ended, failed with the reason `stalled`. It reaches `[sessions]
+  max_tokens` and it is ended, failed with `token limit`. Its tokens are its
+  input, cache-creation and output tokens; cache reads are not counted.
+- **Parallel sessions**: at most `[sessions] max_parallel` run at once. When
+  more wait, repairs start first, then items in `implementing` or
+  `reviewing`, then `ready` items by the time they became ready, then the
+  others by their creation.
+- **Per item**: once an item has started `[items] max_sessions`
+  implementer and reviewer sessions (interrupted ones and ones that failed
+  at their start included, planners not) since the later of its move to
+  `ready` and the last answer to any of its decisions, no further one starts
+  and a `session_limit` decision asks the person (`continue` or `abandon`).
+- **Per workspace and day**: each workspace's input, cache-creation and
+  output tokens are counted per day of the daemon's time zone, as the
+  sessions report them, so a running session counts and one that crosses
+  midnight is split between the two days. At the workspace's daily limit
+  (`--daily-tokens` of `workspace add` and `workspace set`, by default
+  `[limits] daily_tokens`) no further session of it starts, except a
+  repair's, until the next midnight or until the limit is raised above the
+  count; running sessions finish. The workspace's thread gets one unread
+  entry `daily limit reached: <count> of <limit> tokens` per day.
+- A failed session is started once more; after the second failure in a row
+  of an item's step a `session_failed` decision asks the person (`retry` or
+  `abandon`).
 
 ## Telling the person
 
@@ -83,7 +179,9 @@ directories holding a `.git` directory) that belong to no registered
 workspace; anything else there is left as it is. Before git works in a kept
 clone, its `.git/config` is written anew and its hooks are removed, so that
 nothing a health command wrote into `.git` runs with the token. `git` and `sh` must be installed on
-the daemon's machine.
+the daemon's machine. git and the health command run as the session user,
+and the clone's directory is made and removed through the same helper, so
+it belongs to that user.
 
 `nightshift item import --spec` reads the spec package from a second clone,
 `clones_dir/<slug>.import`, brought to the hub's tip of the default branch.
@@ -125,6 +223,8 @@ listener, no store, no token file.
 | the file is not valid TOML | `config: <path>: <the decoder's error>` |
 | a key the daemon does not know | `config: unknown key "hub.endpont"` |
 | a required key is missing | `config: hub.endpoint is not set` (then `hub.worker_token`, `hub.approver_token`) |
+| a limit out of its range | `config: sessions.max_parallel must be between 1 and 16`, `config: items.max_sessions must be between 2 and 100` |
+| a limit not above zero | `config: sessions.stall must be greater than 0` (also `sessions.max_tokens`, `limits.daily_tokens`) |
 
 **`hub`** asks `GET <endpoint>/readyz` and fails unless it answers `200`
 within 10 seconds: `hub: connection refused`, `hub: readyz answered <status>`
@@ -144,6 +244,31 @@ or `hub: timeout`.
 
 Any other answer to these reads fails as `credentials: <worker|approver>
 token: <status> <error_type>`.
+
+**`roles`** fails with the first of:
+
+1. `roles: planner names no model` (then `implementer`, `reviewer`)
+2. `roles: reviewer names no provider`
+3. `roles: unknown provider "<name>"`: the provider, trimmed and in any
+   case, is none of `anthropic`, `openrouter` and `ollama`
+
+**`sessions`** asks these questions in order and fails at the first:
+
+1. `sessions: no user configured; set [sessions].user or [sessions].unisolated`
+2. `sessions: user "<name>" does not exist` (another failure of the lookup:
+   `sessions: cannot look up user "<name>": <error>`)
+3. `sessions: user "<name>" is the daemon's user`
+4. `sessions: cannot run as "<name>": <first line of the error>`: a probe
+   (`true`) run through `sudo` did not exit 0
+5. `sessions: user "<name>" can read <path>`: the configuration file, the
+   client token file and the store, in that order, tried with `test -r` as
+   that user; a file that does not exist yet counts as not readable
+6. `sessions: claude is not available to "<name>": <first line of the error>`:
+   `claude --version` as that user did not exit 0, or did not answer within
+   30 seconds (`…: timeout`)
+
+With `unisolated = true` and no user, only the last question is asked, as
+the daemon's user, and the warning line follows the checks.
 
 After the checks the daemon opens the store, writes the client token where
 none exists and listens. A failure there ends it the same way, with
