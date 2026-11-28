@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -35,6 +36,10 @@ import (
 // its retention, after the prune at start, unless Env.PruneInterval says
 // otherwise.
 const pruneInterval = time.Hour
+
+// streamPruneInterval is how often the streams of old sessions are
+// removed, after the removal at start.
+const streamPruneInterval = 24 * time.Hour
 
 // Env is what Run takes from the process, so that tests run the daemon in
 // the test process.
@@ -164,6 +169,7 @@ func Run(args []string, env Env) int {
 	// monitor probes while the hub is unreachable. Both loops, and any
 	// reload, run until the shutdown stops them, before the store closes.
 	d.prune(context.Background())
+	d.pruneStreams(context.Background())
 	d.removeStrayClones(context.Background())
 	d.startInbox()
 	d.startHubWatch()
@@ -176,6 +182,7 @@ func Run(args []string, env Env) int {
 	loops, stopLoops := context.WithCancel(context.Background())
 	var background sync.WaitGroup
 	background.Go(func() { d.pruneLoop(loops, orDefault(env.PruneInterval, pruneInterval)) })
+	background.Go(func() { d.streamPruneLoop(loops, streamPruneInterval) })
 	background.Go(func() { d.hub.Monitor().Run(loops) })
 
 	streams, stopStreams := context.WithCancel(context.Background())
@@ -243,6 +250,12 @@ func (d *Daemon) open() error {
 		item.WithHub(d.hub), item.WithCheckout(item.HubCheckout(d.hub, d.workspaces, d.runner, d.cfg.ClonesDir)))
 	d.items.RegisterWith(d.workspaces)
 	d.items.Mount(d.api)
+	d.sessions = session.NewService(session.Deps{
+		Store: st, Log: log, Hub: d.hub, Items: d.items, Inbox: d.inbox, Users: d.users,
+		Roles: d.cfg.Roles, Dir: d.cfg.Sessions.Dir, Streams: filepath.Join(filepath.Dir(d.cfg.Store.Path), "streams"),
+		Stall: d.cfg.Sessions.Stall, Clock: d.clock(), Logger: d.stderr,
+	})
+	d.sessions.Mount(d.api)
 	return nil
 }
 
@@ -317,6 +330,29 @@ func (d *Daemon) prune(ctx context.Context) {
 	}
 }
 
+// pruneStreams removes the streams of the sessions that ended more than 30
+// days ago; a failure is reported and the daemon goes on, since the
+// streams are only kept longer.
+func (d *Daemon) pruneStreams(ctx context.Context) {
+	if err := d.sessions.PruneStreams(ctx); err != nil && ctx.Err() == nil {
+		fmt.Fprintf(d.stderr, "sessions: %v\n", err)
+	}
+}
+
+// streamPruneLoop prunes the streams every interval until ctx is done.
+func (d *Daemon) streamPruneLoop(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			d.pruneStreams(ctx)
+		}
+	}
+}
+
 // pruneLoop prunes the event log every interval until ctx is done.
 func (d *Daemon) pruneLoop(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
@@ -346,6 +382,7 @@ type Daemon struct {
 	workspaces *workspace.Service
 	inbox      *inbox.Inbox
 	items      *item.Service
+	sessions   *session.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
@@ -384,6 +421,9 @@ func (d *Daemon) Inbox() *inbox.Inbox { return d.inbox }
 // Items is the daemon's work items, which other packages move through
 // their states.
 func (d *Daemon) Items() *item.Service { return d.items }
+
+// Sessions runs the agent sessions of the work items.
+func (d *Daemon) Sessions() *session.Service { return d.sessions }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

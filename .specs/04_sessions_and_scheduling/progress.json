@@ -3,7 +3,7 @@
   "spec_id": "04",
   "spec_name": "sessions_and_scheduling",
   "schema_version": 3,
-  "updated_at": "2026-11-28T15:58:19Z",
+  "updated_at": "2026-11-28T16:19:13Z",
   "tasks": [
     {
       "id": 1,
@@ -191,7 +191,187 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/session:TestRun_RegistersTheSessionOnTheHubWithATokenOfTheFork",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/session:TestRun_BringsTheItemsCloneToTheForksBranch",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/session:TestRun_CompletesWithTheResultFileOnceAccepted",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            },
+            {
+              "test": "./internal/session:TestParseVerdict_TakesTheObjectOfTheLastMessage",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./internal/session:TestRun_FailsWithTheReason",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            },
+            {
+              "test": "./internal/session:TestParseVerdict_TakesTheObjectOfTheLastMessage",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.6",
+          "tests": [
+            {
+              "test": "./internal/session:TestRun_ReportsTheSessionsEndToTheHub",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            },
+            {
+              "test": "./internal/session:TestFlushReports_SendsWhatTheHubDidNotTakeOnce",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.7",
+          "tests": [
+            {
+              "test": "./internal/session:TestRun_KeepsTheStreamAndServesIt",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            },
+            {
+              "test": "./internal/session:TestLog_ServesTheLinesSoFarOfARunningSession",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            },
+            {
+              "test": "./internal/session:TestPruneStreams_RemovesTheStreamsOfSessionsEndedOver30DaysAgo",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.8",
+          "tests": [
+            {
+              "test": "./internal/session:TestLog_RefusesAnUnknownSessionOrARemovedStream",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            },
+            {
+              "test": "./internal/cli:TestSessionLog_PrintsTheStreamOrTheRefusal",
+              "failed": {
+                "at": "2026-11-28T16:12:21Z",
+                "tree": "1ca894ad4240023ea953765c01715d6f78e25aec"
+              },
+              "passed": {
+                "at": "2026-11-28T16:19:10Z",
+                "tree": "ae82c56582b1ecb68500d8e37d7c02227b262b51"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,

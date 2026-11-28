@@ -212,3 +212,50 @@ func TestClient_KeepsTheErrorDetails(t *testing.T) {
 		}
 	}
 }
+
+func TestClient_RecordsASessionAndItsToken(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo--i7", Kind: "fork"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+	const id = "6f1c2a4e-9b3d-4c7a-8e2f-0a1b2c3d4e5f"
+
+	s, err := c.CreateSession(ctx, hub.NewSession{ID: id, WorkspaceSlug: "demo", Archetype: "implementer", Model: "m", Metadata: map[string]any{"item": 7}})
+	if err != nil || s.ID != id || s.Status != "active" {
+		t.Fatalf("CreateSession = %+v, %v; want the active session %s", s, err, id)
+	}
+	tok, err := c.MintWorkspaceToken(ctx, "demo--i7", hub.NewToken{Name: "session " + id, Permissions: []string{"git:write"}, Expires: 30})
+	if err != nil {
+		t.Fatalf("MintWorkspaceToken: %v", err)
+	}
+	if got := h.MintedTokens(); len(got) != 1 || got[0].PAT() != tok.Secret || got[0].ID != tok.TokenID || got[0].Workspace != "demo--i7" {
+		t.Errorf("minted %+v, the client read %+v", got, tok)
+	}
+	if err := c.ReportUsage(ctx, id, hub.UsageRecord{ID: "u1", Model: "m", InputTokens: 3, OutputTokens: 2, CacheReadTokens: 1}); err != nil {
+		t.Fatalf("ReportUsage: %v", err)
+	}
+	if err := c.CompleteSession(ctx, id, hub.Completion{Status: "failed", ErrorMessage: "why", CacheCreationInputTokens: 4}); err != nil {
+		t.Fatalf("CompleteSession: %v", err)
+	}
+	if err := c.RevokeToken(ctx, tok.TokenID); err != nil {
+		t.Fatalf("RevokeToken: %v", err)
+	}
+	if u := h.Usage(id); len(u) != 1 || u[0] != (hubtest.Usage{ID: "u1", Model: "m", InputTokens: 3, OutputTokens: 2, CacheReadTokens: 1}) {
+		t.Errorf("usage = %+v", u)
+	}
+	if got, _ := h.Session(id); got.Status != "failed" || got.ErrorMessage != "why" || got.CacheCreationInputTokens != 4 {
+		t.Errorf("session = %+v, want failed with why and 4 cache-creation tokens", got)
+	}
+	if !h.MintedTokens()[0].Revoked {
+		t.Errorf("the token is not revoked")
+	}
+
+	err = c.ReportUsage(ctx, id, hub.UsageRecord{Model: "m"})
+	var he *hub.Error
+	if !errors.As(err, &he) || !he.Named("session_not_active") {
+		t.Errorf("usage after the end: %v, want 409 session_not_active", err)
+	}
+}

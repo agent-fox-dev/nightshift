@@ -4,6 +4,9 @@
 // /api/v1/user/tokens/{token_id} in the order Parley checks a request,
 // serves real git repositories over smart HTTP at /git/<org>/<slug>.git,
 // answers the workspace object and the sync of the workspaces it holds,
+// records agent sessions with their usage and complete, mints
+// workspace-bound tokens and revokes tokens, records each git push with its
+// credential and push options,
 // holds each workspace's landing policy behind GET and PUT
 // /api/v1/workspaces/{slug}/policy, answers the forge reads of the issues
 // it is given with their comments paged, and keeps a log of every request
@@ -59,6 +62,9 @@ type Token struct {
 	// with 403 token_bound; it stands for a hub that reports the binding
 	// only in the object's workspace member.
 	ReadsBound bool
+	// Expires is the lifetime in days a token was minted with, 0 for one
+	// that does not expire.
+	Expires int
 }
 
 // PAT is the token's text, as a client sends it.
@@ -94,6 +100,8 @@ type Hub struct {
 	policies   map[string]*policyState     // by workspace slug
 	workspaces map[string]*Workspace       // by slug
 	issues     map[string]map[int64]*Issue // by workspace slug and number
+	sess       sessionState
+	pushes     []Push
 }
 
 // New starts a fake hub on a loopback address and stops it when the test
@@ -161,6 +169,11 @@ func (h *Hub) serve(ln net.Listener) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /readyz", h.readyz)
 	mux.HandleFunc("GET /api/v1/user/tokens/{token_id}", h.userToken)
+	mux.HandleFunc(RouteRevokeToken, h.revokeToken)
+	mux.HandleFunc(RouteCreateSession, h.createSession)
+	mux.HandleFunc(RouteUsage, h.reportUsage)
+	mux.HandleFunc(RouteComplete, h.completeSession)
+	mux.HandleFunc(RouteMintToken, h.mintToken)
 	mux.HandleFunc("/git/", h.gitEndpoint)
 	mux.HandleFunc("GET /api/v1/workspaces/{slug}", h.getWorkspace)
 	mux.HandleFunc("POST /api/v1/workspaces/{slug}/sync", h.syncWorkspace)

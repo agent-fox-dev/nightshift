@@ -408,3 +408,54 @@ func TestRun_UsageErrorsSendNoRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionLog_PrintsTheStreamOrTheRefusal(t *testing.T) {
+	t.Parallel()
+	const stream = "{\"type\":\"system\"}\n{\"type\":\"result\",\"is_error\":false}\n"
+	const id = "6f1c2a4e-9b3d-4c7a-8e2f-0a1b2c3d4e5f"
+	tests := []struct {
+		name           string
+		status         int
+		body           string
+		args           []string
+		code           int
+		stdout, stderr string
+	}{
+		{"the stream", http.StatusOK, stream, []string{"session", "log", id}, 0, stream, ""},
+		{"the stream with --json", http.StatusOK, stream, []string{"session", "log", id, "--json"}, 0, stream, ""},
+		{"an unknown session", http.StatusNotFound, `{"error_type":"not_found","message":"no session ` + id + `"}`,
+			[]string{"session", "log", id}, 1, "", "no session " + id + "\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			d := newFakeDaemon(t, tt.status, tt.body)
+			c := newClient(t)
+			c.vars["NIGHTSHIFT_ADDR"] = d.addr()
+
+			code, stdout, stderr := c.run(tt.args...)
+
+			if code != tt.code || stdout != tt.stdout || stderr != tt.stderr {
+				t.Errorf("exit code, stdout, stderr = %d, %q, %q; want %d, %q, %q", code, stdout, stderr, tt.code, tt.stdout, tt.stderr)
+			}
+			if got := d.seen(); len(got) != 1 || got[0].method != http.MethodGet || got[0].path != "/api/v1/sessions/"+id+"/log" {
+				t.Errorf("the daemon saw %v, want GET /api/v1/sessions/%s/log", got, id)
+			}
+		})
+	}
+	t.Run("no session id", func(t *testing.T) {
+		t.Parallel()
+		d := newFakeDaemon(t, http.StatusOK, stream)
+		c := newClient(t)
+		c.vars["NIGHTSHIFT_ADDR"] = d.addr()
+
+		code, stdout, stderr := c.run("session", "log")
+
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: nightshift session log") {
+			t.Errorf("exit code, stdout, stderr = %d, %q, %q; want 2, nothing and the usage of session log", code, stdout, stderr)
+		}
+		if got := d.seen(); len(got) != 0 {
+			t.Errorf("the daemon saw %v, want no request", got)
+		}
+	})
+}
