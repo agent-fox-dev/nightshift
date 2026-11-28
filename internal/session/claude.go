@@ -215,7 +215,7 @@ func (r *run) runClaude(ctx context.Context) (outcome, reason string) {
 	if err != nil {
 		return Failed, r.reasonOf(err)
 	}
-	st, err := s.follow(p, r.id)
+	st, err := s.follow(p, r.id, r.observe)
 	if err != nil {
 		return Failed, r.reasonOf(err)
 	}

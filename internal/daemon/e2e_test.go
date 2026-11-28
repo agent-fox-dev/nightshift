@@ -27,6 +27,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/policy"
+	"github.com/agent-fox-dev/nightshift/internal/session"
 )
 
 // startTimeout bounds how long startDaemon waits for the daemon to listen
@@ -1121,5 +1122,18 @@ func TestDaemon_CallsTheStepOfAnItemsState(t *testing.T) {
 		}
 	case <-time.After(startTimeout):
 		t.Fatalf("the step of the state new was not called for the new item within %v", startTimeout)
+	}
+}
+
+func TestDaemon_ReportsTheTokensAWorkspaceUsedToday(t *testing.T) {
+	t.Parallel()
+	w := withWorkspace(t, "demo")
+	r := startDaemon(t, w.files, daemon.Env{})
+	registerWorkspace(t, r, "demo")
+
+	r.d.Scheduler().ObserveUsage(session.UsageChange{Item: 1, Workspace: "demo", Role: session.RoleImplementer, Tokens: 1234, Delta: 1234})
+
+	if code, stdout, stderr := r.status(); code != 0 || !strings.HasSuffix(stdout, "\nworkspace demo: green, 1234 tokens today\n") {
+		t.Errorf("nightshift status = %d %q (stderr %q), want demo's line with 1234 tokens today", code, stdout, stderr)
 	}
 }

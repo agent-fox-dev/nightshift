@@ -9,6 +9,8 @@ package sched
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -16,11 +18,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/store"
 )
 
 // Runner runs a session until it ends; *session.Service is one.
@@ -28,10 +32,11 @@ type Runner interface {
 	Run(ctx context.Context, spec session.Spec) (session.RunResult, error)
 }
 
-// Items reads the work items; *item.Service is one.
+// Items reads the work items and abandons one; *item.Service is one.
 type Items interface {
 	List(ctx context.Context, f item.Filter) ([]item.Item, error)
 	Get(ctx context.Context, number int64) (item.Item, error)
+	Abandon(ctx context.Context, number int64, reason string) (item.Item, error)
 }
 
 // Hub says whether the hub can be used with a credential; *hub.Client is
@@ -64,13 +69,24 @@ const DefaultInterval = time.Second
 type Config struct {
 	// Log is the event log: the failures are written in its transactions,
 	// and its events wake the passes.
-	Log    *event.Log
+	Log *event.Log
+	// Store is the store of the log, which the scheduler's reads go to.
+	Store  *store.Store
 	Items  Items
 	Inbox  *inbox.Inbox
 	Runner Runner
 	// Hub, when set, holds every start while it is not available for the
 	// worker credential.
 	Hub Hub
+	// History, when set, gives the sessions each item started, which the
+	// limit per item counts.
+	History History
+	// MaxSessions is items.max_sessions; below 1 is
+	// config.DefaultMaxSessions.
+	MaxSessions int
+	// Workspaces, when set, gives each workspace's daily limit, which
+	// holds the sessions of its items once the day's count reached it.
+	Workspaces Workspaces
 	// MaxParallel is sessions.max_parallel; below 1 is 1.
 	MaxParallel int
 	// Interval is how often a pass runs when nothing woke one; zero is
@@ -96,7 +112,8 @@ type namedGuard struct {
 // Scheduler calls the items' steps and runs their sessions. Its methods
 // are safe for concurrent use.
 type Scheduler struct {
-	c Config
+	c  Config
+	db *sql.DB
 	// base is the context of the steps, ended when Run ends; steps counts
 	// the goroutines that run them and the flush.
 	base  context.Context
@@ -122,16 +139,26 @@ type Scheduler struct {
 	queue   []*request
 	running int
 	seq     int64
+	// limiting makes the checks of the limit per item run one at a time,
+	// so that one session_limit decision opens however often an item asks.
+	limiting sync.Mutex
 }
 
-// New returns a scheduler working with c, and declares the decision kind
-// session_failed in c.Inbox.
+// New returns a scheduler working with c. It declares the decision kinds
+// session_failed and session_limit in c.Inbox, with the handlers of their
+// answers.
 func New(c Config) (*Scheduler, error) {
+	if c.Store == nil {
+		return nil, errors.New("the scheduler needs a store")
+	}
 	if c.MaxParallel < 1 {
 		c.MaxParallel = 1
 	}
 	if c.Interval <= 0 {
 		c.Interval = DefaultInterval
+	}
+	if c.MaxSessions < 1 {
+		c.MaxSessions = config.DefaultMaxSessions
 	}
 	if c.Clock == nil {
 		c.Clock = time.Now
@@ -139,14 +166,17 @@ func New(c Config) (*Scheduler, error) {
 	if c.Logger == nil {
 		c.Logger = io.Discard
 	}
-	if err := c.Inbox.RegisterKind(sessionFailedKind); err != nil {
-		return nil, err
+	for _, k := range []inbox.Kind{sessionFailedKind, sessionLimitKind} {
+		if err := c.Inbox.RegisterKind(k); err != nil {
+			return nil, err
+		}
 	}
 	base, stop := context.WithCancel(context.Background())
 	s := &Scheduler{
-		c: c, base: base, stop: stop, wake: make(chan struct{}, 1),
+		c: c, db: c.Store.DB(), base: base, stop: stop, wake: make(chan struct{}, 1),
 		stepFns: map[string]StepFunc{}, stepping: map[int64]context.CancelFunc{},
 	}
+	s.registerAnswers()
 	// The log is watched from here on, so that the daemon's readers of it
 	// are all subscribed once it serves.
 	s.sub = c.Log.SubscribeNow()

@@ -157,9 +157,79 @@ type Service struct {
 	db *sql.DB
 	// flushing makes the reports of the hub go out one sender at a time.
 	flushing sync.Mutex
-	// mu guards running, the sessions running for each item.
-	mu      sync.Mutex
-	running map[int64]map[*run]struct{}
+	// mu guards running, the sessions running for each item, and
+	// observer.
+	mu       sync.Mutex
+	running  map[int64]map[*run]struct{}
+	observer func(UsageChange)
+}
+
+// UsageChange is the growth of a running session's count of tokens, as
+// its stream reported it.
+type UsageChange struct {
+	Session   string
+	Item      int64
+	Workspace string
+	Role      string
+	// Tokens is the session's count so far, Delta what it grew by since
+	// the change before.
+	Tokens int64
+	Delta  int64
+}
+
+// ObserveUsage makes fn be called with every growth of a running
+// session's count, in the order of the session's stream, replacing the
+// observer set before; nil observes nothing.
+func (s *Service) ObserveUsage(fn func(UsageChange)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.observer = fn
+}
+
+// Record is a session as the store keeps it.
+type Record struct {
+	ID   string
+	Role string
+	Step string
+	// Outcome is Completed, Failed or Interrupted, or "running" while it
+	// runs.
+	Outcome   string
+	Reason    string
+	Tokens    int64
+	StartedAt time.Time
+}
+
+// Started returns the sessions of the item n of one of roles that started
+// at since or later, oldest first; no role is every role.
+func (s *Service) Started(ctx context.Context, n int64, since time.Time, roles ...string) ([]Record, error) {
+	query := `SELECT id, role, step, status, reason, input_tokens + cache_creation_tokens + output_tokens, started_at
+		FROM sessions WHERE item = ? AND started_at >= ?`
+	args := []any{n, since.UnixNano()}
+	if len(roles) > 0 {
+		query += ` AND role IN (?` + strings.Repeat(", ?", len(roles)-1) + `)`
+		for _, role := range roles {
+			args = append(args, role)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY started_at, rowid`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("the sessions of item %d: %w", n, err)
+	}
+	defer rows.Close()
+	var out []Record
+	for rows.Next() {
+		var rec Record
+		var started int64
+		if err := rows.Scan(&rec.ID, &rec.Role, &rec.Step, &rec.Outcome, &rec.Reason, &rec.Tokens, &started); err != nil {
+			return nil, fmt.Errorf("the sessions of item %d: %w", n, err)
+		}
+		rec.StartedAt = time.Unix(0, started).UTC()
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("the sessions of item %d: %w", n, err)
+	}
+	return out, nil
 }
 
 // NewService returns a service running sessions with d.
@@ -239,7 +309,9 @@ type run struct {
 	runDir     string
 	prompt     string
 	usage      Usage
-	res        RunResult
+	// observed is the count the observer was last given.
+	observed int64
+	res      RunResult
 	// cancel ends the session's context, and done is closed once the
 	// session has ended and its end is recorded.
 	cancel context.CancelFunc
@@ -406,6 +478,23 @@ func (r *run) start(ctx context.Context) error {
 		r.rowWritten = true
 		return nil
 	})
+}
+
+// observe hands the observer the growth of the session's count to u. It
+// is called from the one goroutine that reads the session's stream.
+func (r *run) observe(u Usage) {
+	tokens := u.Tokens()
+	if tokens <= r.observed {
+		return
+	}
+	delta := tokens - r.observed
+	r.observed = tokens
+	r.s.mu.Lock()
+	fn := r.s.observer
+	r.s.mu.Unlock()
+	if fn != nil {
+		fn(UsageChange{Session: r.id, Item: r.spec.Item, Workspace: r.item.Workspace, Role: r.spec.Role, Tokens: tokens, Delta: delta})
+	}
 }
 
 // work runs the session's process and decides its outcome.

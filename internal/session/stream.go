@@ -123,8 +123,9 @@ func (st *streamState) take(line []byte) {
 // stream as it arrives and its standard error to the file beside it, and
 // returns, once p has ended, what the output said. It ends p when it
 // writes nothing for the stall time, or when its count reaches the token
-// limit.
-func (s *Service) follow(p *Process, id string) (*streamState, error) {
+// limit. observe is given the session's count after every line of its
+// standard output, from one goroutine.
+func (s *Service) follow(p *Process, id string, observe func(Usage)) (*streamState, error) {
 	defer p.Stdout().Close()
 	defer p.Stderr().Close()
 	st := &streamState{messages: map[string]Usage{}}
@@ -164,7 +165,9 @@ func (s *Service) follow(p *Process, id string) (*streamState, error) {
 				mu.Lock()
 				st.take(line)
 				over := st.overLimit(s.d.MaxTokens)
+				u := st.usage()
 				mu.Unlock()
+				observe(u)
 				if over {
 					p.End()
 				}

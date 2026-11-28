@@ -23,6 +23,30 @@ func init() {
 			failed_at INTEGER NOT NULL
 		)`,
 		`CREATE INDEX sched_failures_step ON sched_failures (item, step, seq)`,
+		// The time each item last became ready, which its limit per item
+		// counts from beside the answers to its decisions.
+		`CREATE TABLE sched_ready (
+			item INTEGER PRIMARY KEY,
+			ready_at INTEGER NOT NULL
+		)`,
+		// The step of each session_failed decision, and whether its retry
+		// was carried out, so that a second call of the handler changes
+		// nothing.
+		`CREATE TABLE sched_decisions (
+			decision INTEGER PRIMARY KEY,
+			item INTEGER NOT NULL,
+			step TEXT NOT NULL,
+			carried_out INTEGER NOT NULL DEFAULT 0
+		)`,
+		// Each workspace's count of tokens per local day, and whether the
+		// day's "daily limit reached" entry was written.
+		`CREATE TABLE sched_daily (
+			workspace TEXT NOT NULL,
+			day TEXT NOT NULL,
+			tokens INTEGER NOT NULL DEFAULT 0,
+			reached INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (workspace, day)
+		)`,
 	)
 }
 
@@ -141,7 +165,7 @@ func (s *Scheduler) OpenSessionFailed(ctx context.Context, n int64, step string,
 			evidence = append(evidence, inbox.Evidence{Label: fmt.Sprintf("stream of failure %d", i+1), Text: f.StreamPath})
 		}
 	}
-	return s.c.Inbox.Open(ctx, inbox.OpenRequest{
+	d, err := s.c.Inbox.Open(ctx, inbox.OpenRequest{
 		Kind:        KindSessionFailed,
 		Thread:      it.Thread,
 		Question:    fmt.Sprintf("The step %s of item %d failed %d times in a row. Start it again?", step, n, len(failures)),
@@ -149,4 +173,14 @@ func (s *Scheduler) OpenSessionFailed(ctx context.Context, n int64, step string,
 		Recommended: "retry",
 		Blocks:      fmt.Sprintf("the step %s of item %d", step, n),
 	})
+	if err != nil {
+		return inbox.Decision{}, err
+	}
+	// The answer retry starts this step again; were the step not recorded,
+	// it would start every step of the item again.
+	err = s.c.Log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO sched_decisions (decision, item, step) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, d.ID, n, step)
+		return err
+	})
+	return d, err
 }

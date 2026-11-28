@@ -3,7 +3,7 @@
   "spec_id": "04",
   "spec_name": "sessions_and_scheduling",
   "schema_version": 3,
-  "updated_at": "2026-11-28T17:02:17Z",
+  "updated_at": "2026-11-28T17:19:24Z",
   "tasks": [
     {
       "id": 1,
@@ -673,7 +673,160 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.5",
+          "tests": [
+            {
+              "test": "./internal/sched:TestAnswer_CarriesOutTheSchedulersDecisions/session_failed_answered_retry",
+              "failed": {
+                "at": "2026-11-28T17:14:13Z",
+                "tree": "3482d8a3a7080416a66fc4b93b8708723f03e9c7"
+              },
+              "passed": {
+                "at": "2026-11-28T17:19:18Z",
+                "tree": "b7f0cdc614fed5d9f695944e3da2088c0adb9d16"
+              }
+            },
+            {
+              "test": "./internal/sched:TestAnswer_CarriesOutTheSchedulersDecisions/session_limit_answered_continue",
+              "failed": {
+                "at": "2026-11-28T17:14:13Z",
+                "tree": "3482d8a3a7080416a66fc4b93b8708723f03e9c7"
+              },
+              "passed": {
+                "at": "2026-11-28T17:19:18Z",
+                "tree": "b7f0cdc614fed5d9f695944e3da2088c0adb9d16"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.6",
+          "tests": [
+            {
+              "test": "./internal/sched:TestRunSession_RefusesASessionAtTheLimitPerItem",
+              "failed": {
+                "at": "2026-11-28T17:14:13Z",
+                "tree": "3482d8a3a7080416a66fc4b93b8708723f03e9c7"
+              },
+              "passed": {
+                "at": "2026-11-28T17:19:18Z",
+                "tree": "b7f0cdc614fed5d9f695944e3da2088c0adb9d16"
+              }
+            },
+            {
+              "test": "./internal/session:TestStarted_ListsTheSessionsAnItemStarted",
+              "failed": {
+                "at": "2026-11-28T17:14:13Z",
+                "tree": "3482d8a3a7080416a66fc4b93b8708723f03e9c7"
+              },
+              "passed": {
+                "at": "2026-11-28T17:19:18Z",
+                "tree": "b7f0cdc614fed5d9f695944e3da2088c0adb9d16"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.7",
+          "tests": [
+            {
+              "test": "./internal/sched:TestAnswer_CarriesOutTheSchedulersDecisions/session_failed_answered_abandon",
+              "failed": {
+                "at": "2026-11-28T17:14:13Z",
+                "tree": "3482d8a3a7080416a66fc4b93b8708723f03e9c7"
+              },
+              "passed": {
+                "at": "2026-11-28T17:19:18Z",
+                "tree": "b7f0cdc614fed5d9f695944e3da2088c0adb9d16"
+              }
+            },
+            {
+              "test": "./internal/sched:TestAnswer_CarriesOutTheSchedulersDecisions/session_limit_answered_abandon",
+              "failed": {
+                "at": "2026-11-28T17:14:13Z",
+                "tree": "3482d8a3a7080416a66fc4b93b8708723f03e9c7"
+              },
+              "passed": {
+                "at": "2026-11-28T17:19:18Z",
+                "tree": "b7f0cdc614fed5d9f695944e3da2088c0adb9d16"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.6",
+          "tests": [
+            {
+              "test": "./internal/sched:TestObserveUsage_CountsAWorkspacesTokensByLocalDay",
+              "failed": {
+                "at": "2026-11-28T17:14:13Z",
+                "tree": "3482d8a3a7080416a66fc4b93b8708723f03e9c7"
+              },
+              "passed": {
+                "at": "2026-11-28T17:19:18Z",
+                "tree": "b7f0cdc614fed5d9f695944e3da2088c0adb9d16"
+              }
+            },
+            {
+              "test": "./internal/session:TestRun_HandsEachGrowthOfItsCountToTheObserver",
+              "failed": {
+                "at": "2026-11-28T17:14:13Z",
+                "tree": "3482d8a3a7080416a66fc4b93b8708723f03e9c7"
+              },
+              "passed": {
+                "at": "2026-11-28T17:19:18Z",
+                "tree": "b7f0cdc614fed5d9f695944e3da2088c0adb9d16"
+              }
+            },
+            {
+              "test": "./internal/daemon:TestDaemon_ReportsTheTokensAWorkspaceUsedToday",
+              "failed": {
+                "at": "2026-11-28T17:14:13Z",
+                "tree": "3482d8a3a7080416a66fc4b93b8708723f03e9c7"
+              },
+              "passed": {
+                "at": "2026-11-28T17:19:18Z",
+                "tree": "b7f0cdc614fed5d9f695944e3da2088c0adb9d16"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.7",
+          "tests": [
+            {
+              "test": "./internal/sched:TestRunSession_HoldsAWorkspacesSessionsAtItsDailyLimit",
+              "failed": {
+                "at": "2026-11-28T17:14:13Z",
+                "tree": "3482d8a3a7080416a66fc4b93b8708723f03e9c7"
+              },
+              "passed": {
+                "at": "2026-11-28T17:19:18Z",
+                "tree": "b7f0cdc614fed5d9f695944e3da2088c0adb9d16"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.8",
+          "tests": [
+            {
+              "test": "./internal/sched:TestObserveUsage_WritesTheDailyLimitReachedOncePerDay",
+              "failed": {
+                "at": "2026-11-28T17:14:13Z",
+                "tree": "3482d8a3a7080416a66fc4b93b8708723f03e9c7"
+              },
+              "passed": {
+                "at": "2026-11-28T17:19:18Z",
+                "tree": "b7f0cdc614fed5d9f695944e3da2088c0adb9d16"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 6,

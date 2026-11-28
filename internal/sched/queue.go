@@ -29,8 +29,8 @@ type Request struct {
 	Class Class
 }
 
-// ErrNotStarted is the error of a request that a start check refused
-// rather than held.
+// ErrNotStarted is the error of a request that was refused rather than
+// held: one at its item's limit of sessions, or one a start check failed.
 var ErrNotStarted = errors.New("the session was not started")
 
 // The ranks of the start order, first to last.
@@ -86,9 +86,14 @@ type startCheck func(ctx context.Context, r *request, it item.Item) (wait string
 // RunSession asks for the session req, waits for its turn, runs it and
 // returns how it ended; a failed or completed session counts for its
 // item's step. A request whose ctx ends before it started returns ctx's
-// error and takes no place.
+// error and takes no place. An implementer or reviewer session of an item
+// at its limit of sessions is not started: RunSession returns
+// ErrNotStarted, and a session_limit decision asks the person.
 func (s *Scheduler) RunSession(ctx context.Context, req Request) (session.RunResult, error) {
 	if err := ctx.Err(); err != nil {
+		return session.RunResult{}, err
+	}
+	if err := s.checkSessionLimit(ctx, req.Spec); err != nil {
 		return session.RunResult{}, err
 	}
 	s.mu.Lock()
@@ -198,9 +203,10 @@ func (s *Scheduler) startRequests(ctx context.Context, items map[int64]item.Item
 }
 
 // checks are the start checks a request passes before it takes a place,
-// in order: no open decision of its item, then the guards; s.mu is held.
+// in order: no open decision of its item, its workspace's daily limit,
+// then the guards; s.mu is held.
 func (s *Scheduler) checks() []startCheck {
-	checks := []startCheck{waitsOnDecision}
+	checks := []startCheck{waitsOnDecision, s.dailyLimitCheck}
 	for _, g := range s.guards {
 		checks = append(checks, guardCheck(g))
 	}

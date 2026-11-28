@@ -20,6 +20,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
@@ -93,27 +94,38 @@ type hubStub struct{ unavailable atomic.Bool }
 
 func (h *hubStub) Available(hub.Credential) bool { return !h.unavailable.Load() }
 
-// fakeSession is one call of the fake runner's Run.
+// fakeSession is one call of the fake runner's Run, and its record as
+// the session service would keep it.
 type fakeSession struct {
-	spec session.Spec
-	ctx  context.Context
-	end  chan session.RunResult
+	spec   session.Spec
+	ctx    context.Context
+	end    chan session.RunResult
+	record session.Record
 }
 
 // fakeRunner runs sessions as the test says: a scripted result is
 // returned at once, in order; once the script is used up a session runs
-// until the test ends it or its context ends.
+// until the test ends it or its context ends. It keeps the history of the
+// sessions it ran, started at the time of its clock, and hands the tokens
+// of a result to observe, when set, before it returns, as the session
+// service hands its observer the tokens it read.
 type fakeRunner struct {
+	clock      func() time.Time
 	mu         sync.Mutex
 	script     []session.RunResult
 	sessions   []*fakeSession
 	running    int
 	maxRunning int
+	observe    func(session.UsageChange)
+	// workspaces is the workspace of each item, for observe.
+	workspaces map[int64]string
 }
 
 func (r *fakeRunner) Run(ctx context.Context, spec session.Spec) (session.RunResult, error) {
 	r.mu.Lock()
 	s := &fakeSession{spec: spec, ctx: ctx, end: make(chan session.RunResult, 1)}
+	s.record = session.Record{ID: fmt.Sprintf("session-%d", len(r.sessions)+1), Role: spec.Role, Step: spec.Step,
+		Outcome: "running", StartedAt: r.clock()}
 	r.sessions = append(r.sessions, s)
 	r.running++
 	r.maxRunning = max(r.maxRunning, r.running)
@@ -122,21 +134,41 @@ func (r *fakeRunner) Run(ctx context.Context, spec session.Spec) (session.RunRes
 		scripted = &r.script[0]
 		r.script = r.script[1:]
 	}
+	observe, ws := r.observe, r.workspaces[spec.Item]
 	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		r.running--
-		r.mu.Unlock()
-	}()
+	var res session.RunResult
 	if scripted != nil {
-		return *scripted, nil
+		res = *scripted
+	} else {
+		select {
+		case res = <-s.end:
+		case <-ctx.Done():
+			res = session.RunResult{Outcome: session.Interrupted, Reason: "interrupted"}
+		}
 	}
-	select {
-	case res := <-s.end:
-		return res, nil
-	case <-ctx.Done():
-		return session.RunResult{Outcome: session.Interrupted, Reason: "interrupted"}, nil
+	if observe != nil && res.Tokens > 0 {
+		observe(session.UsageChange{Session: s.record.ID, Item: spec.Item, Workspace: ws, Role: spec.Role,
+			Tokens: res.Tokens, Delta: res.Tokens})
 	}
+	r.mu.Lock()
+	r.running--
+	s.record.Outcome, s.record.Reason, s.record.Tokens = res.Outcome, res.Reason, res.Tokens
+	r.mu.Unlock()
+	return res, nil
+}
+
+// Started is the history of the sessions the runner ran for the item n
+// since that time, of one of roles.
+func (r *fakeRunner) Started(_ context.Context, n int64, since time.Time, roles ...string) ([]session.Record, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []session.Record
+	for _, s := range r.sessions {
+		if s.spec.Item == n && !s.record.StartedAt.Before(since) && (len(roles) == 0 || slices.Contains(roles, s.spec.Role)) {
+			out = append(out, s.record)
+		}
+	}
+	return out, nil
 }
 
 // started is the items of the sessions the runner was called for, in
@@ -181,11 +213,35 @@ func (r *fakeRunner) peak() int {
 	return r.maxRunning
 }
 
-// fixture is a scheduler over a fake runner and a hub stub, with a real
-// item service and inbox over a copy of the store template, the workspace
-// demo registered and the inbox's routes mounted.
+// limits is the daily limit of each workspace, as the test sets it, in
+// the stead of the workspace service.
+type limits struct {
+	mu    sync.Mutex
+	daily map[string]int64
+}
+
+func (l *limits) Get(_ context.Context, slug string) (workspace.Workspace, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return workspace.Workspace{Slug: slug, DailyTokens: l.daily[slug]}, nil
+}
+
+func (l *limits) set(slug string, n int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.daily == nil {
+		l.daily = map[string]int64{}
+	}
+	l.daily[slug] = n
+}
+
+// fixture is a scheduler over a fake runner, its history and a hub stub,
+// with a real item service and inbox over a copy of the store template,
+// the workspaces demo and other registered and the inbox's routes
+// mounted. The scheduler is told when an item becomes ready.
 type fixture struct {
 	clock  *clock
+	store  *store.Store
 	log    *event.Log
 	inbox  *inbox.Inbox
 	items  *item.Service
@@ -196,16 +252,24 @@ type fixture struct {
 	sched  *sched.Scheduler
 }
 
-func newFixture(t *testing.T, maxParallel int) *fixture {
+// newFixture is a fixture over a copy of the store template whose
+// scheduler runs maxParallel sessions at once, its configuration changed
+// by opts.
+func newFixture(t *testing.T, maxParallel int, opts ...func(*sched.Config)) *fixture {
 	t.Helper()
-	st := storetest.Open(t)
-	c := &clock{now: t0}
+	return newFixtureOn(t, storetest.Open(t), &clock{now: t0}, maxParallel, opts...)
+}
+
+// newFixtureOn is a fixture over the store st with the clock c.
+func newFixtureOn(t *testing.T, st *store.Store, c *clock, maxParallel int, opts ...func(*sched.Config)) *fixture {
+	t.Helper()
 	log, err := event.Open(st, c.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws := registered{"demo"}
-	f := &fixture{clock: c, log: log, runner: &fakeRunner{}, hub: &hubStub{}, logged: &syncBuffer{}}
+	ws := registered{"demo", "other"}
+	f := &fixture{clock: c, store: st, log: log, runner: &fakeRunner{clock: c.Now, workspaces: map[int64]string{}},
+		hub: &hubStub{}, logged: &syncBuffer{}}
 	f.inbox = inbox.New(st, log, c.Now, ws)
 	f.items = item.New(st, f.inbox, log, ws, c.Now, f.logged)
 	if err := f.inbox.RegisterKind(inbox.Kind{Name: "test", Options: []inbox.Option{{Key: "yes", Does: "goes on"}}}); err != nil {
@@ -218,13 +282,18 @@ func newFixture(t *testing.T, maxParallel int) *fixture {
 			t.Logf("the scheduler's log: %q", f.logged.String())
 		}
 	})
-	f.sched, err = sched.New(sched.Config{
-		Log: log, Items: f.items, Inbox: f.inbox, Runner: f.runner, Hub: f.hub,
+	cfg := sched.Config{
+		Log: log, Store: st, Items: f.items, Inbox: f.inbox, Runner: f.runner, Hub: f.hub, History: f.runner,
 		MaxParallel: maxParallel, Clock: c.Now, Logger: f.logged,
-	})
+	}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	f.sched, err = sched.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.sched.RegisterWith(f.items)
 	return f
 }
 
@@ -241,10 +310,20 @@ var walks = map[string][]string{
 // in creates an item in the workspace demo and walks it to state.
 func (f *fixture) in(t *testing.T, state string) item.Item {
 	t.Helper()
-	it, err := f.items.Create(context.Background(), item.NewItem{Workspace: "demo", Text: "an item in " + state})
+	return f.inWorkspace(t, "demo", state)
+}
+
+// inWorkspace creates an item in the workspace slug and walks it to
+// state.
+func (f *fixture) inWorkspace(t *testing.T, slug, state string) item.Item {
+	t.Helper()
+	it, err := f.items.Create(context.Background(), item.NewItem{Workspace: slug, Text: "an item in " + state})
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.runner.mu.Lock()
+	f.runner.workspaces[it.Number] = slug
+	f.runner.mu.Unlock()
 	f.walk(t, it.Number, state)
 	return f.get(t, it.Number)
 }
@@ -345,6 +424,22 @@ func evidenceText(d inbox.Decision) string {
 		fmt.Fprintf(&b, "%s: %s%s\n", e.Label, e.Text, e.URL)
 	}
 	return b.String()
+}
+
+// answer answers the decision id with option through the API, and has
+// the inbox carry the answer out.
+func (f *fixture) answer(t *testing.T, id int64, option string) {
+	t.Helper()
+	req := httptest.NewRequest("POST", fmt.Sprintf("/api/v1/decisions/%d/answer", id), strings.NewReader(`{"option": "`+option+`"}`))
+	req.Header.Set("Authorization", "Bearer "+clientToken)
+	rec := httptest.NewRecorder()
+	f.srv.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("POST /api/v1/decisions/%d/answer = %d %s", id, rec.Code, rec.Body)
+	}
+	if err := f.inbox.Dispatch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // waitFor fails the test unless cond becomes true within waitTimeout.

@@ -262,15 +262,22 @@ func (d *Daemon) open() error {
 	// An item that is abandoned or done keeps no session and no directory.
 	d.sessions.RegisterWith(d.items)
 	// The scheduler runs the sessions through the service, and resends at
-	// each pass the reports the hub has not taken.
+	// each pass the reports the hub has not taken. It counts an item's
+	// sessions in the service's history and each workspace's tokens of the
+	// day as the service observes them, which the workspaces report as
+	// their tokens used today.
 	d.sched, err = sched.New(sched.Config{
-		Log: log, Items: d.items, Inbox: d.inbox, Runner: d.sessions, Hub: d.hub,
+		Log: log, Store: st, Items: d.items, Inbox: d.inbox, Runner: d.sessions, Hub: d.hub,
+		History: d.sessions, MaxSessions: d.cfg.Items.MaxSessions, Workspaces: d.workspaces,
 		MaxParallel: d.cfg.Sessions.MaxParallel, Flush: d.sessions.FlushReports, Clock: d.clock(), Logger: d.stderr,
 	})
 	if err != nil {
 		st.Close()
 		return fmt.Errorf("scheduler: %w", err)
 	}
+	d.sched.RegisterWith(d.items)
+	d.sessions.ObserveUsage(d.sched.ObserveUsage)
+	d.workspaces.SetTokensUsed(d.sched.TokensToday)
 	return nil
 }
 

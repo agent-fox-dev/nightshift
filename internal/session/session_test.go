@@ -684,3 +684,88 @@ func TestProviderVars_KeepsOnlyTheProvidersVariables(t *testing.T) {
 		t.Errorf("ProviderVars = %v, want %v", got, want)
 	}
 }
+
+func TestRun_HandsEachGrowthOfItsCountToTheObserver(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	var mu sync.Mutex
+	var changes []session.UsageChange
+	f.svc.ObserveUsage(func(ch session.UsageChange) {
+		mu.Lock()
+		defer mu.Unlock()
+		changes = append(changes, ch)
+	})
+	f.claude.Script(t, emit(
+		assistantLine("m1", `{"input_tokens":600}`),
+		assistantLine("m1", `{"input_tokens":600}`),
+		`{"type":"system"}`,
+		assistantLine("m2", `{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":1000}`),
+	)+"\n"+completes)
+
+	res := f.run(t, f.spec(t, session.RoleImplementer))
+
+	if res.Outcome != session.Completed {
+		t.Fatalf("outcome = %s, %q; want completed", res.Outcome, res.Reason)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []session.UsageChange{
+		{Session: res.ID, Item: f.item.Number, Workspace: "demo", Role: session.RoleImplementer, Tokens: 600, Delta: 600},
+		{Session: res.ID, Item: f.item.Number, Workspace: "demo", Role: session.RoleImplementer, Tokens: 750, Delta: 150},
+	}
+	if !reflect.DeepEqual(changes, want) {
+		t.Errorf("the observer was given %+v, want %+v", changes, want)
+	}
+}
+
+func TestStarted_ListsTheSessionsAnItemStarted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.claude.Script(t, emit(assistantLine("m1", `{"input_tokens":70}`))+"\n"+completes)
+	first := f.run(t, f.spec(t, session.RoleImplementer))
+	f.clock.Set(t0.Add(time.Minute))
+	f.claude.Script(t, completes)
+	planner := f.run(t, f.spec(t, session.RolePlanner))
+	f.clock.Set(t0.Add(2 * time.Minute))
+	f.claude.Script(t, "echo broken >&2\nexit 3")
+	failed := f.run(t, f.spec(t, session.RoleImplementer))
+	other, otherFork := f.newItem(t)
+	spec := f.spec(t, session.RoleImplementer)
+	spec.Item, spec.Fork = other.Number, otherFork
+	f.run(t, spec)
+
+	for _, tc := range []struct {
+		name  string
+		since time.Time
+		roles []string
+		want  []session.Record
+	}{
+		{name: "every role since the first start", since: t0, want: []session.Record{
+			{ID: first.ID, Role: session.RoleImplementer, Step: "implement", Outcome: session.Completed, Tokens: 70, StartedAt: t0},
+			{ID: planner.ID, Role: session.RolePlanner, Step: "implement", Outcome: session.Completed, StartedAt: t0.Add(time.Minute)},
+			{ID: failed.ID, Role: session.RoleImplementer, Step: "implement", Outcome: session.Failed, Reason: "broken", StartedAt: t0.Add(2 * time.Minute)},
+		}},
+		{name: "the implementers and reviewers since the first start", since: t0,
+			roles: []string{session.RoleImplementer, session.RoleReviewer}, want: []session.Record{
+				{ID: first.ID, Role: session.RoleImplementer, Step: "implement", Outcome: session.Completed, Tokens: 70, StartedAt: t0},
+				{ID: failed.ID, Role: session.RoleImplementer, Step: "implement", Outcome: session.Failed, Reason: "broken", StartedAt: t0.Add(2 * time.Minute)},
+			}},
+		{name: "a session started at the time given is listed", since: t0.Add(time.Minute), want: []session.Record{
+			{ID: planner.ID, Role: session.RolePlanner, Step: "implement", Outcome: session.Completed, StartedAt: t0.Add(time.Minute)},
+			{ID: failed.ID, Role: session.RoleImplementer, Step: "implement", Outcome: session.Failed, Reason: "broken", StartedAt: t0.Add(2 * time.Minute)},
+		}},
+		{name: "none since", since: t0.Add(time.Hour), want: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := f.svc.Started(ctx, f.item.Number, tc.since, tc.roles...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Started = %+v,\nwant %+v", got, tc.want)
+			}
+		})
+	}
+}
