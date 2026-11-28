@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/daemon"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/policy"
 )
 
@@ -217,6 +219,29 @@ func (r *runningDaemon) appendEvents(t *testing.T, n int) {
 			t.Fatalf("Append: %v", err)
 		}
 	}
+}
+
+// request sends method path to the daemon's API with its client token and
+// returns the status and the JSON body.
+func (r *runningDaemon) request(t *testing.T, method, path string) (int, map[string]any) {
+	t.Helper()
+	token, err := os.ReadFile(r.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), method, "http://"+r.addr+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	return resp.StatusCode, body
 }
 
 // eventStream is an open response of GET /api/v1/events, whose event ids
@@ -613,5 +638,35 @@ func TestDaemon_ProtectsAPathShowsItAndUnprotectsIt(t *testing.T) {
 	code, stdout, stderr = r.nightshift("workspace", "unprotect", "demo", "nightshift-1")
 	if code != 1 || stdout != "" || stderr != "not a rule nightshift wrote\n" {
 		t.Errorf("a second unprotect = %d, stdout %q, stderr %q; want 1, nothing, \"not a rule nightshift wrote\\n\"", code, stdout, stderr)
+	}
+}
+
+func TestDaemon_KeepsAnUnreadThreadAcrossARestart(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	f := writeConfig(t, hubLines(h.URL(), worker, approver))
+	first := startDaemon(t, f, daemon.Env{})
+	brief, err := first.d.Inbox().BriefThread(t.Context())
+	if err != nil {
+		t.Fatalf("BriefThread: %v", err)
+	}
+	if _, err := first.d.Inbox().Append(t.Context(), brief.ID, inbox.Entry{Kind: "brief", Text: "nothing landed", Unread: true}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if code := first.stop(t); code != 0 {
+		t.Fatalf("the first daemon returned %d after SIGTERM, want 0", code)
+	}
+
+	second := startDaemon(t, f, daemon.Env{})
+	path := "/api/v1/threads/" + strconv.FormatInt(brief.ID, 10)
+	status, body := second.request(t, http.MethodGet, path)
+
+	entries, _ := body["entries"].([]any)
+	if status != http.StatusOK || body["unread"] != true || len(entries) != 1 || entries[0].(map[string]any)["text"] != "nothing landed" {
+		t.Errorf("after a restart GET %s answered %d %v, want the brief thread unread with its entry", path, status, body)
+	}
+	if status, body := second.request(t, http.MethodGet, "/api/v1/threads?view=unread"); status != http.StatusOK || len(body["items"].([]any)) != 0 {
+		t.Errorf("after the thread was opened, view=unread answered %d %v, want no thread", status, body)
 	}
 }
