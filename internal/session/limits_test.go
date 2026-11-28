@@ -18,9 +18,13 @@ func assistantLine(id, usage string) string {
 
 func TestRun_EndsASessionAtItsBounds(t *testing.T) {
 	t.Parallel()
-	// The stall time holds the helper's start on a loaded machine; the
-	// lines come four times as often.
-	const stall, maxTokens = 500 * time.Millisecond, 1000
+	// The stall time counts from the helper's start, which on a loaded
+	// machine (the whole suite runs packages in parallel) takes most of a
+	// second before the fake claude writes; the stall time is well above
+	// that, and the writing row's lines come more than ten times as often,
+	// so that no row depends on the scheduling of the processes. Only the
+	// stalling row waits for it.
+	const stall, maxTokens = 2 * time.Second, 1000
 	tests := []struct {
 		name, role, script string
 		turns              []sessiontest.Turn
@@ -35,7 +39,7 @@ func TestRun_EndsASessionAtItsBounds(t *testing.T) {
 			outcome: session.Failed, reason: "stalled", tokens: -1, pid: true},
 		{name: "a session that writes before each stall time",
 			script: `i=0
-while [ $i -lt 8 ]; do echo '{"type":"system"}'; sleep 0.125; i=$((i+1)); done
+while [ $i -lt 8 ]; do echo '{"type":"system"}'; sleep 0.15; i=$((i+1)); done
 ` + completes,
 			outcome: session.Completed, tokens: -1},
 		{name: "a session that reaches the token limit",

@@ -383,8 +383,11 @@ func TestDaemon_ClosesAStreamThatStopsReading(t *testing.T) {
 	}
 	t.Cleanup(func() { conn.Close() })
 	conn.(*net.TCPConn).SetReadBuffer(4096)
+	// The daemon's own readers of the log, such as the scheduler, are
+	// subscribed already.
+	own := r.d.Log().Subscribers()
 	fmt.Fprintf(conn, "GET /api/v1/events HTTP/1.1\r\nHost: nightshiftd\r\nAuthorization: Bearer %s\r\n\r\n", strings.TrimSpace(string(token)))
-	waitFor(t, "the stream to subscribe", func() bool { return r.d.Log().Subscribers() == 1 })
+	waitFor(t, "the stream to subscribe", func() bool { return r.d.Log().Subscribers() == own+1 })
 
 	big := strings.Repeat("x", 64<<10)
 	for range 2 * 256 {
@@ -392,8 +395,8 @@ func TestDaemon_ClosesAStreamThatStopsReading(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n := r.d.Log().Subscribers(); n != 0 {
-		t.Fatalf("Subscribers() = %d after the stalled client fell behind, want 0", n)
+	if n := r.d.Log().Subscribers(); n != own {
+		t.Fatalf("Subscribers() = %d after the stalled client fell behind, want the daemon's own %d", n, own)
 	}
 	// The stalled client does not hold up a stop, which still runs every
 	// shutdown step.

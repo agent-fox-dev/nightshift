@@ -1094,3 +1094,32 @@ func TestDaemon_NotesEachHubOutageOnceItHasLastedTheThreshold(t *testing.T) {
 		t.Errorf("the daemon returned %d during the outages", r.code)
 	}
 }
+
+func TestDaemon_CallsTheStepOfAnItemsState(t *testing.T) {
+	t.Parallel()
+	w := withWorkspace(t, "demo")
+	called := make(chan int64, 10)
+	r := startDaemon(t, w.files, daemon.Env{Wire: func(d *daemon.Daemon) {
+		d.Scheduler().RegisterStep(item.StateNew, func(_ context.Context, it item.Item) error {
+			select {
+			case called <- it.Number:
+			default:
+			}
+			return nil
+		})
+	}})
+	registerWorkspace(t, r, "demo")
+
+	if code, _, stderr := r.nightshift("item", "new", "demo", "--text", "Add a greeting endpoint"); code != 0 {
+		t.Fatalf("item new exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+
+	select {
+	case n := <-called:
+		if n != 1 {
+			t.Errorf("the step was called for item %d, want 1", n)
+		}
+	case <-time.After(startTimeout):
+		t.Fatalf("the step of the state new was not called for the new item within %v", startTimeout)
+	}
+}

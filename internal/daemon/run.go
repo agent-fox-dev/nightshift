@@ -27,6 +27,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
+	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
@@ -173,6 +174,7 @@ func Run(args []string, env Env) int {
 	d.removeStrayClones(context.Background())
 	d.startInbox()
 	d.startHubWatch()
+	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
 	// when it ends the commands still running.
 	d.OnShutdown("notify", func(context.Context) error {
@@ -259,6 +261,16 @@ func (d *Daemon) open() error {
 	d.sessions.Mount(d.api)
 	// An item that is abandoned or done keeps no session and no directory.
 	d.sessions.RegisterWith(d.items)
+	// The scheduler runs the sessions through the service, and resends at
+	// each pass the reports the hub has not taken.
+	d.sched, err = sched.New(sched.Config{
+		Log: log, Items: d.items, Inbox: d.inbox, Runner: d.sessions, Hub: d.hub,
+		MaxParallel: d.cfg.Sessions.MaxParallel, Flush: d.sessions.FlushReports, Clock: d.clock(), Logger: d.stderr,
+	})
+	if err != nil {
+		st.Close()
+		return fmt.Errorf("scheduler: %w", err)
+	}
 	return nil
 }
 
@@ -267,6 +279,12 @@ func (d *Daemon) open() error {
 // until the shutdown step inbox stops it, before the store closes. The
 // packages have registered their decision kinds and handlers by then.
 func (d *Daemon) startInbox() { d.runUntilShutdown("inbox", d.inbox.Run) }
+
+// startScheduler runs the scheduler's passes, which the API's listener is
+// open for, until the shutdown step "scheduler" stops them; the steps
+// still running are ended and waited for, before the notifier and the
+// store stop.
+func (d *Daemon) startScheduler() { d.runUntilShutdown("scheduler", d.sched.Run) }
 
 // startHubWatch runs the hub watch, which writes the hub's outage and a
 // refused token to the workspaces' threads, until the shutdown step
@@ -386,6 +404,7 @@ type Daemon struct {
 	inbox      *inbox.Inbox
 	items      *item.Service
 	sessions   *session.Service
+	sched      *sched.Scheduler
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
@@ -427,6 +446,11 @@ func (d *Daemon) Items() *item.Service { return d.items }
 
 // Sessions runs the agent sessions of the work items.
 func (d *Daemon) Sessions() *session.Service { return d.sessions }
+
+// Scheduler calls the items' steps and runs the sessions they ask for;
+// the packages that drive the items register their steps and start
+// guards with it.
+func (d *Daemon) Scheduler() *sched.Scheduler { return d.sched }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

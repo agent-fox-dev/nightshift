@@ -1,0 +1,152 @@
+package sched
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/store"
+)
+
+func init() {
+	// The failures in a row of each item's step, oldest first: a failure
+	// adds a row, a completed session of the step removes them.
+	store.Register("sched",
+		`CREATE TABLE sched_failures (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			item INTEGER NOT NULL,
+			step TEXT NOT NULL,
+			reason TEXT NOT NULL,
+			stream_path TEXT NOT NULL,
+			failed_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX sched_failures_step ON sched_failures (item, step, seq)`,
+	)
+}
+
+// KindSessionFailed is the decision opened when a step failed twice in a
+// row.
+const KindSessionFailed = "session_failed"
+
+// failuresToAsk is the number of failures in a row of a step that opens
+// a session_failed decision.
+const failuresToAsk = 2
+
+// sessionFailedKind is the kind session_failed with its options.
+var sessionFailedKind = inbox.Kind{Name: KindSessionFailed, Options: []inbox.Option{
+	{Key: "retry", Does: "start the step again"},
+	{Key: "abandon", Does: "end the item without landing"},
+}}
+
+// Failure is one failure of a step: why, and the stream of its session,
+// empty for a failure that was not a session's.
+type Failure struct {
+	Reason     string
+	StreamPath string
+}
+
+// count records how the session spec of an item's step ended: a failure
+// adds to the step's failures in a row, a completed session sets them to
+// zero, an interrupted one changes nothing. An error is written to the
+// log, since the session itself has ended either way.
+func (s *Scheduler) count(spec session.Spec, res session.RunResult) {
+	// The session has ended: what it leaves is recorded even when its
+	// caller has gone.
+	ctx := context.WithoutCancel(s.base)
+	var err error
+	switch res.Outcome {
+	case session.Failed:
+		err = s.RecordFailure(ctx, spec.Item, spec.Step, res.Reason, res.StreamPath)
+	case session.Completed:
+		err = s.ResetFailures(ctx, spec.Item, spec.Step)
+	}
+	if err != nil {
+		fmt.Fprintf(s.c.Logger, "item %d: counting the session's end of the step %s: %v\n", spec.Item, spec.Step, err)
+	}
+}
+
+// RecordFailure records a failure of the item n's step, such as a failed
+// gate, with its reason and the stream of its session, empty for none. At
+// the second failure in a row it opens a session_failed decision on the
+// item's thread, unless one is open for the item, so that no further step
+// of the item is called before the person answered.
+func (s *Scheduler) RecordFailure(ctx context.Context, n int64, step, reason, streamPath string) error {
+	var failures []Failure
+	err := s.c.Log.Tx(ctx, func(tx *event.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sched_failures (item, step, reason, stream_path, failed_at) VALUES (?, ?, ?, ?, ?)`,
+			n, step, reason, streamPath, s.c.Clock().UnixNano()); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT reason, stream_path FROM sched_failures WHERE item = ? AND step = ? ORDER BY seq`, n, step)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var f Failure
+			if err := rows.Scan(&f.Reason, &f.StreamPath); err != nil {
+				return err
+			}
+			failures = append(failures, f)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return err
+	}
+	if len(failures) < failuresToAsk {
+		return nil
+	}
+	open, err := s.c.Inbox.OpenDecisions(ctx, n)
+	if err != nil {
+		return err
+	}
+	for _, d := range open {
+		if d.Kind == KindSessionFailed {
+			return nil
+		}
+	}
+	_, err = s.OpenSessionFailed(ctx, n, step, failures[len(failures)-failuresToAsk:])
+	return err
+}
+
+// ResetFailures sets the count of the item n's step's failures in a row
+// to zero.
+func (s *Scheduler) ResetFailures(ctx context.Context, n int64, step string) error {
+	return s.c.Log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM sched_failures WHERE item = ? AND step = ?`, n, step)
+		return err
+	})
+}
+
+// OpenSessionFailed opens a session_failed decision on the item n's
+// thread for its step, recommending retry, with the reason and the stream
+// of each of failures as its evidence; a package that counts failures of
+// its own opens one with it.
+func (s *Scheduler) OpenSessionFailed(ctx context.Context, n int64, step string, failures []Failure) (inbox.Decision, error) {
+	it, err := s.c.Items.Get(ctx, n)
+	if err != nil {
+		return inbox.Decision{}, err
+	}
+	evidence := make([]inbox.Evidence, 0, 2*len(failures))
+	for i, f := range failures {
+		reason := f.Reason
+		if reason == "" {
+			reason = "no reason given"
+		}
+		evidence = append(evidence, inbox.Evidence{Label: fmt.Sprintf("failure %d", i+1), Text: reason})
+		if f.StreamPath != "" {
+			evidence = append(evidence, inbox.Evidence{Label: fmt.Sprintf("stream of failure %d", i+1), Text: f.StreamPath})
+		}
+	}
+	return s.c.Inbox.Open(ctx, inbox.OpenRequest{
+		Kind:        KindSessionFailed,
+		Thread:      it.Thread,
+		Question:    fmt.Sprintf("The step %s of item %d failed %d times in a row. Start it again?", step, n, len(failures)),
+		Evidence:    evidence,
+		Recommended: "retry",
+		Blocks:      fmt.Sprintf("the step %s of item %d", step, n),
+	})
+}
