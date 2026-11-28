@@ -73,6 +73,11 @@ type Env struct {
 	// HubWatchInterval is how often the hub watch checks the hub monitor;
 	// zero means 30 seconds.
 	HubWatchInterval time.Duration
+	// Wire, when set, is called at each start once every package is wired,
+	// before the inbox carries out the answers a stopped daemon left and
+	// before the API serves, so that a test registers what a later package
+	// would, such as a decision kind and its handlers.
+	Wire func(*Daemon)
 }
 
 // Run runs the daemon with the command-line arguments args (without the
@@ -117,6 +122,9 @@ func Run(args []string, env Env) int {
 	if err := d.open(); err != nil {
 		fmt.Fprintln(env.Stderr, err)
 		return 1
+	}
+	if env.Wire != nil {
+		env.Wire(d)
 	}
 
 	// The event log is pruned before the API serves, then hourly; the hub

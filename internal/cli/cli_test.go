@@ -37,16 +37,34 @@ func init() {
 }
 
 // fakeDaemon stands in for nightshiftd: it answers every request with one
-// status and body, and records each request's method, path, Authorization
-// header and body.
+// status and body, or with the answer of the request's route, and records
+// each request's method, path, Authorization header, body and query.
 type fakeDaemon struct {
 	srv *httptest.Server
 
 	mu       sync.Mutex
 	requests []seen
+	routes   map[string]answer
 }
 
-type seen struct{ method, path, authorization, body string }
+type seen struct{ method, path, authorization, body, query string }
+
+// answer is a status and a body to answer with.
+type answer struct {
+	status int
+	body   string
+}
+
+// route answers the requests of method for uri, the path with its query
+// as the client sends it, with status and body.
+func (f *fakeDaemon) route(method, uri string, status int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.routes == nil {
+		f.routes = map[string]answer{}
+	}
+	f.routes[method+" "+uri] = answer{status, body}
+}
 
 func newFakeDaemon(t *testing.T, status int, body string) *fakeDaemon {
 	t.Helper()
@@ -60,11 +78,15 @@ func serveFake(t *testing.T, srv *httptest.Server, status int, body string) *fak
 	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sent, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
-		f.requests = append(f.requests, seen{r.Method, r.URL.Path, r.Header.Get("Authorization"), string(sent)})
+		f.requests = append(f.requests, seen{r.Method, r.URL.Path, r.Header.Get("Authorization"), string(sent), r.URL.RawQuery})
+		a, ok := f.routes[r.Method+" "+r.URL.RequestURI()]
 		f.mu.Unlock()
+		if !ok {
+			a = answer{status, body}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		w.Write([]byte(body))
+		w.WriteHeader(a.status)
+		w.Write([]byte(a.body))
 	})
 	srv.Start()
 	t.Cleanup(srv.Close)
