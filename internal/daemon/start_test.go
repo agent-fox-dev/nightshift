@@ -150,21 +150,28 @@ func TestRun_ChecksRunInOrderAndStopAtTheFirstFailure(t *testing.T) {
 func TestRun_HubCheckFailures(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name  string
-		setup func(h *hubtest.Hub)
-		want  string
+		name string
+		// endpoint scripts the hub and returns the endpoint the daemon is
+		// configured with.
+		endpoint func(h *hubtest.Hub) string
+		want     string
 	}{
-		{"connection refused", func(h *hubtest.Hub) { h.Stop() }, "hub: connection refused\n"},
-		{"readyz not ready", func(h *hubtest.Hub) { h.SetReady(http.StatusServiceUnavailable) }, "hub: readyz answered 503\n"},
-		{"readyz never answers", func(h *hubtest.Hub) { h.SetReady(hubtest.Hang) }, "hub: timeout\n"},
+		{"connection refused", func(*hubtest.Hub) string { return refusedEndpoint }, "hub: connection refused\n"},
+		{"readyz not ready", func(h *hubtest.Hub) string {
+			h.SetReady(http.StatusServiceUnavailable)
+			return h.URL()
+		}, "hub: readyz answered 503\n"},
+		{"readyz never answers", func(h *hubtest.Hub) string {
+			h.SetReady(hubtest.Hang)
+			return h.URL()
+		}, "hub: timeout\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			h := hubtest.New(t)
 			worker, approver := h.GoodTokens()
-			tt.setup(h)
-			f := writeConfig(t, hubLines(h.URL(), worker, approver))
+			f := writeConfig(t, hubLines(tt.endpoint(h), worker, approver))
 
 			code, stderr := run(t, f, daemon.Env{HubTimeout: 50 * time.Millisecond})
 
@@ -178,6 +185,13 @@ func TestRun_HubCheckFailures(t *testing.T) {
 		})
 	}
 }
+
+// refusedEndpoint is a hub endpoint that refuses every connection. A stopped
+// hub's freed port cannot serve: the system may hand it at once to another
+// parallel test's listener, which accepts the connection. Port 1 is outside
+// every ephemeral range, so no listener on port 0 is given it, and nothing in
+// the suite listens on a port it names.
+const refusedEndpoint = "http://127.0.0.1:1"
 
 func TestRun_FailuresAfterTheChecksServeNothing(t *testing.T) {
 	t.Parallel()
