@@ -261,9 +261,7 @@ func setupDecisionShow(*flag.FlagSet) func(*Call, []string) int {
 			thread += " item " + strconv.FormatInt(*d.Item, 10)
 		}
 		fmt.Fprintln(c.Stdout, thread)
-		if d.Blocks != "" {
-			fmt.Fprintf(c.Stdout, "blocks: %s\n", d.Blocks)
-		}
+		fmt.Fprintf(c.Stdout, "blocks: %s\n", d.Blocks)
 		for _, e := range d.Evidence {
 			what := e.URL
 			if what == "" {

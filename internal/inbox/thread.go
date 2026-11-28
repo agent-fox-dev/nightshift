@@ -148,9 +148,6 @@ func (i *Inbox) CreateItemThread(tx *event.Tx, workspace string, item int64, tit
 // creating it at the first call. A slug that is not registered is
 // ErrNotFound.
 func (i *Inbox) WorkspaceThread(ctx context.Context, slug string) (Thread, error) {
-	if err := i.registered(ctx, slug); err != nil {
-		return Thread{}, err
-	}
 	return i.ensure(ctx, KindWorkspace, slug, "workspace "+slug)
 }
 
@@ -169,6 +166,13 @@ func (i *Inbox) ensure(ctx context.Context, kind, slug, title string) (Thread, e
 	}
 	var th Thread
 	err := i.log.Tx(ctx, func(tx *event.Tx) error {
+		// Asked under the log's transaction, which a removal's hook waits
+		// for, so that no thread outlives its workspace.
+		if kind == KindWorkspace {
+			if err := i.registered(ctx, slug); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO threads (kind, workspace, title, last_activity) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 			kind, ws, title, i.now().UnixNano()); err != nil {
 			return err

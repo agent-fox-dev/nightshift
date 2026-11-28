@@ -3,9 +3,16 @@ package item_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
+	"sync"
 	"testing"
+
+	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
+	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
 func TestRemoveWorkspace_IsRefusedWhileAnItemIsOpen(t *testing.T) {
@@ -150,5 +157,54 @@ func TestWorkspaceObject_CountsTheOpenItems(t *testing.T) {
 	}
 	if got := wf.do(http.MethodGet, "/api/v1/workspaces/demo").body["items"]; !reflect.DeepEqual(got, any(want["demo"])) {
 		t.Errorf("GET /api/v1/workspaces/demo answered the items %v, want %v", got, want["demo"])
+	}
+}
+
+// removedOnFirstRead is a workspace source holding demo until its first
+// read of demo, at which demo is removed as workspace remove removes it:
+// the read answers that demo is registered, and the removal hook runs
+// before the read returns.
+type removedOnFirstRead struct {
+	mu      sync.Mutex
+	removed bool
+	remove  func()
+}
+
+func (r *removedOnFirstRead) Get(_ context.Context, slug string) (workspace.Workspace, error) {
+	r.mu.Lock()
+	first := !r.removed && slug == "demo"
+	gone := r.removed && slug == "demo"
+	r.removed = r.removed || first
+	r.mu.Unlock()
+	if gone || (slug != "demo" && slug != "other") {
+		return workspace.Workspace{}, fmt.Errorf("workspace %s: %w", slug, workspace.ErrNotFound)
+	}
+	if first {
+		r.remove()
+	}
+	return workspace.Workspace{Slug: slug}, nil
+}
+
+func (r *removedOnFirstRead) List(context.Context) ([]workspace.Workspace, error) {
+	return []workspace.Workspace{{Slug: "other"}}, nil
+}
+
+func TestCreate_RefusesAnItemOfAWorkspaceRemovedMeanwhile(t *testing.T) {
+	t.Parallel()
+	ws := &removedOnFirstRead{}
+	f := buildFixture(t, storetest.Open(t), &clock{now: t0}, ws)
+	ws.remove = func() {
+		if err := f.items.RemoveWorkspace(context.Background(), "demo"); err != nil {
+			t.Errorf("RemoveWorkspace: %v", err)
+		}
+	}
+
+	_, err := f.items.Create(context.Background(), item.NewItem{Workspace: "demo", Text: "Add x"})
+
+	if !errors.Is(err, item.ErrNotFound) {
+		t.Errorf("Create in a workspace removed meanwhile = %v, want ErrNotFound", err)
+	}
+	if items, threads, _ := f.stored(t); items != 0 || threads != 0 {
+		t.Errorf("the store holds %d items and %d threads, want none of a removed workspace", items, threads)
 	}
 }

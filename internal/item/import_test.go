@@ -79,6 +79,10 @@ func TestImportIssue_StoresTheIssueAsAnItem(t *testing.T) {
 			if s := decodeItem(t, []byte(shown.raw)); !reflect.DeepEqual(s.Source, want.Source) {
 				t.Errorf("GET %s answered the source %v, want %v", itemPath(1), s.Source, want.Source)
 			}
+			listed := map[string]any{"type": "issue", "issue": 7.0, "url": "https://forge.example/acme/demo/issues/7"}
+			if s := hf.listedSource(t, 1); !reflect.DeepEqual(s, listed) {
+				t.Errorf("GET /api/v1/items lists the source %v, want %v", s, listed)
+			}
 			if entries := hf.entries(t, threadID(t, got.Thread)); len(entries) != 1 || entries[0].Kind != "created" {
 				t.Errorf("the item's thread holds %+v, want one entry created", entries)
 			}
@@ -227,6 +231,10 @@ func TestImportSpec_StoresThePackageAsAnItem(t *testing.T) {
 		}
 		if created, _ := hf.hooks(); created != 1 {
 			t.Errorf("the creation hook was called %d times, want 1", created)
+		}
+		listed := map[string]any{"type": "spec", "spec_id": "04", "spec_name": "greeting"}
+		if s := hf.listedSource(t, 1); !reflect.DeepEqual(s, listed) {
+			t.Errorf("GET /api/v1/items lists the source %v, want %v", s, listed)
 		}
 	})
 

@@ -390,6 +390,14 @@ func (s *Service) insert(ctx context.Context, rec record) (Item, error) {
 			}
 			rec.workspace, parentNumber = parent.Workspace, sql.NullInt64{Int64: parent.Number, Valid: true}
 		}
+		// Asked again under the log's transaction, which a removal's hook
+		// waits for: a workspace removed since the caller's check gets no
+		// item, and one removed after this read takes the item with it.
+		if _, err := s.ws.Get(ctx, rec.workspace); errors.Is(err, workspace.ErrNotFound) {
+			return notFound("workspace %s is not registered", rec.workspace)
+		} else if err != nil {
+			return err
+		}
 		now := s.now().UnixNano()
 		res, err := tx.ExecContext(ctx, `INSERT INTO items (workspace, kind, title, state, state_since, created_at, plan_approval, source, parent)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -425,6 +433,9 @@ func (s *Service) insert(ctx context.Context, rec record) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
+	// The item is stored: what the hooks start for it must not depend on
+	// the caller staying.
+	ctx = context.WithoutCancel(ctx)
 	s.mu.RLock()
 	hooks := slices.Clone(s.onCreated)
 	s.mu.RUnlock()

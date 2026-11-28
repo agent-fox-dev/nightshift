@@ -645,3 +645,28 @@ func sameSet(a, b []int64) bool {
 	}
 	return true
 }
+
+// listedSource is the source of item n as GET /api/v1/items answers it.
+func (f *fixture) listedSource(t *testing.T, n int64) map[string]any {
+	t.Helper()
+	a := f.do(http.MethodGet, "/api/v1/items")
+	if a.status != http.StatusOK {
+		t.Fatalf("GET /api/v1/items answered %d %s", a.status, a.raw)
+	}
+	var list struct {
+		Items []struct {
+			Number int64          `json:"number"`
+			Source map[string]any `json:"source"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(a.raw), &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range list.Items {
+		if it.Number == n {
+			return it.Source
+		}
+	}
+	t.Fatalf("GET /api/v1/items does not list item %d: %s", n, a.raw)
+	return nil
+}

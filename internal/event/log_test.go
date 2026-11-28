@@ -376,3 +376,41 @@ func TestTx_WritesTheChangeAndItsEventsTogetherOrNeither(t *testing.T) {
 		})
 	}
 }
+
+// A writer of the store that does not go through the log, such as the
+// workspace service, may commit while a transaction of the log has read
+// and not yet written; the transaction still commits, and the other
+// writer waits for it rather than fail it.
+func TestTx_CommitsBesideAWriterOutsideTheLog(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	l := openLog(t, st, newClock(day0))
+	if _, err := st.DB().Exec(`CREATE TABLE elsewhere (n INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	other := make(chan error, 1)
+
+	err := l.Tx(context.Background(), func(tx *event.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(tx.Context(), `SELECT count(*) FROM events`).Scan(&n); err != nil {
+			return err
+		}
+		go func() {
+			_, err := st.DB().Exec(`INSERT INTO elsewhere (n) VALUES (1)`)
+			other <- err
+		}()
+		select {
+		case err := <-other:
+			other <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+		return tx.Append("test.written", map[string]int{"read": n})
+	})
+
+	if err != nil {
+		t.Errorf("Tx beside a writer outside the log = %v, want nil", err)
+	}
+	if err := <-other; err != nil {
+		t.Errorf("the writer outside the log failed: %v", err)
+	}
+}

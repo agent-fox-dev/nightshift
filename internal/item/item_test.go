@@ -280,6 +280,9 @@ func TestCreateLinked_CreatesAnItemUnderItsParent(t *testing.T) {
 	if children := f.get(t, p.Number).Children; !slices.Equal(children, []int64{it.Number}) {
 		t.Errorf("the parent's children are %v, want [%d]", children, it.Number)
 	}
+	if s, listed := f.listedSource(t, it.Number), map[string]any{"type": "item", "item": float64(p.Number)}; !reflect.DeepEqual(s, listed) {
+		t.Errorf("GET /api/v1/items lists the source %v, want %v", s, listed)
+	}
 	if e := f.lastEntry(t, p.Thread); e.Kind != "linked_item" || e.Text != "item "+itoa(it.Number)+" created: Missing log line" {
 		t.Errorf("the parent's thread ends with %s %q, want the linked item", e.Kind, e.Text)
 	}
@@ -408,4 +411,62 @@ func errText(err error) string {
 		return "hooks succeed"
 	}
 	return "a hook fails"
+}
+
+// A caller that goes away, as a client interrupted while a hook runs,
+// does not leave an abandon or a creation half done: what follows the
+// hooks, and the hooks after the one it went away in, still run.
+func TestHooks_RunToTheEndWhenTheCallerGoesAway(t *testing.T) {
+	t.Parallel()
+	t.Run("abandon", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		it := f.in(t, "implementing")
+		d := f.open(t, it.Thread, "Go on?")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f.items.OnAbandon("sessions", func(context.Context, item.Item) error {
+			cancel()
+			return nil
+		})
+		var later error
+		f.items.OnAbandon("change", func(ctx context.Context, _ item.Item) error {
+			later = ctx.Err()
+			return nil
+		})
+
+		got, err := f.items.Abandon(ctx, it.Number, "")
+
+		if err != nil || got.State != "abandoned" {
+			t.Fatalf("Abandon after the caller went away = %v, %v; want the item abandoned", got.State, err)
+		}
+		if later != nil {
+			t.Errorf("the hook after the caller went away saw %v, want a context that is not done", later)
+		}
+		if dec, err := f.inbox.Decision(context.Background(), d.ID); err != nil || dec.State != "closed" {
+			t.Errorf("the item's decision = %v, %v; want it closed", dec.State, err)
+		}
+	})
+	t.Run("creation", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f.items.OnCreated(func(context.Context, item.Item) error {
+			cancel()
+			return nil
+		})
+		var later error
+		f.items.OnCreated(func(ctx context.Context, _ item.Item) error {
+			later = ctx.Err()
+			return nil
+		})
+
+		if _, err := f.items.Create(ctx, item.NewItem{Workspace: "demo", Text: "Add x"}); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if later != nil {
+			t.Errorf("the creation hook after the caller went away saw %v, want a context that is not done", later)
+		}
+	})
 }

@@ -1012,6 +1012,9 @@ func TestDaemon_ImportsAnIssueAbandonsItAndRemovesItsWorkspace(t *testing.T) {
 		t.Errorf("after the removal item show 1 exit code = %d, want 1", code)
 	}
 	status, threads := r.request(t, http.MethodGet, "/api/v1/threads")
+	if status != http.StatusOK {
+		t.Fatalf("after the removal GET /api/v1/threads answered %d %v, want 200", status, threads)
+	}
 	list, _ := threads["items"].([]any)
 	for _, th := range list {
 		if th.(map[string]any)["workspace"] == "demo" {

@@ -154,6 +154,13 @@ func (l *Log) Tx(ctx context.Context, fn func(tx *Tx) error) error {
 		return fmt.Errorf("event log: %w", err)
 	}
 	defer sqlTx.Rollback()
+	// A write first takes the store's write lock before fn reads, waiting
+	// for it as the busy timeout allows; a transaction that read first
+	// could not take it once another writer of the store had committed
+	// meanwhile, and would fail with SQLITE_BUSY_SNAPSHOT.
+	if _, err := sqlTx.ExecContext(ctx, `UPDATE event_counter SET last_seq = last_seq WHERE id = 1`); err != nil {
+		return fmt.Errorf("event log: %w", err)
+	}
 	tx := &Tx{Tx: sqlTx, ctx: ctx, log: l}
 	if err := fn(tx); err != nil {
 		return err

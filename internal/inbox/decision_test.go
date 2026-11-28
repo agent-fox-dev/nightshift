@@ -16,15 +16,6 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
-// optionKeys is the keys of a decision's options in order.
-func optionKeys(d inbox.Decision) []string {
-	var keys []string
-	for _, o := range d.Options {
-		keys = append(keys, o.Key)
-	}
-	return keys
-}
-
 // threadIDs is the ids of a page of threads.
 func threadIDs(page inbox.Page) []int64 {
 	ids := []int64{}

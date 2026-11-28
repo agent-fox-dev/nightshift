@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
+	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
 func TestCreateItemThread_GivesAnItemOneThread(t *testing.T) {
@@ -207,5 +210,66 @@ func TestAppend_RefusesAndWritesNothing(t *testing.T) {
 				t.Errorf("the log's newest seq is %d, want %d", n, before)
 			}
 		})
+	}
+}
+
+// removedWhileRead is a workspace source whose first read of demo answers
+// that it is registered while workspace remove removes it: the removal
+// hook is started during the read, and the read returns once the hook has
+// run or a short while has passed, as a hook kept out by a transaction
+// waits.
+type removedWhileRead struct {
+	mu      sync.Mutex
+	removed bool
+	remove  func()
+	done    chan struct{}
+}
+
+func (r *removedWhileRead) Get(_ context.Context, slug string) (workspace.Workspace, error) {
+	r.mu.Lock()
+	first := !r.removed && slug == "demo"
+	r.removed = true
+	r.mu.Unlock()
+	if !first {
+		return workspace.Workspace{}, fmt.Errorf("workspace %s: %w", slug, workspace.ErrNotFound)
+	}
+	go func() {
+		defer close(r.done)
+		r.remove()
+	}()
+	select {
+	case <-r.done:
+	case <-time.After(200 * time.Millisecond):
+	}
+	return workspace.Workspace{Slug: slug}, nil
+}
+
+func (r *removedWhileRead) List(context.Context) ([]workspace.Workspace, error) { return nil, nil }
+
+func TestWorkspaceThread_LeavesNoThreadOfAWorkspaceRemovedMeanwhile(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	log, err := event.Open(st, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := &removedWhileRead{done: make(chan struct{})}
+	in := inbox.New(st, log, time.Now, ws)
+	ws.remove = func() {
+		err := log.Tx(context.Background(), func(tx *event.Tx) error { return in.RemoveWorkspace(tx, "demo") })
+		if err != nil {
+			t.Errorf("RemoveWorkspace: %v", err)
+		}
+	}
+
+	in.WorkspaceThread(context.Background(), "demo")
+
+	<-ws.done
+	var n int
+	if err := st.DB().QueryRow(`SELECT count(*) FROM threads WHERE workspace = 'demo'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("after the removal the store holds %d threads of demo, want none", n)
 	}
 }

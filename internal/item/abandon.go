@@ -42,6 +42,10 @@ func (s *Service) Abandon(ctx context.Context, number int64, reason string) (Ite
 	case StateAbandoned:
 		return Item{}, &failure{is: ErrTransition, message: fmt.Sprintf("item %d is already abandoned", number)}
 	}
+	// Once the first hook may have ended something, the abandon runs to
+	// its end even when its caller goes away, so that it is not left half
+	// done.
+	ctx = context.WithoutCancel(ctx)
 	s.mu.RLock()
 	hooks := slices.Clone(s.onAbandon)
 	s.mu.RUnlock()

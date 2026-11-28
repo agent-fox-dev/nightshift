@@ -224,6 +224,12 @@ func TestDecisionShow_PrintsTheDecisionWithItsOptionsAndAnswer(t *testing.T) {
 			served: decision(`"state": "closed", "answer": null, "closed_reason": "superseded by a note"`),
 			want:   "decision 5 (plan) closed\n" + head + "closed: superseded by a note\n",
 		},
+		{
+			name: "blocking nothing",
+			served: strings.Replace(decision(`"state": "open", "answer": null, "closed_reason": null`),
+				`"blocks": "item 12"`, `"blocks": ""`, 1),
+			want: "decision 5 (plan) open\n" + strings.Replace(head, "blocks: item 12\n", "blocks: \n", 1),
+		},
 	}
 	for _, tt := range tests {
 		for _, asJSON := range []bool{false, true} {
