@@ -28,8 +28,8 @@ type Repository struct {
 	org, slug string
 	root      string // GIT_PROJECT_ROOT of the repository's git http-backend
 	backend   *cgi.Handler
-	// answer is guarded by hub.mu.
-	answer int
+	// answer and pushAnswer are guarded by hub.mu.
+	answer, pushAnswer int
 }
 
 // AddRepository gives the hub a repository at /git/<org>/<slug>.git, a
@@ -111,6 +111,15 @@ func (r *Repository) SetAnswer(status int) {
 	r.hub.mu.Lock()
 	defer r.hub.mu.Unlock()
 	r.answer = status
+}
+
+// SetPushAnswer scripts the pushes to the repository: 0 takes them, and
+// any other status answers every request of a push with it, while fetches
+// are served.
+func (r *Repository) SetPushAnswer(status int) {
+	r.hub.mu.Lock()
+	defer r.hub.mu.Unlock()
+	r.pushAnswer = status
 }
 
 // Commits is the commits of the branch main, oldest first.
@@ -211,9 +220,9 @@ func repositoryOf(path string) string {
 func (h *Hub) gitEndpoint(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	repo := h.repos[repositoryOf(r.URL.Path)]
-	var answer int
+	var answer, refused int
 	if repo != nil {
-		answer = repo.answer
+		answer, refused = repo.answer, repo.pushAnswer
 	}
 	quit := h.quit
 	h.mu.Unlock()
@@ -250,6 +259,10 @@ func (h *Hub) gitEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	push := strings.HasSuffix(r.URL.Path, "/git-receive-pack") || r.URL.Query().Get("service") == "git-receive-pack"
+	if push && refused != 0 {
+		h.fail(w, r, refused, "scripted", "a scripted answer to a push")
+		return
+	}
 	if push && !slices.Contains(copied.Permissions, "git:write") {
 		h.fail(w, r, http.StatusForbidden, "insufficient_scope", "a push needs git:write")
 		return

@@ -445,3 +445,99 @@ func TestClient_ForksAWorkspaceAndOpensAndAbandonsAChangeFromTheFork(t *testing.
 		t.Errorf("a second AbandonChange = %v, want 409 change_closed", err)
 	}
 }
+
+func TestWithPushToken_GivesATokenThatWritesTheWorkspaceAndRevokesIt(t *testing.T) {
+	t.Parallel()
+	failed := errors.New("the push failed")
+	for _, r := range []struct {
+		name        string
+		push        error
+		revoke      *hubtest.ErrorAnswer
+		wantRevoked bool
+		wantText    string
+	}{
+		{name: "a push that succeeds", wantRevoked: true},
+		{name: "a push that fails", push: failed, wantRevoked: true, wantText: "the push failed"},
+		{name: "a token the hub does not revoke", revoke: &hubtest.ErrorAnswer{Status: 500, Name: "internal", Message: "no"},
+			wantText: "the push's token"},
+		{name: "a failed push whose token the hub does not revoke", push: failed,
+			revoke: &hubtest.ErrorAnswer{Status: 500, Name: "internal", Message: "no"}, wantText: "the push failed (and the push's token"},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			h := hubtest.New(t)
+			worker, approver := h.GoodTokens()
+			h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+			if r.revoke != nil {
+				h.SetError(hubtest.RouteRevokeToken, r.revoke)
+			}
+			c := hub.New(h.URL(), worker, approver)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			given := ""
+			err := c.WithPushToken(ctx, "demo", func(token string) error {
+				given = token
+				cancel()
+				return r.push
+			})
+
+			minted := h.MintedTokens()
+			if len(minted) != 1 {
+				t.Fatalf("the hub minted %d tokens, want 1 (WithPushToken = %v)", len(minted), err)
+			}
+			tok := minted[0]
+			if given != tok.PAT() || given == worker || tok.Workspace != "demo" || !slices.Equal(tok.Permissions, []string{"git:write"}) || tok.Expires != 30 {
+				t.Errorf("the push was given %q, minted %+v; want a token bound to demo holding git:write alone for 30 days", given, tok)
+			}
+			if tok.Revoked != r.wantRevoked {
+				t.Errorf("revoked = %v, want %v", tok.Revoked, r.wantRevoked)
+			}
+			switch {
+			case r.wantText == "" && err != nil:
+				t.Errorf("WithPushToken = %v, want nil", err)
+			case r.wantText != "" && (err == nil || !strings.Contains(err.Error(), r.wantText)):
+				t.Errorf("WithPushToken = %v, want an error holding %q", err, r.wantText)
+			}
+			if r.push != nil && !errors.Is(err, r.push) {
+				t.Errorf("WithPushToken = %v, want it to wrap the push's error", err)
+			}
+			if !r.wantRevoked && (err == nil || !strings.Contains(err.Error(), tok.ID)) {
+				t.Errorf("WithPushToken = %v, want it to name the token %s", err, tok.ID)
+			}
+		})
+	}
+}
+
+func TestClient_AsksWhichRequirementsPathsWouldSelect(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	h.SetEvaluation("demo", hubtest.Evaluated{Rule: "deploy", Approvals: 2}, hubtest.Evaluated{Rule: "secrets", Block: true})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+
+	got, err := c.EvaluatePaths(ctx, "demo", []string{"a.go", "b/c.go"})
+
+	if err != nil {
+		t.Fatalf("EvaluatePaths: %v", err)
+	}
+	if got.Status != "blocked" || len(got.Requirements) != 2 {
+		t.Fatalf("EvaluatePaths = %+v, want the status blocked and two requirements", got)
+	}
+	first, second := got.Requirements[0], got.Requirements[1]
+	if first.Rule != "deploy" || first.Approvals.Required != 2 || first.Block || second.Rule != "secrets" || !second.Block {
+		t.Errorf("the requirements are %+v, want deploy asking for 2 approvals and secrets blocking", got.Requirements)
+	}
+	body, bearer := lastBody(t, h, http.MethodPost, "/workspaces/demo/policy/evaluate")
+	if want := map[string]any{"paths": []any{"a.go", "b/c.go"}}; !reflect.DeepEqual(body, want) || bearer != worker {
+		t.Errorf("the evaluation was asked with %v bearing %q, want %v bearing the worker token", body, bearer, want)
+	}
+
+	_, err = c.EvaluatePaths(ctx, "demo", []string{"/abs"})
+	var he *hub.Error
+	if !errors.As(err, &he) || he.Status != http.StatusBadRequest || !he.Named("invalid_request") {
+		t.Errorf("EvaluatePaths of a path from the root = %v, want the hub's 400 invalid_request", err)
+	}
+}

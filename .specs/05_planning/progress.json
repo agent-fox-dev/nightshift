@@ -3,7 +3,7 @@
   "spec_id": "05",
   "spec_name": "planning",
   "schema_version": 3,
-  "updated_at": "2026-11-28T22:44:41Z",
+  "updated_at": "2026-11-28T23:01:54Z",
   "tasks": [
     {
       "id": 1,
@@ -672,7 +672,235 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepAwaiting_AsksThePersonOnceWithThePlanAndWhatWasSaidOfIt",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepAwaiting_ShowsThePolicyRulesTheTouchedPathsSelect",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            },
+            {
+              "test": "./internal/plan:TestStepAwaiting_OpensNoDecisionWhileThePolicyCannotBeEvaluated",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            },
+            {
+              "test": "./internal/hub:TestClient_AsksWhichRequirementsPathsWouldSelect",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepAwaiting_AsksThePersonOnceWithThePlanAndWhatWasSaidOfIt",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepAwaiting_ActivatesAnApprovedPackageOnTheItemsBranchOnce",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            },
+            {
+              "test": "./internal/hub:TestWithPushToken_GivesATokenThatWritesTheWorkspaceAndRevokesIt",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepAwaiting_SendsThePlanBackWithThePersonsComment",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            },
+            {
+              "test": "./internal/plan:TestRevise_SendsBackAPlanThatIsBeforeThePersonAlone",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.6",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepAwaiting_AbandonsTheItemWithoutPreparing",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.7",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepAwaiting_AsksAgainWhenThePackageCannotBeActivated",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            },
+            {
+              "test": "./internal/plan:TestStepAwaiting_CarriesTheApprovalOutAgainWhenThePushWasRefused",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.8",
+          "tests": [
+            {
+              "test": "./internal/plan:TestStepAwaiting_KeepsAnAnswerUntilItCanBeCarriedOut",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.6",
+          "tests": [
+            {
+              "test": "./internal/plan:TestActivateMain_ActivatesTheDraftPackageOfADirectory",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            },
+            {
+              "test": "./internal/daemon:TestRun_ActivatesAPackageWithoutAConfiguration",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.7",
+          "tests": [
+            {
+              "test": "./internal/plan:TestActivateMain_RefusesWhatItCannotActivateAndChangesNoFile",
+              "failed": {
+                "at": "2026-11-28T22:54:09Z",
+                "tree": "19e22f806664387fc0508b776553b8f377174163"
+              },
+              "passed": {
+                "at": "2026-11-28T23:01:35Z",
+                "tree": "40a415ad3b53df88015c33beb09a58bec4bc8cc2"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 6,

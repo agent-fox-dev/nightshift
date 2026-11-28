@@ -234,6 +234,13 @@ type Config struct {
 	// Tree reads the default branch for a package number; nil reads it
 	// from the hub through the item's clone.
 	Tree TreeReader
+	// Executable is the program run as "<Executable> activate-package
+	// <directory>" to activate a package in a clone; empty is the running
+	// program, which is nightshiftd.
+	Executable string
+	// Activate activates an approved package on the item's branch; nil is
+	// the service's own activation, through the clone and the hub.
+	Activate Activator
 }
 
 // Service is the items' plans kept in a store. Its methods are safe for
@@ -250,18 +257,27 @@ type Service struct {
 	clonesDir string
 	rounds    int
 	tree      TreeReader
+	// executable is the program that activates a package, empty for the
+	// running one, and activate what activates an approved package.
+	executable string
+	activate   Activator
 
 	// mu guards numbering, the lock of each workspace under which its
-	// package numbers are given.
+	// package numbers are given, and prepares, the functions called before
+	// an approval or a revision is carried out, in the order registered.
 	mu        sync.Mutex
 	numbering map[string]*sync.Mutex
+	prepares  []prepare
 }
 
 // New returns the service c describes.
 func New(c Config) *Service {
 	s := &Service{db: c.Store.DB(), log: c.Log, items: c.Items, inbox: c.Inbox, changes: c.Changes, hub: c.Hub,
 		sessions: c.Sessions, runner: c.Runner, clonesDir: c.ClonesDir, rounds: c.Rounds, tree: c.Tree,
-		numbering: map[string]*sync.Mutex{}}
+		executable: c.Executable, activate: c.Activate, numbering: map[string]*sync.Mutex{}}
+	if s.activate == nil {
+		s.activate = s.activateOnBranch
+	}
 	if s.rounds < 1 {
 		s.rounds = DefaultRounds
 	}

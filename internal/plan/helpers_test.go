@@ -10,6 +10,8 @@ import (
 	"maps"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,6 +37,16 @@ import (
 )
 
 const clientToken = "client-token"
+
+// TestMain runs the activation of a package when the test binary was
+// started as the program that activates one, as the plan service of these
+// tests starts it, and the tests otherwise.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == plan.ActivateArg {
+		os.Exit(plan.ActivateMain(os.Args[2:], os.Stderr))
+	}
+	os.Exit(m.Run())
+}
 
 // registered is a workspace source holding the slugs it lists.
 type registered []string
@@ -165,6 +177,73 @@ type fixture struct {
 	// directory the plan service keeps its clones of the forks in.
 	store  *store.Store
 	clones string
+	// activation is what activates an approved package unless an option
+	// makes the service activate it itself.
+	activation *stubActivation
+}
+
+// stubActivation stands in for the activation of a package: it reports
+// success without a clone or a push, and counts its calls.
+type stubActivation struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (a *stubActivation) run(_ context.Context, _ item.Item, p plan.Plan) (plan.Activation, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls++
+	return plan.Activation{Package: path.Base(p.PackageDir)}, nil
+}
+
+// count is how many times a package was activated.
+func (a *stubActivation) count() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.calls
+}
+
+// activating makes the fixture's service activate a package as the
+// daemon's does: in its clone of the fork, by the test binary started as
+// the program that activates one, with git run by runner.
+func activating(t *testing.T, runner *command.Runner) func(*plan.Config) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(c *plan.Config) { c.Activate, c.Executable, c.Runner = nil, exe, runner }
+}
+
+// started is one process a recording runner started: its arguments joined
+// and its environment.
+type started struct {
+	line string
+	env  []string
+}
+
+// recordingRunner is a runner that records every process it starts, and
+// gives each the variables the session helper gives a command and no
+// other: PATH and a home directory of the test's own, beside the
+// command's.
+func recordingRunner(t *testing.T) (*command.Runner, func() []started) {
+	t.Helper()
+	home := t.TempDir()
+	var mu sync.Mutex
+	var seen []started
+	runner := &command.Runner{}
+	runner.SetIdentity(func(cmd *exec.Cmd) (func(), error) {
+		cmd.Env = append(cmd.Env, "PATH="+os.Getenv("PATH"), "HOME="+home)
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, started{line: strings.Join(cmd.Args, " "), env: slices.Clone(cmd.Env)})
+		return nil, nil
+	})
+	return runner, func() []started {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
 }
 
 // throughTheHub makes the fixture's service read the default branch as
@@ -178,7 +257,8 @@ func newFixture(t *testing.T, opts ...func(*plan.Config)) *fixture {
 	t.Helper()
 	h := hubtest.New(t)
 	worker, approver := h.GoodTokens()
-	f := &fixture{hub: h, worker: worker, client: hub.New(h.URL(), worker, approver), sessions: &fakeSessions{}, tree: &branchTree{}}
+	f := &fixture{hub: h, worker: worker, client: hub.New(h.URL(), worker, approver), sessions: &fakeSessions{}, tree: &branchTree{},
+		activation: &stubActivation{}}
 	f.repo = h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
 	f.tree.dir = t.TempDir()
 	st := storetest.Open(t)
@@ -194,12 +274,16 @@ func newFixture(t *testing.T, opts ...func(*plan.Config)) *fixture {
 	f.changes = change.New(st, log, f.client, f.items, f.inbox)
 	f.changes.RegisterWith(f.items)
 	cfg := plan.Config{Store: st, Log: log, Items: f.items, Inbox: f.inbox, Changes: f.changes, Hub: f.client,
-		Sessions: f.sessions, Runner: &command.Runner{}, ClonesDir: filepath.Join(t.TempDir(), "clones"), Tree: f.tree.read}
+		Sessions: f.sessions, Runner: &command.Runner{}, ClonesDir: filepath.Join(t.TempDir(), "clones"), Tree: f.tree.read,
+		Activate: f.activation.run}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
 	f.svc = plan.New(cfg)
 	f.svc.RegisterWith(f.items)
+	if err := f.svc.RegisterDecision(); err != nil {
+		t.Fatalf("RegisterDecision: %v", err)
+	}
 	f.store, f.clones = st, cfg.ClonesDir
 	f.srv = api.New(clientToken, api.HubReporterFunc(func() api.HubState { return api.HubState{} }))
 	f.inbox.Mount(f.srv)
@@ -208,10 +292,15 @@ func newFixture(t *testing.T, opts ...func(*plan.Config)) *fixture {
 	return f
 }
 
-// text creates an item of kind from a text in the workspace ws.
-func (f *fixture) text(t *testing.T, ws, kind string) item.Item {
+// text creates an item of kind from a text in the workspace ws, after
+// alter changed what it is created with.
+func (f *fixture) text(t *testing.T, ws, kind string, alter ...func(*item.NewItem)) item.Item {
 	t.Helper()
-	it, err := f.items.Create(context.Background(), item.NewItem{Workspace: ws, Kind: kind, Text: "Sort the list"})
+	n := item.NewItem{Workspace: ws, Kind: kind, Text: "Sort the list"}
+	for _, change := range alter {
+		change(&n)
+	}
+	it, err := f.items.Create(context.Background(), n)
 	if err != nil {
 		t.Fatalf("Create(%s, %s): %v", ws, kind, err)
 	}
@@ -460,6 +549,13 @@ const (
 	pkgCutOff = "cut off"
 	// pkgOther is the valid draft package .specs/06_other.
 	pkgOther = "other"
+	// pkgTwoTasks is 05_greeting with two tasks, which touch api/greet.go
+	// and api/greet_test.go, and api/greet.go again.
+	pkgTwoTasks = "two tasks"
+	// pkgNoTouches is 05_greeting whose task names no path it touches.
+	pkgNoTouches = "no touches"
+	// pkgRooted is 05_greeting whose task touches /abs and a.go twice.
+	pkgRooted = "rooted"
 )
 
 var plannerPackages = sync.OnceValues(func() (map[string]map[string]string, error) {
@@ -508,6 +604,29 @@ var plannerPackages = sync.OnceValues(func() (map[string]map[string]string, erro
 	if err != nil {
 		return nil, err
 	}
+	out[pkgTwoTasks], err = build("05", "greeting", func(s *afspec.Spec) {
+		rationale := "a person likes to be greeted twice"
+		req, rerr := afspec.AddRequirement(*s.Requirements, afspec.Requirement{Id: "REQ-2", Title: "Greeting again", Rationale: &rationale,
+			Criteria: []afspec.Criterion{afspec.EventDrivenCriterion("REQ-2.1", "a person asks again", "greeter", "say hello again").
+				WithContract("the text hello again").WithCheck(afspec.CheckKindUnit, nil, "assert greetAgain() == 'hello again'")}})
+		s.Tasks.Tasks[0].Touches = []string{"api/greet.go", "api/greet_test.go"}
+		tasks, terr := afspec.AddTask(*s.Tasks, afspec.Task{Id: 2, Title: "Greet again", Criteria: []string{"REQ-2"},
+			Steps: []string{"write greetAgain"}, Touches: []string{"api/greet.go"}})
+		if err = errors.Join(rerr, terr); err == nil {
+			s.Requirements, s.Tasks = &req, &tasks
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	out[pkgNoTouches], err = build("05", "greeting", func(s *afspec.Spec) { s.Tasks.Tasks[0].Touches = nil })
+	if err != nil {
+		return nil, err
+	}
+	out[pkgRooted], err = build("05", "greeting", func(s *afspec.Spec) { s.Tasks.Tasks[0].Touches = []string{"/abs", "a.go", "a.go"} })
+	if err != nil {
+		return nil, err
+	}
 	const requirements = ".specs/05_greeting/requirements.json"
 	cut := maps.Clone(out[pkgGreeting])
 	cut[requirements] = cut[requirements][:len(cut[requirements])/2]
@@ -552,10 +671,10 @@ func written(more ...string) string {
 // planned creates an item of kind in demo and moves it to planning, with
 // a default branch that holds the packages 01 to 04, so that its package
 // number is 05.
-func (f *fixture) planned(t *testing.T, kind string) item.Item {
+func (f *fixture) planned(t *testing.T, kind string, alter ...func(*item.NewItem)) item.Item {
 	t.Helper()
 	f.setSpecs(t, "01_a", "02_b", "03_c", "04_d")
-	it := f.text(t, "demo", kind)
+	it := f.text(t, "demo", kind, alter...)
 	f.walk(t, it.Number, item.StatePlanning)
 	return f.get(t, it.Number)
 }
@@ -683,8 +802,15 @@ func (f *fixture) thenRevision(t *testing.T, n int64, files map[string]string, r
 // review at the commit returned.
 func (f *fixture) reviewing(t *testing.T, kind string) (item.Item, string) {
 	t.Helper()
-	it := f.planned(t, kind)
-	head := f.thenPlanner(t, it.Number, "s-1", plannerPackage(t, pkgGreeting), written())
+	return f.reviewingThe(t, f.planned(t, kind), plannerPackage(t, pkgGreeting), written())
+}
+
+// reviewingThe has the planner of the item it, which is in planning, push
+// files and end with result: the accepted plan waits for its first review
+// at the commit returned.
+func (f *fixture) reviewingThe(t *testing.T, it item.Item, files map[string]string, result string) (item.Item, string) {
+	t.Helper()
+	head := f.thenPlanner(t, it.Number, "s-1", files, result)
 	if err := f.step(t, it.Number); err != nil {
 		t.Fatalf("the planner's StepPlanning = %v, want nil", err)
 	}
@@ -743,3 +869,118 @@ func findingsOf(t *testing.T, req sched.Request) []map[string]any {
 	}
 	return list
 }
+
+// withoutApproval creates an item whose plan needs no approval.
+func withoutApproval(n *item.NewItem) { n.NoPlanApproval = true }
+
+// before moves the item it, whose plan waits for its first review, before
+// the person: the reviewer agrees, planning ends, and the item is in
+// awaiting_approval, which it returns it in.
+func (f *fixture) before(t *testing.T, it item.Item) item.Item {
+	t.Helper()
+	f.thenReview(session.VerdictAgree)
+	f.steps(t, it.Number, 2)
+	it = f.get(t, it.Number)
+	if it.State != item.StateAwaitingApproval {
+		t.Fatalf("item %d is %s after its plan was agreed to, want awaiting_approval", it.Number, it.State)
+	}
+	return it
+}
+
+// awaiting creates a change request whose planner pushed the package
+// name and whose reviewer agreed: it is in awaiting_approval, with no
+// decision opened yet, and its package was accepted at the commit
+// returned.
+func (f *fixture) awaiting(t *testing.T, name string) (item.Item, string) {
+	t.Helper()
+	it, head := f.reviewingThe(t, f.planned(t, item.KindChangeRequest), plannerPackage(t, name), written())
+	return f.before(t, it), head
+}
+
+// await calls the step of awaiting_approval for the item n as it is now.
+func (f *fixture) await(t *testing.T, n int64) error {
+	t.Helper()
+	return f.svc.StepAwaiting(context.Background(), f.get(t, n))
+}
+
+// open is the open decisions of item n.
+func (f *fixture) open(t *testing.T, n int64) []inbox.Decision {
+	t.Helper()
+	ds, err := f.inbox.OpenDecisions(context.Background(), n)
+	if err != nil {
+		t.Fatalf("OpenDecisions(%d): %v", n, err)
+	}
+	return ds
+}
+
+// asked calls the step of awaiting_approval for item n, which must open
+// the item's one decision, and returns it.
+func (f *fixture) asked(t *testing.T, n int64) inbox.Decision {
+	t.Helper()
+	if err := f.await(t, n); err != nil {
+		t.Fatalf("StepAwaiting = %v, want nil and the plan decision opened", err)
+	}
+	ds := f.open(t, n)
+	if len(ds) != 1 {
+		t.Fatalf("item %d has %d open decisions after StepAwaiting, want its plan decision", n, len(ds))
+	}
+	return ds[0]
+}
+
+// answer answers the decision d with option and comment and has the inbox
+// carry the answer out, which calls the handler of the option.
+func (f *fixture) answer(t *testing.T, d inbox.Decision, option, comment string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := f.inbox.Answer(ctx, d.ID, inbox.Answer{Option: option, Comment: comment}); err != nil {
+		t.Fatalf("answering the decision %d with %s: %v", d.ID, option, err)
+	}
+	if err := f.inbox.Dispatch(ctx); err != nil {
+		t.Fatalf("carrying out the answer %s of the decision %d: %v", option, d.ID, err)
+	}
+}
+
+// labelled is the entries of evidence that carry label, in order.
+func labelled(evidence []inbox.Evidence, label string) []inbox.Evidence {
+	var out []inbox.Evidence
+	for _, e := range evidence {
+		if e.Label == label {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// texts is the texts of evidence, in order.
+func texts(evidence []inbox.Evidence) []string {
+	out := make([]string, 0, len(evidence))
+	for _, e := range evidence {
+		out = append(out, e.Text)
+	}
+	return out
+}
+
+// writeUnder writes the files of files that lie under prefix into a new
+// directory named as prefix's last element, by their paths below it, and
+// returns the directory.
+func writeUnder(t *testing.T, files map[string]string, prefix string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), path.Base(prefix))
+	for name, content := range files {
+		rel, ok := strings.CutPrefix(name, prefix+"/")
+		if !ok {
+			continue
+		}
+		file := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// branchOf is the branch of item n on its fork.
+func branchOf(n int64) string { return fmt.Sprintf("item-%d", n) }

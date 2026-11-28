@@ -134,6 +134,12 @@ func Run(args []string, env Env) int {
 		}
 		return session.HelperMain(stdin, env.Stdout, env.Stderr, env.HelperOptions...)
 	}
+	// The activation of a package runs in a clone, as the user the clone
+	// belongs to, started by the daemon through its runner: it reads no
+	// configuration and opens nothing of the daemon's.
+	if len(args) > 0 && args[0] == plan.ActivateArg {
+		return plan.ActivateMain(args[1:], env.Stderr)
+	}
 	fs := flag.NewFlagSet("nightshiftd", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
 	configPath := fs.String("config", "", "the configuration `file` (default ~/.nightshift/config.toml)")
@@ -309,9 +315,16 @@ func (d *Daemon) open() error {
 	d.plans.Mount(d.api)
 	// An item that ended keeps no package text and no clone of its fork.
 	d.plans.RegisterWith(d.items)
+	// The plan decision and its handlers are there with or without the
+	// steps: an answer a stopped daemon left is stored at every start.
+	if err := d.plans.RegisterDecision(); err != nil {
+		st.Close()
+		return fmt.Errorf("plans: %w", err)
+	}
 	if !d.env.NoPlanSteps {
 		d.sched.RegisterStep(item.StateNew, d.plans.StepNew)
 		d.sched.RegisterStep(item.StatePlanning, d.plans.StepPlanning)
+		d.sched.RegisterStep(item.StateAwaitingApproval, d.plans.StepAwaiting)
 	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.

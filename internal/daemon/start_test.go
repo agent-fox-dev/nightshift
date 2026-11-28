@@ -24,6 +24,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
+	"github.com/agent-fox-dev/spec/afspec"
 )
 
 // files are the paths a daemon started from writeConfig's file would create.
@@ -114,6 +115,49 @@ func assertNothingCreated(t *testing.T, f files) {
 		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s exists (stat error %v), want it not created", path, err)
 		}
+	}
+}
+
+func TestRun_ActivatesAPackageWithoutAConfiguration(t *testing.T) {
+	t.Parallel()
+	// No configuration file is in the home directory, and none is named.
+	home := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "05_greeting")
+	spec := afspec.CreateSpec("05", "greeting")
+	spec.Title, spec.CreatedAt, spec.Source = "Greeting", "2026-11-28T00:00:00Z", "docs/prd/greeting.md"
+	spec.PRDBody = "# Greeting\n\n## Intent\n\nGreet the person.\n"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := spec.Save(dir); err != nil {
+		t.Fatalf("saving the draft package: %v", err)
+	}
+	for _, r := range []struct {
+		name       string
+		args       []string
+		wantCode   int
+		wantStderr string
+		wantStatus string
+	}{
+		{name: "no directory", args: []string{"activate-package"}, wantCode: 2,
+			wantStderr: "usage: nightshiftd activate-package <directory>\n", wantStatus: "draft"},
+		{name: "a draft package", args: []string{"activate-package", dir}, wantCode: 0, wantStatus: "active"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := daemon.Run(r.args, daemon.Env{Home: home, Stdout: &stdout, Stderr: &stderr})
+		if code != r.wantCode || stderr.String() != r.wantStderr || stdout.Len() != 0 {
+			t.Errorf("%s: Run = %d with %q on stderr and %q on stdout, want %d with %q and nothing", r.name, code, stderr.String(), stdout.String(), r.wantCode, r.wantStderr)
+		}
+		got, err := afspec.LoadSpec(dir)
+		if err != nil {
+			t.Fatalf("%s: loading the package: %v", r.name, err)
+		}
+		if got.Status != r.wantStatus || (r.wantStatus == "active") != (got.IntentHash != nil) {
+			t.Errorf("%s: the package has the status %q and the intent hash %v, want %s", r.name, got.Status, got.IntentHash, r.wantStatus)
+		}
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Errorf("the home directory holds %d entries (%v), want nothing created: no store, no token", len(entries), err)
 	}
 }
 

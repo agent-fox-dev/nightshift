@@ -24,7 +24,9 @@ const stepPlan = "plan"
 // acts on the phase of the plan. In PhaseDraft that is the planner's
 // session, whose package is accepted from the fork; in PhaseReview the
 // reviewer's session, and in PhaseRevise the planner's revision that
-// answers the findings. While the hub is not available it does nothing.
+// answers the findings. In PhaseEnded the item moves on: to the person
+// where the plan needs their approval or the reviewer objected to the
+// end. While the hub is not available it does nothing.
 func (s *Service) StepPlanning(ctx context.Context, it item.Item) error {
 	if it.State != item.StatePlanning || !s.hub.Available(hub.Worker) {
 		return nil
@@ -58,9 +60,26 @@ func (s *Service) StepPlanning(ctx context.Context, it item.Item) error {
 	case PhaseRevise:
 		return s.revise(ctx, it, p)
 	case PhaseEnded:
-		// The rounds are over, and no session is asked for: what follows
-		// is the person's decision about the plan.
+		return s.ended(ctx, it, p)
 	}
+	return nil
+}
+
+// reasonForApproval is the reason of the move to awaiting_approval of an
+// item whose plan goes before the person.
+const reasonForApproval = "plan ready for approval"
+
+// ended is the step of a plan whose rounds are over, for which no session
+// is asked. A plan that needs the person's approval, and any plan the
+// reviewer objected to the end, goes before the person: the item moves to
+// awaiting_approval, whose step opens the plan decision.
+func (s *Service) ended(ctx context.Context, it item.Item, p Plan) error {
+	if (it.PlanApproval && !p.NoPlanApproval) || p.Verdict != session.VerdictAgree {
+		_, err := s.items.Transition(ctx, it.Number, item.StateAwaitingApproval, reasonForApproval)
+		return err
+	}
+	// A plan that needs no approval and that the reviewer agreed to waits
+	// for no one.
 	return nil
 }
 
