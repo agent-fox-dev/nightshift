@@ -22,6 +22,9 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
@@ -63,6 +66,18 @@ type Env struct {
 	// ExitDeadline is how long after a stop signal Run returns at the
 	// latest; zero means 30 seconds.
 	ExitDeadline time.Duration
+	// OutageThreshold is how long the hub has to be unreachable before
+	// the outage is written to the workspaces' threads and notified; zero
+	// means 15 minutes.
+	OutageThreshold time.Duration
+	// HubWatchInterval is how often the hub watch checks the hub monitor;
+	// zero means 30 seconds.
+	HubWatchInterval time.Duration
+	// Wire, when set, is called at each start once every package is wired,
+	// before the inbox carries out the answers a stopped daemon left and
+	// before the API serves, so that a test registers what a later package
+	// would, such as a decision kind and its handlers.
+	Wire func(*Daemon)
 }
 
 // Run runs the daemon with the command-line arguments args (without the
@@ -108,12 +123,23 @@ func Run(args []string, env Env) int {
 		fmt.Fprintln(env.Stderr, err)
 		return 1
 	}
+	if env.Wire != nil {
+		env.Wire(d)
+	}
 
 	// The event log is pruned before the API serves, then hourly; the hub
 	// monitor probes while the hub is unreachable. Both loops, and any
 	// reload, run until the shutdown stops them, before the store closes.
 	d.prune(context.Background())
 	d.removeStrayClones(context.Background())
+	d.startInbox()
+	d.startHubWatch()
+	// Registered after the loops that notify, so that they have stopped
+	// when it ends the commands still running.
+	d.OnShutdown("notify", func(context.Context) error {
+		d.notifier.Stop()
+		return nil
+	})
 	loops, stopLoops := context.WithCancel(context.Background())
 	var background sync.WaitGroup
 	background.Go(func() { d.pruneLoop(loops, orDefault(env.PruneInterval, pruneInterval)) })
@@ -169,7 +195,49 @@ func (d *Daemon) open() error {
 	d.runner = &command.Runner{}
 	d.workspaces = workspace.New(st, d.hub, d.runner, d.cfg.ClonesDir)
 	d.workspaces.Mount(d.api)
+	d.notifier = notify.New(d.cfg.Notify.Command, d.stderr)
+	d.inbox = inbox.New(st, log, d.clock(), d.workspaces, inbox.WithLog(d.stderr), inbox.WithNotifier(d.notifier))
+	d.inbox.Mount(d.api)
+	d.items = item.New(st, d.inbox, log, d.workspaces, d.clock(), d.stderr,
+		item.WithHub(d.hub), item.WithCheckout(item.HubCheckout(d.hub, d.workspaces, d.runner, d.cfg.ClonesDir)))
+	d.items.RegisterWith(d.workspaces)
+	d.items.Mount(d.api)
 	return nil
+}
+
+// startInbox runs the inbox's loop: at once the answers a stopped daemon
+// left are carried out and the reminders due written, then it goes on
+// until the shutdown step inbox stops it, before the store closes. The
+// packages have registered their decision kinds and handlers by then.
+func (d *Daemon) startInbox() { d.runUntilShutdown("inbox", d.inbox.Run) }
+
+// startHubWatch runs the hub watch, which writes the hub's outage and a
+// refused token to the workspaces' threads, until the shutdown step
+// "hub watch" stops it.
+func (d *Daemon) startHubWatch() {
+	w := inbox.NewHubWatch(d.hub.Monitor(), d.workspaces, d.inbox, d.notifier, d.clock(),
+		inbox.WithOutageThreshold(d.env.OutageThreshold), inbox.WithWatchInterval(d.env.HubWatchInterval))
+	d.runUntilShutdown("hub watch", w.Run)
+}
+
+// runUntilShutdown runs loop in a goroutine until the shutdown step name
+// cancels its context and waits for it to return.
+func (d *Daemon) runUntilShutdown(name string, loop func(context.Context)) {
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		loop(ctx)
+	}()
+	d.OnShutdown(name, func(stepCtx context.Context) error {
+		stop()
+		select {
+		case <-done:
+			return nil
+		case <-stepCtx.Done():
+			return stepCtx.Err()
+		}
+	})
 }
 
 // removeStrayClones removes the clones a registration cut off by a crash
@@ -234,6 +302,9 @@ type Daemon struct {
 	api        *api.Server
 	runner     *command.Runner
 	workspaces *workspace.Service
+	inbox      *inbox.Inbox
+	items      *item.Service
+	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
 
@@ -260,3 +331,14 @@ func (d *Daemon) Runner() *command.Runner { return d.runner }
 
 // Workspaces is the service of the registered workspaces.
 func (d *Daemon) Workspaces() *workspace.Service { return d.workspaces }
+
+// Inbox is the daemon's threads, which other packages write to.
+func (d *Daemon) Inbox() *inbox.Inbox { return d.inbox }
+
+// Items is the daemon's work items, which other packages move through
+// their states.
+func (d *Daemon) Items() *item.Service { return d.items }
+
+// Notifier runs the notification command, which other packages call with
+// their events.
+func (d *Daemon) Notifier() *notify.Notifier { return d.notifier }

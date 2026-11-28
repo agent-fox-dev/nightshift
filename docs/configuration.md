@@ -15,6 +15,7 @@ configuration file; see [cli.md](cli.md) for its flags and environment.
 | `[hub] endpoint` | the Parley hub's base URL | none, required |
 | `[hub] worker_token` | the worker token | none, required |
 | `[hub] approver_token` | the approver token | none, required |
+| `[notify] command` | the command that tells the person they are needed (see *Telling the person*) | none: nothing is run |
 
 A leading `~/` in `token_file`, `clones_dir` and `[store] path` is the home
 directory of the daemon's user. The parent directories of the store and the token file
@@ -32,6 +33,45 @@ worker_token = "parley_pat_<token_id>_<secret>"
 approver_token = "parley_pat_<token_id>_<secret>"
 ```
 
+## Telling the person
+
+When `[notify] command` is set, the daemon runs it with `sh -c`, as the
+daemon's user, each time a decision opens (`decision_opened`), a decision's
+24-hour reminder is written (`decision_reminder`), and the hub has been
+unreachable for 15 minutes (`hub_unreachable`, once per outage); later
+packages add `workspace_red`, `workspace_held` and `brief`.
+
+```toml
+[notify]
+command = "~/bin/tell-me"
+```
+
+The command gets one JSON document on its standard input, which is then
+closed: `event`, `time` (RFC 3339, UTC) and, where there are any,
+`workspace`, `item`, `thread` (the thread's URL path) and, for the two
+decision events, `decision`:
+
+```json
+{"event": "decision_opened", "time": "2026-11-28T10:00:00Z",
+ "workspace": "demo", "item": 12, "thread": "/api/v1/threads/31",
+ "decision": {"id": 5, "kind": "plan",
+              "question": "Approve the plan for item 12?",
+              "options": ["approve", "revise", "abandon"]}}
+```
+
+Nothing waits for the command, and it runs once per event. It runs in a
+process group of its own, which is ended when the command exits, when it
+has run for 30 seconds, and when the daemon stops. A command that fails is
+noted on the daemon's stderr in one line, and not run again for that event:
+
+```
+notify: decision_opened: exit 3: <first line of its error output>
+notify: decision_opened: timed out after 30s: <first line of its error output>
+notify: decision_opened: <the error starting it>
+```
+
+A key under `[notify]` other than `command` fails the start check `config`.
+
 ## Clones of the workspaces
 
 The daemon runs a workspace's health command in a clone of it under
@@ -44,6 +84,11 @@ workspace; anything else there is left as it is. Before git works in a kept
 clone, its `.git/config` is written anew and its hooks are removed, so that
 nothing a health command wrote into `.git` runs with the token. `git` and `sh` must be installed on
 the daemon's machine.
+
+`nightshift item import --spec` reads the spec package from a second clone,
+`clones_dir/<slug>.import`, brought to the hub's tip of the default branch.
+It belongs to no registered slug, so a start of the daemon removes it, and
+the next import clones it again.
 
 ## The two hub tokens
 

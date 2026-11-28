@@ -18,9 +18,10 @@ type Config struct {
 	Listen    string `toml:"listen"`
 	TokenFile string `toml:"token_file"`
 	// ClonesDir holds the workspaces' clones, one directory per slug.
-	ClonesDir string      `toml:"clones_dir"`
-	Store     StoreConfig `toml:"store"`
-	Hub       HubConfig   `toml:"hub"`
+	ClonesDir string       `toml:"clones_dir"`
+	Store     StoreConfig  `toml:"store"`
+	Hub       HubConfig    `toml:"hub"`
+	Notify    NotifyConfig `toml:"notify"`
 }
 
 // StoreConfig is the [store] table.
@@ -33,6 +34,14 @@ type HubConfig struct {
 	Endpoint      string `toml:"endpoint"`
 	WorkerToken   string `toml:"worker_token"`
 	ApproverToken string `toml:"approver_token"`
+}
+
+// NotifyConfig is the [notify] table.
+type NotifyConfig struct {
+	// Command is run with sh -c, with one JSON document of the event on its
+	// standard input, each time the person is to be told of one; empty, as
+	// by default, tells nobody.
+	Command string `toml:"command"`
 }
 
 // Defaults of the keys a file may omit.

@@ -93,19 +93,97 @@ func Open(st *store.Store, clock func() time.Time) (*Log, error) {
 // store, and only then hands it to every subscriber. A subscriber whose
 // buffer is full is dropped rather than waited for.
 func (l *Log) Append(ctx context.Context, typ string, data any) (Event, error) {
+	var ev Event
+	err := l.Tx(ctx, func(tx *Tx) error {
+		if err := tx.Append(typ, data); err != nil {
+			return err
+		}
+		ev = tx.events[0]
+		return nil
+	})
+	if err != nil {
+		return Event{}, err
+	}
+	return ev, nil
+}
+
+// Tx is a store transaction of the log: the change a caller makes through
+// its *sql.Tx and the events it appends are kept together or not at all.
+type Tx struct {
+	*sql.Tx
+	ctx    context.Context
+	log    *Log
+	events []Event
+}
+
+// Context is the context the transaction was begun with, for the
+// statements the caller runs in it.
+func (tx *Tx) Context() context.Context { return tx.ctx }
+
+// Append writes an event of type typ with data as its JSON in the
+// transaction, with the seq after the last one given; subscribers receive
+// it once the transaction has committed.
+func (tx *Tx) Append(typ string, data any) error {
 	raw, err := json.Marshal(data)
 	if err != nil {
-		return Event{}, fmt.Errorf("event %s: %w", typ, err)
+		return fmt.Errorf("event %s: %w", typ, err)
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	seq := tx.log.last + int64(len(tx.events)) + 1
 	// Through UnixNano and back, so that the event returned equals the one
 	// read from the store.
-	ev := Event{Seq: l.last + 1, Time: time.Unix(0, l.clock().UnixNano()).UTC(), Type: typ, Data: raw}
-	if err := l.write(ctx, ev); err != nil {
-		return Event{}, fmt.Errorf("event %s: %w", typ, err)
+	ev := Event{Seq: seq, Time: time.Unix(0, tx.log.clock().UnixNano()).UTC(), Type: typ, Data: raw}
+	if _, err := tx.ExecContext(tx.ctx, `INSERT INTO events (seq, time, type, data) VALUES (?, ?, ?, ?)`,
+		ev.Seq, ev.Time.UnixNano(), ev.Type, string(ev.Data)); err != nil {
+		return fmt.Errorf("event %s: %w", typ, err)
 	}
-	l.last = ev.Seq
+	tx.events = append(tx.events, ev)
+	return nil
+}
+
+// Tx runs fn in a store transaction and commits what it wrote, the events
+// it appended included; the events reach the subscribers only after the
+// commit, in order. When fn or the commit fails, nothing is kept and
+// nothing is delivered. Transactions of the log run one at a time, so fn
+// reads what no other writer of the log changes before it commits; fn must
+// not call the log's Append or Tx.
+func (l *Log) Tx(ctx context.Context, fn func(tx *Tx) error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	sqlTx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("event log: %w", err)
+	}
+	defer sqlTx.Rollback()
+	// A write first takes the store's write lock before fn reads, waiting
+	// for it as the busy timeout allows; a transaction that read first
+	// could not take it once another writer of the store had committed
+	// meanwhile, and would fail with SQLITE_BUSY_SNAPSHOT.
+	if _, err := sqlTx.ExecContext(ctx, `UPDATE event_counter SET last_seq = last_seq WHERE id = 1`); err != nil {
+		return fmt.Errorf("event log: %w", err)
+	}
+	tx := &Tx{Tx: sqlTx, ctx: ctx, log: l}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if len(tx.events) > 0 {
+		last := tx.events[len(tx.events)-1].Seq
+		if _, err := sqlTx.ExecContext(ctx, `UPDATE event_counter SET last_seq = ? WHERE id = 1`, last); err != nil {
+			return fmt.Errorf("event log: %w", err)
+		}
+	}
+	if err := sqlTx.Commit(); err != nil {
+		return fmt.Errorf("event log: %w", err)
+	}
+	for _, ev := range tx.events {
+		l.last = ev.Seq
+		l.publish(ev)
+	}
+	return nil
+}
+
+// publish hands ev to every subscriber, dropping one whose buffer is
+// full; l.mu is held.
+func (l *Log) publish(ev Event) {
 	for sub, ch := range l.subs {
 		select {
 		case ch <- ev:
@@ -115,23 +193,6 @@ func (l *Log) Append(ctx context.Context, typ string, data any) (Event, error) {
 			close(sub.done)
 		}
 	}
-	return ev, nil
-}
-
-func (l *Log) write(ctx context.Context, ev Event) error {
-	tx, err := l.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO events (seq, time, type, data) VALUES (?, ?, ?, ?)`,
-		ev.Seq, ev.Time.UnixNano(), ev.Type, string(ev.Data)); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE event_counter SET last_seq = ? WHERE id = 1`, ev.Seq); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 // After returns the kept events with a seq greater than seq, in order. It

@@ -145,7 +145,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
 	// The shell is reaped only once its group has been signalled: until
 	// then its process id, which is the group's, can name no other group.
 	exited := make(chan error, 1)
-	go func() { exited <- awaitExit(cmd.Process.Pid) }()
+	go func() { exited <- AwaitExit(cmd.Process.Pid) }()
 
 	timer := time.NewTimer(spec.Timeout)
 	defer timer.Stop()

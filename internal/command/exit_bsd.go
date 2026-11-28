@@ -4,9 +4,11 @@ package command
 
 import "syscall"
 
-// awaitExit blocks until the process pid, a child of this one, has exited,
-// and leaves it to be reaped: a kqueue's NOTE_EXIT does not reap.
-func awaitExit(pid int) error {
+// AwaitExit blocks until the process pid, a child of this one, has exited,
+// and leaves it to be reaped: a kqueue's NOTE_EXIT does not reap. Until
+// the child is reaped its process id, and so its process group's, names no
+// other process, so the group can be signalled safely in between.
+func AwaitExit(pid int) error {
 	kq, err := syscall.Kqueue()
 	if err != nil {
 		return err

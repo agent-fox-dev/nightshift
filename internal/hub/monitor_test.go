@@ -3,6 +3,7 @@ package hub_test
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -130,5 +131,44 @@ func TestMonitor_ProbesUntilTheHubIsReady(t *testing.T) {
 	}
 	if hub.DefaultProbeInterval != 30*time.Second {
 		t.Errorf("DefaultProbeInterval = %v, want 30s", hub.DefaultProbeInterval)
+	}
+}
+
+func TestMonitor_ReportsTheErrorOfEachRefusedToken(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	c := hub.New(h.URL(), worker, approver)
+	m := c.Monitor()
+	refused := func(cred hub.Credential) {
+		t.Helper()
+		req, err := c.NewRequest(t.Context(), http.MethodGet, "/api/v1/user/tokens/x", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := c.Do(t.Context(), cred, req)
+		if err == nil {
+			resp.Body.Close()
+			t.Fatalf("a request with the revoked %s token succeeded", cred)
+		}
+	}
+	const workerErr, approverErr = "worker token: 401 unauthenticated", "approver token: 401 unauthenticated"
+
+	if got := m.CredentialErrors(); len(got) != 0 {
+		t.Errorf("CredentialErrors() = %q before any refusal, want none", got)
+	}
+	h.Revoke(approver)
+	refused(hub.Approver)
+	if got := m.CredentialErrors(); !slices.Equal(got, []string{approverErr}) {
+		t.Errorf("CredentialErrors() = %q, want the approver token's alone", got)
+	}
+	h.Revoke(worker)
+	refused(hub.Worker)
+	if got := m.CredentialErrors(); !slices.Equal(got, []string{workerErr, approverErr}) {
+		t.Errorf("CredentialErrors() = %q, want the worker token's, then the approver token's", got)
+	}
+	c.SetTokens(h.GoodTokens())
+	if got := m.CredentialErrors(); len(got) != 0 {
+		t.Errorf("CredentialErrors() = %q after new tokens, want none", got)
 	}
 }

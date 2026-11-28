@@ -298,3 +298,119 @@ func TestAppend_DropsASubscriberThatStopsReading(t *testing.T) {
 		t.Errorf("Subscribers() = %d, want 1", n)
 	}
 }
+
+func TestTx_WritesTheChangeAndItsEventsTogetherOrNeither(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("refused")
+	tests := []struct {
+		name string
+		fail error
+		// wantSeqs are the events kept and delivered after the transaction.
+		wantSeqs  []int64
+		wantTable bool
+	}{
+		{name: "committed", wantSeqs: []int64{1, 2}, wantTable: true},
+		{name: "rolled back", fail: refused, wantSeqs: []int64{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.Open(t)
+			l := openLog(t, st, newClock(day0))
+			sub := l.SubscribeNow()
+			defer sub.Close()
+
+			err := l.Tx(context.Background(), func(tx *event.Tx) error {
+				if _, err := tx.ExecContext(tx.Context(), `CREATE TABLE probe (v TEXT)`); err != nil {
+					return err
+				}
+				for _, typ := range []string{"test.first", "test.second"} {
+					if err := tx.Append(typ, map[string]string{"type": typ}); err != nil {
+						return err
+					}
+				}
+				select {
+				case ev := <-sub.C:
+					t.Errorf("event %d was delivered before the transaction ended", ev.Seq)
+				default:
+				}
+				return tt.fail
+			})
+
+			if !errors.Is(err, tt.fail) {
+				t.Fatalf("Tx returned %v, want %v", err, tt.fail)
+			}
+			var tables int
+			if err := st.DB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'probe'`).Scan(&tables); err != nil {
+				t.Fatal(err)
+			}
+			if got := tables == 1; got != tt.wantTable {
+				t.Errorf("the transaction's change is kept: %v, want %v", got, tt.wantTable)
+			}
+			kept, err := l.After(context.Background(), 0)
+			if err != nil {
+				t.Fatalf("After(0): %v", err)
+			}
+			if got, want := fmt.Sprint(seqs(kept)), fmt.Sprint(tt.wantSeqs); got != want {
+				t.Errorf("kept seqs = %s, want %s", got, want)
+			}
+			var delivered []int64
+			for range tt.wantSeqs {
+				select {
+				case ev := <-sub.C:
+					delivered = append(delivered, ev.Seq)
+				case <-time.After(time.Second):
+				}
+			}
+			select {
+			case ev := <-sub.C:
+				delivered = append(delivered, ev.Seq)
+			default:
+			}
+			if got, want := fmt.Sprint(delivered), fmt.Sprint(tt.wantSeqs); got != want {
+				t.Errorf("delivered seqs = %v, want %s", delivered, want)
+			}
+			if next := appendEvent(t, l, "test.next"); next.Seq != int64(len(tt.wantSeqs))+1 {
+				t.Errorf("the next Append got seq %d, want %d", next.Seq, len(tt.wantSeqs)+1)
+			}
+		})
+	}
+}
+
+// A writer of the store that does not go through the log, such as the
+// workspace service, may commit while a transaction of the log has read
+// and not yet written; the transaction still commits, and the other
+// writer waits for it rather than fail it.
+func TestTx_CommitsBesideAWriterOutsideTheLog(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	l := openLog(t, st, newClock(day0))
+	if _, err := st.DB().Exec(`CREATE TABLE elsewhere (n INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	other := make(chan error, 1)
+
+	err := l.Tx(context.Background(), func(tx *event.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(tx.Context(), `SELECT count(*) FROM events`).Scan(&n); err != nil {
+			return err
+		}
+		go func() {
+			_, err := st.DB().Exec(`INSERT INTO elsewhere (n) VALUES (1)`)
+			other <- err
+		}()
+		select {
+		case err := <-other:
+			other <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+		return tx.Append("test.written", map[string]int{"read": n})
+	})
+
+	if err != nil {
+		t.Errorf("Tx beside a writer outside the log = %v, want nil", err)
+	}
+	if err := <-other; err != nil {
+		t.Errorf("the writer outside the log failed: %v", err)
+	}
+}

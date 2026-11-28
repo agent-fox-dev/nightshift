@@ -25,6 +25,9 @@ type Env struct {
 	// Getenv reads an environment variable.
 	Getenv         func(string) string
 	Stdout, Stderr io.Writer
+	// Interrupt ends nightshift watch, which otherwise runs until SIGINT or
+	// SIGTERM; when nil, watch takes them from the process.
+	Interrupt <-chan struct{}
 }
 
 // Command is one command of nightshift.
@@ -139,6 +142,7 @@ func Run(args []string, env Env) int {
 		usage:     fs.Usage,
 		addr:      resolveAddr(g.addr, env.Getenv),
 		tokenPath: g.tokenFile,
+		interrupt: env.Interrupt,
 	}
 	if c.tokenPath == "" {
 		c.tokenPath = filepath.Join(env.Home, ".nightshift", "token")

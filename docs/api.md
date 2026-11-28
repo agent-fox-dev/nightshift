@@ -137,6 +137,9 @@ answer the workspace object:
   count.
 - `created_at`: RFC 3339, UTC.
 
+- `items`: the counts of the workspace's open work items by state (see
+  *The workspace's items*).
+
 Other packages may add members to the object.
 
 A route under `/api/v1/workspaces/{slug}` for a slug that is not
@@ -255,8 +258,9 @@ Removes the workspace from nightshift: its record, the names of the rules
 The removal waits for a protection or unprotection of the workspace being
 written, and for a health command running in its clone. A clone that cannot
 be removed does not fail it; the next start of the daemon removes it. A
-removal another package refuses (such as one for open work items) is `409
-conflict` with that package's reason.
+removal another package refuses is `409 conflict` with that package's
+reason; one refused for open work items names them (see *The workspace's
+items*), and a removal takes the workspace's items and threads with it.
 
 ### `POST /api/v1/workspaces/{slug}/policy/rules`
 
@@ -306,3 +310,252 @@ Refused with `409 conflict`: `not a rule nightshift wrote` for a name not
 recorded for this workspace, before the hub is asked (also for a rule of
 that name the person wrote); `policy changed meanwhile; run the command
 again`.
+
+## Work items
+
+A work item is one piece of work in one workspace: a change request or a
+defect typed as text, an issue imported from the forge, or a spec package.
+Its number is unique in nightshift: numbers start at 1, rise by one over
+all workspaces and are never given twice, not even after a workspace's
+removal. Every item has one thread (see *Threads*).
+
+The item object:
+
+```json
+{"number": 12, "workspace": "demo", "kind": "defect",
+ "title": "Greeting drops the name", "state": "new",
+ "state_since": "2026-11-28T10:00:00Z", "created_at": "2026-11-28T10:00:00Z",
+ "plan_approval": true,
+ "source": {"type": "issue", "issue": 7, "url": "https://…"},
+ "parent": null, "children": [],
+ "thread": "/api/v1/threads/31",
+ "waiting_on": null, "markers": []}
+```
+
+- `kind`: `spec`, `defect` or `change_request`.
+- `title`: for a text, its first line that is not blank, cut to 80 Unicode
+  code points (`untitled` when every line is blank); for an issue or a
+  package, its title.
+- `plan_approval`: `false` when the item was created with
+  `no_plan_approval`; a later package acts on it.
+- `source.type`: `text`, `issue`, `spec` or `item` (an item created from
+  another). A list names the source only: `issue` and `url`, `spec_id` and
+  `spec_name`, or `item`. `GET /api/v1/items/{number}` adds its content:
+  the `text`; the issue's `title`, `body`, `labels`, `comments` (`[{author,
+  body, created_at}]`, oldest first) and `comments_truncated`; or the
+  package's `dir`, relative to the repository (`.specs/04_greeting`).
+- `parent` and `children`: the item an item was created from, and the items
+  created from it, by number.
+- `waiting_on`: `{id, kind, question}` of the item's oldest open decision,
+  or `null`.
+- `markers`: names other packages report for the item (`paused`, `taken
+  over`).
+
+An item is in one of eleven states, and moves only along these transitions:
+
+| From | To |
+|---|---|
+| `new` | `planning`, `ready`, `abandoned` |
+| `planning` | `awaiting_approval`, `ready`, `abandoned` |
+| `awaiting_approval` | `planning`, `ready`, `abandoned` |
+| `ready` | `implementing`, `abandoned` |
+| `implementing` | `reviewing`, `abandoned` |
+| `reviewing` | `implementing`, `landing`, `abandoned` |
+| `landing` | `implementing`, `verifying`, `abandoned` |
+| `verifying` | `publishing`, `awaiting_approval` |
+| `publishing` | `done` |
+| `done`, `abandoned` | none |
+
+Every transition writes the entry `state` (`<from> -> <to>`, followed by
+`: <reason>` when there is one) to the item's thread, which marks it unread
+for `done` and `abandoned`, and appends the event `item.updated`.
+
+A route under `/api/v1/items/{number}` for a number that is not a positive
+decimal integer is `400 invalid_request`; for a number no item has, `404
+not_found`.
+
+### `POST /api/v1/items`
+
+Creates an item from a text:
+
+```json
+{"workspace": "demo", "text": "Add a greeting endpoint", "kind": "defect", "no_plan_approval": true}
+```
+
+`kind` is `defect` or `change_request` (the default); `no_plan_approval`
+is `false` by default. `201` answers the item, in the state `new`, with the
+entry `created` (`item <N> created: <title>`) in its new thread and the
+event `item.created` (`{item, workspace, state, thread}`). A body that is
+not a JSON object, has an unknown member, names no workspace, carries a
+text of no or more than 20,000 code points, or a `kind` other than the two
+is `400 invalid_request`; a workspace that is not registered is `404
+not_found`. Nothing is stored then.
+
+### `POST /api/v1/items/import`
+
+Creates an item from an issue of the forge, `{"workspace", "issue": N,
+"no_plan_approval"?}`, or from a spec package on the default branch,
+`{"workspace", "spec": "NN"}`, and answers `201` with the item in the
+state `new`.
+
+An issue is read from the hub with the worker token, with its comments, up
+to 1,000; `comments_truncated` is `true` when it has more. Its kind is
+`defect` when its labels hold `af:defect` or `bug`, compared ignoring case,
+and `change_request` otherwise.
+
+A package is looked up in `.specs/` of the tip of the default branch: the
+hub's `head_sha` of the workspace is brought into the clone
+`<clones_dir>/<slug>.import`, and the package with that number is loaded
+and validated. Its kind is `spec` and `plan_approval` is `true`.
+
+The refusals, none of which stores anything:
+
+| Status | `error_type` | When |
+|---|---|---|
+| `400` | `invalid_request` | a body that is not a JSON object; both `issue` and `spec`, or neither; an `issue` that is not a positive integer; a `spec` that is not a string of two or more digits; `no_plan_approval` beside `spec` |
+| `404` | `not_found` | a workspace that is not registered; `package <NN> not found on the default branch` |
+| `409` | `conflict` | `issue #<N> is already item <M>` or `package <NN> is already item <M>`, also when item M is abandoned, checked before the hub is asked; `#<N> is a pull request`; `package <NN> does not load: <reason>`, the reason being the load error or the validator's first error as `<check>: <message>`; `package <NN> is <status>, not active`; `package <NN> has no open task` |
+| `502` | `hub_error` | the hub answered the issue or a page of its comments with an error, or the issue's comments could not be read (`<error_type>: <message>`); the default branch could not be fetched |
+| `503` | `hub_unavailable` | the hub is unreachable, has refused the worker token, or gave no answer |
+
+### `GET /api/v1/items`
+
+`200 {"items": [<item>, …]}` in ascending order of number; `workspace=<slug>`
+and `state=<state>` filter it. An unknown state is `400 invalid_request`; a
+workspace that is not registered, `404 not_found`.
+
+### `GET /api/v1/items/{number}`
+
+`200` with the item and the whole of its source.
+
+### `POST /api/v1/items/{number}/abandon`
+
+Ends an item that has not landed, with no body or `{"reason"}`. The hooks
+other packages register (ending the item's sessions, abandoning its change)
+run in the order they were registered; one that fails is written to the
+thread as the entry `abandon_hook_failed` (`<name>: <error>`) and the
+abandon goes on. The item's open decisions are closed with the reason `item
+abandoned`, and the item moves to `abandoned`, its thread unread. `200`
+answers the item. An item that is `verifying`, `publishing` or `done` is
+`409 conflict` with `item <N> is <state> and cannot be abandoned`; one
+already abandoned, `409 conflict` with `item <N> is already abandoned`.
+
+### The workspace's items
+
+The workspace object carries `items`, the counts of the workspace's items
+in each state other than `done` and `abandoned` (`{"ready": 2, "landing":
+1}`, or `{}`). `DELETE /api/v1/workspaces/{slug}` is `409 conflict` while
+the workspace has an item that is neither `done` nor `abandoned`, with
+`workspace <slug> has open work items: <N> (<state>), …` in ascending order
+of number; otherwise the workspace's items, its threads, their entries and
+their decisions go with it, and `thread.removed` (`{thread}`) is appended
+for each thread.
+
+## Threads
+
+A thread is the record of one item, of one workspace (for what concerns no
+single item, such as the hub's outage) or of the installation (the daily
+brief). It is a list of entries, each with a `seq` from 1, a time, a kind
+and a text, which nightshift writes from what it did and what the hub
+reported. A thread is **unread** from the first entry that marks it (an
+item `done` or `abandoned`, a decision opened, a reminder, the hub's
+outage, …) until it is read through `GET /api/v1/threads/{id}` or marked
+read. Every entry appends the event `thread.updated` (`{thread, unread}`).
+
+The thread object:
+
+```json
+{"id": 31, "path": "/api/v1/threads/31", "kind": "item",
+ "workspace": "demo", "item": 12, "title": "Greeting drops the name",
+ "unread": true, "last_activity": "2026-11-28T10:05:00Z",
+ "open_decisions": [{"id": 5, "kind": "plan", "question": "…"}]}
+```
+
+`kind` is `item`, `workspace` (titled `workspace <slug>`) or `brief`
+(titled `daily brief`, with `workspace` and `item` `null`). A list answers
+`{"items": […], "next_cursor": <string or null>}` and is read on with
+`cursor=<next_cursor>`.
+
+A thread id that is not a positive decimal integer is `400
+invalid_request`; one no thread has, `404 not_found`.
+
+### `GET /api/v1/threads`
+
+The threads, newest activity first, 50 to a page: `view=all` (the
+default), `unread` or `action` (those with an open decision), and
+`workspace=<slug>`, which leaves the brief thread out. An unknown view or a
+cursor this API did not give is `400 invalid_request`; a workspace that is
+not registered, `404 not_found`.
+
+### `GET /api/v1/threads/{id}`
+
+`200` with the thread, its `entries` (`[{seq, time, kind, text, unread}]`,
+in order, `unread` true from the first unread entry on) and its
+`decisions` in the order they were opened. The thread is then marked read;
+the answer's `unread` is the mark as it was before the request.
+
+### `POST /api/v1/threads/{id}/read`
+
+Marks the thread read and answers `200` with it, as a list gives it. The
+event `thread.updated` is appended only when it was unread.
+
+## Decisions
+
+A decision is a question to the person with fixed options. Other packages
+declare its kind and options, open it on a thread and register the handler
+that carries out each answer. It never takes an option by itself; it waits
+until it is answered, or closed by the package that opened it.
+
+```json
+{"id": 5, "kind": "plan", "state": "open", "thread": "/api/v1/threads/31",
+ "workspace": "demo", "item": 12,
+ "question": "Approve the plan for item 12?",
+ "evidence": [{"label": "draft change", "url": "https://…"},
+              {"label": "reviewer's verdict", "text": "agree"}],
+ "options": [{"key": "approve", "does": "activates the package",
+              "comment_required": false, "recommended": true}],
+ "blocks": "item 12", "opened_at": "2026-11-28T10:00:00Z",
+ "answer": null, "closed_reason": null}
+```
+
+`state` is `open`, `answered` or `closed`; `answer` is `{option, comment,
+record, time}`. A decision keeps the options it was opened with. Opening one
+writes the entry `decision_opened` (`<kind>: <question>`, marking the thread
+unread) and appends `decision.opened`; an answer writes `decision_answered`
+(`<kind>: <option>[: <comment>]`) and appends `decision.answered`; closing
+writes `decision_closed` (`<kind>: closed: <reason>`) and appends
+`decision.closed`. A decision open for 24 hours puts the entry
+`decision_reminder` (`<kind>: open since <opened_at>: <question>`, marking
+the thread unread) in its thread, and again every 24 hours; a daemon that
+was stopped for days writes one.
+
+An answer is stored first and carried out by its handler afterwards, within
+5 seconds, without the request waiting for it, and at the next start when
+the daemon stopped in between. A handler that returns an error is called
+again every 30 seconds until it succeeds; the first failure is written to
+the thread as `decision_effect_failed` (`<kind>: <option> could not be
+carried out: <error>`).
+
+### `GET /api/v1/decisions`
+
+The open decisions, or every decision with `state=all`, oldest first, 50 to
+a page, as a list with `next_cursor`. Any other `state` is `400
+invalid_request`.
+
+### `GET /api/v1/decisions/{id}`
+
+`200` with the decision; an id no decision has is `404 not_found`.
+
+### `POST /api/v1/decisions/{id}/answer`
+
+`{"option", "comment"?, "record"?}` answers an open decision; `200` answers
+the decision, `answered`. The refusals, which change nothing:
+
+| Status | `error_type` | When |
+|---|---|---|
+| `409` | `already_answered` | the decision is answered, whatever the body names; the body carries the first answer as `answer` |
+| `409` | `conflict` | `decision <id> was closed: <reason>` |
+| `400` | `unknown_option` | an option the decision does not have, or none |
+| `400` | `comment_required` | the option requires a comment and there is none, or only white space |
+| `400` | `invalid_request` | a body that is not a JSON object |
+| `404` | `not_found` | an id no decision has |

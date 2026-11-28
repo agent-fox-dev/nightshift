@@ -3,35 +3,1030 @@
   "spec_id": "03",
   "spec_name": "work_items_and_inbox",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-28T15:11:02Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestCreateItemThread_GivesAnItemOneThread",
+              "failed": {
+                "at": "2026-11-28T13:55:05Z",
+                "tree": "8ca693428b27e279b6e55e4492c8880399158bf0"
+              },
+              "passed": {
+                "at": "2026-11-28T13:59:20Z",
+                "tree": "112bc9f95b21b2c445e6a0f2948b5d2de97f8ca6"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestWorkspaceThread_GivesConcurrentFirstCallsOneThread",
+              "failed": {
+                "at": "2026-11-28T13:55:05Z",
+                "tree": "8ca693428b27e279b6e55e4492c8880399158bf0"
+              },
+              "passed": {
+                "at": "2026-11-28T13:59:20Z",
+                "tree": "112bc9f95b21b2c445e6a0f2948b5d2de97f8ca6"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestBriefThread_IsTheSameThreadAtEveryCall",
+              "failed": {
+                "at": "2026-11-28T13:55:05Z",
+                "tree": "8ca693428b27e279b6e55e4492c8880399158bf0"
+              },
+              "passed": {
+                "at": "2026-11-28T13:59:20Z",
+                "tree": "112bc9f95b21b2c445e6a0f2948b5d2de97f8ca6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestAppend_StoresEntriesInSeqOrderAndMarksTheThreadUnread",
+              "failed": {
+                "at": "2026-11-28T13:55:05Z",
+                "tree": "8ca693428b27e279b6e55e4492c8880399158bf0"
+              },
+              "passed": {
+                "at": "2026-11-28T13:59:20Z",
+                "tree": "112bc9f95b21b2c445e6a0f2948b5d2de97f8ca6"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestAppend_RefusesAndWritesNothing",
+              "failed": {
+                "at": "2026-11-28T13:55:05Z",
+                "tree": "8ca693428b27e279b6e55e4492c8880399158bf0"
+              },
+              "passed": {
+                "at": "2026-11-28T13:59:20Z",
+                "tree": "112bc9f95b21b2c445e6a0f2948b5d2de97f8ca6"
+              }
+            },
+            {
+              "test": "./internal/event:TestTx_WritesTheChangeAndItsEventsTogetherOrNeither",
+              "failed": {
+                "at": "2026-11-28T13:55:05Z",
+                "tree": "8ca693428b27e279b6e55e4492c8880399158bf0"
+              },
+              "passed": {
+                "at": "2026-11-28T13:59:20Z",
+                "tree": "112bc9f95b21b2c445e6a0f2948b5d2de97f8ca6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestListThreads_PagesTheViewNewestFirst",
+              "failed": {
+                "at": "2026-11-28T13:55:05Z",
+                "tree": "8ca693428b27e279b6e55e4492c8880399158bf0"
+              },
+              "passed": {
+                "at": "2026-11-28T13:59:20Z",
+                "tree": "112bc9f95b21b2c445e6a0f2948b5d2de97f8ca6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestGetThread_AnswersItAsItWasThenMarksItRead",
+              "failed": {
+                "at": "2026-11-28T13:55:05Z",
+                "tree": "8ca693428b27e279b6e55e4492c8880399158bf0"
+              },
+              "passed": {
+                "at": "2026-11-28T13:59:20Z",
+                "tree": "112bc9f95b21b2c445e6a0f2948b5d2de97f8ca6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestMarkThreadRead_MarksItReadOnce",
+              "failed": {
+                "at": "2026-11-28T13:55:05Z",
+                "tree": "8ca693428b27e279b6e55e4492c8880399158bf0"
+              },
+              "passed": {
+                "at": "2026-11-28T13:59:20Z",
+                "tree": "112bc9f95b21b2c445e6a0f2948b5d2de97f8ca6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.6",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestThreadRoutes_RefuseWhatTheyCannotServe",
+              "failed": {
+                "at": "2026-11-28T13:55:05Z",
+                "tree": "8ca693428b27e279b6e55e4492c8880399158bf0"
+              },
+              "passed": {
+                "at": "2026-11-28T13:59:20Z",
+                "tree": "112bc9f95b21b2c445e6a0f2948b5d2de97f8ca6"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestOpen_StoresTheDecisionWithTheKindsOptionsOfThatMoment",
+              "failed": {
+                "at": "2026-11-28T14:07:53Z",
+                "tree": "7ef5663cdccffe11bb0e85472f71b4dd28ad7cb6"
+              },
+              "passed": {
+                "at": "2026-11-28T14:13:15Z",
+                "tree": "acf1f5578b17174849a1a9c86ac5309d876dc549"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestDecisionCalls_RefuseAndChangeNothing",
+              "failed": {
+                "at": "2026-11-28T14:07:53Z",
+                "tree": "7ef5663cdccffe11bb0e85472f71b4dd28ad7cb6"
+              },
+              "passed": {
+                "at": "2026-11-28T14:13:15Z",
+                "tree": "acf1f5578b17174849a1a9c86ac5309d876dc549"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestListDecisions_AnswersThemOldestFirst",
+              "failed": {
+                "at": "2026-11-28T14:07:53Z",
+                "tree": "7ef5663cdccffe11bb0e85472f71b4dd28ad7cb6"
+              },
+              "passed": {
+                "at": "2026-11-28T14:13:15Z",
+                "tree": "acf1f5578b17174849a1a9c86ac5309d876dc549"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestAnswerDecision_StoresTheAnswerWithItsEntryAndEvent",
+              "failed": {
+                "at": "2026-11-28T14:07:53Z",
+                "tree": "7ef5663cdccffe11bb0e85472f71b4dd28ad7cb6"
+              },
+              "passed": {
+                "at": "2026-11-28T14:13:15Z",
+                "tree": "acf1f5578b17174849a1a9c86ac5309d876dc549"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestAnswerDecision_RefusesAndChangesNothing",
+              "failed": {
+                "at": "2026-11-28T14:07:53Z",
+                "tree": "7ef5663cdccffe11bb0e85472f71b4dd28ad7cb6"
+              },
+              "passed": {
+                "at": "2026-11-28T14:13:15Z",
+                "tree": "acf1f5578b17174849a1a9c86ac5309d876dc549"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.6",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestAnswer_HasTheHandlerCarryItOut",
+              "failed": {
+                "at": "2026-11-28T14:07:53Z",
+                "tree": "7ef5663cdccffe11bb0e85472f71b4dd28ad7cb6"
+              },
+              "passed": {
+                "at": "2026-11-28T14:13:15Z",
+                "tree": "acf1f5578b17174849a1a9c86ac5309d876dc549"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.7",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestDispatch_CallsAFailingHandlerAgainAtTheRetryInterval",
+              "failed": {
+                "at": "2026-11-28T14:07:53Z",
+                "tree": "7ef5663cdccffe11bb0e85472f71b4dd28ad7cb6"
+              },
+              "passed": {
+                "at": "2026-11-28T14:13:15Z",
+                "tree": "acf1f5578b17174849a1a9c86ac5309d876dc549"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.8",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestClose_ClosesAnOpenDecisionWithoutCallingItsHandler",
+              "failed": {
+                "at": "2026-11-28T14:07:53Z",
+                "tree": "7ef5663cdccffe11bb0e85472f71b4dd28ad7cb6"
+              },
+              "passed": {
+                "at": "2026-11-28T14:13:15Z",
+                "tree": "acf1f5578b17174849a1a9c86ac5309d876dc549"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestRemindDue_RemindsOfAnOpenDecisionOncePerPeriod",
+              "failed": {
+                "at": "2026-11-28T14:07:53Z",
+                "tree": "7ef5663cdccffe11bb0e85472f71b4dd28ad7cb6"
+              },
+              "passed": {
+                "at": "2026-11-28T14:13:15Z",
+                "tree": "acf1f5578b17174849a1a9c86ac5309d876dc549"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestRun_RemindsAtEveryPassUntilStopped",
+              "failed": {
+                "at": "2026-11-28T14:07:53Z",
+                "tree": "7ef5663cdccffe11bb0e85472f71b4dd28ad7cb6"
+              },
+              "passed": {
+                "at": "2026-11-28T14:13:15Z",
+                "tree": "acf1f5578b17174849a1a9c86ac5309d876dc549"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/item:TestCreateItem_StoresTheItemWithItsThreadAndEvent",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/item:TestCreateItem_RefusesAndStoresNothing",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/item:TestTransition_MovesAlongEveryAllowedMove",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/item:TestTransition_RefusesAMoveTheStatesDoNotAllow",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            },
+            {
+              "test": "./internal/item:TestTransition_LetsOneOfConcurrentMovesThrough",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/item:TestListItems_AnswersThemByNumber",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/item:TestGetItem_AnswersItWithItsWholeSource",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./internal/item:TestItemRoutes_RefuseWhatTheyCannotServe",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.6",
+          "tests": [
+            {
+              "test": "./internal/item:TestAbandon_CallsTheHooksClosesTheDecisionsAndAbandons",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            },
+            {
+              "test": "./internal/item:TestAbandonItem_AnswersTheAbandonedItem",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.7",
+          "tests": [
+            {
+              "test": "./internal/item:TestAbandonItem_RefusesAnItemThatCannotBeAbandoned",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.8",
+          "tests": [
+            {
+              "test": "./internal/item:TestCreateLinked_CreatesAnItemUnderItsParent",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.6",
+          "tests": [
+            {
+              "test": "./internal/item:TestRestart_KeepsItemsThreadsAndDecisions",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            },
+            {
+              "test": "./internal/daemon:TestDaemon_CreatesAnItemAndKeepsItAcrossARestart",
+              "failed": {
+                "at": "2026-11-28T14:22:08Z",
+                "tree": "afe0bc13cf05313e08adfa3f146e089d5dab6fd8"
+              },
+              "passed": {
+                "at": "2026-11-28T14:26:02Z",
+                "tree": "dd928861ca893294bfea81e454ed2092ab74c868"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/item:TestImportIssue_StoresTheIssueAsAnItem",
+              "failed": {
+                "at": "2026-11-28T14:38:13Z",
+                "tree": "3d9d816481cd45eaba66aaa5e33e00e3f92992f7"
+              },
+              "passed": {
+                "at": "2026-11-28T14:42:39Z",
+                "tree": "b3466553fd3dd7d55d2cb87959ce0a145cef1eb7"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/item:TestImportIssue_RefusesAndStoresNothing",
+              "failed": {
+                "at": "2026-11-28T14:38:13Z",
+                "tree": "3d9d816481cd45eaba66aaa5e33e00e3f92992f7"
+              },
+              "passed": {
+                "at": "2026-11-28T14:42:39Z",
+                "tree": "b3466553fd3dd7d55d2cb87959ce0a145cef1eb7"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/item:TestImportSpec_StoresThePackageAsAnItem",
+              "failed": {
+                "at": "2026-11-28T14:38:13Z",
+                "tree": "3d9d816481cd45eaba66aaa5e33e00e3f92992f7"
+              },
+              "passed": {
+                "at": "2026-11-28T14:42:39Z",
+                "tree": "b3466553fd3dd7d55d2cb87959ce0a145cef1eb7"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./internal/item:TestImportSpec_RefusesAndStoresNothing",
+              "failed": {
+                "at": "2026-11-28T14:38:13Z",
+                "tree": "3d9d816481cd45eaba66aaa5e33e00e3f92992f7"
+              },
+              "passed": {
+                "at": "2026-11-28T14:42:39Z",
+                "tree": "b3466553fd3dd7d55d2cb87959ce0a145cef1eb7"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.7",
+          "tests": [
+            {
+              "test": "./internal/item:TestRemoveWorkspace_IsRefusedWhileAnItemIsOpen",
+              "failed": {
+                "at": "2026-11-28T14:38:13Z",
+                "tree": "3d9d816481cd45eaba66aaa5e33e00e3f92992f7"
+              },
+              "passed": {
+                "at": "2026-11-28T14:42:39Z",
+                "tree": "b3466553fd3dd7d55d2cb87959ce0a145cef1eb7"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.8",
+          "tests": [
+            {
+              "test": "./internal/item:TestRemoveWorkspace_RemovesItsItemsAndThreads",
+              "failed": {
+                "at": "2026-11-28T14:38:13Z",
+                "tree": "3d9d816481cd45eaba66aaa5e33e00e3f92992f7"
+              },
+              "passed": {
+                "at": "2026-11-28T14:42:39Z",
+                "tree": "b3466553fd3dd7d55d2cb87959ce0a145cef1eb7"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/item:TestWorkspaceObject_CountsTheOpenItems",
+              "failed": {
+                "at": "2026-11-28T14:38:13Z",
+                "tree": "3d9d816481cd45eaba66aaa5e33e00e3f92992f7"
+              },
+              "passed": {
+                "at": "2026-11-28T14:42:39Z",
+                "tree": "b3466553fd3dd7d55d2cb87959ce0a145cef1eb7"
+              }
+            },
+            {
+              "test": "./internal/cli:TestWorkspaceList_PrintsTheOpenItemsOfEachWorkspace",
+              "failed": {
+                "at": "2026-11-28T14:38:13Z",
+                "tree": "3d9d816481cd45eaba66aaa5e33e00e3f92992f7"
+              },
+              "passed": {
+                "at": "2026-11-28T14:42:39Z",
+                "tree": "b3466553fd3dd7d55d2cb87959ce0a145cef1eb7"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/notify:TestNotify_WritesTheEventAsOneJSONDocument",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/notify:TestNotify_StartsTheCommandWithoutWaitingForIt",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestDecisions_TellThePersonWhenOpenedAndReminded",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/config:TestLoad_ReadsEveryKeyFromTheFile",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/notify:TestNotify_LogsOneLineForACommandThatFails",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/notify:TestStop_EndsTheRunningCommands",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestOpen_GoesOnWhenTheNotifyCommandFails",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/daemon:TestDaemon_RunsTheNotifyCommandAndEndsItAtShutdown",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestHubWatch_NotesAnOutageOnceItHasLastedTheThreshold",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestHubWatch_RunChecksAtEveryIntervalUntilStopped",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestHubWatch_WritesEachNewCredentialErrorToEveryWorkspace",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/hub:TestMonitor_ReportsTheErrorOfEachRefusedToken",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.7",
+          "tests": [
+            {
+              "test": "./internal/cli:TestItemNewAndImport_SendTheItemAndPrintItsNumberAndThread",
+              "failed": {
+                "at": "2026-11-28T15:03:17Z",
+                "tree": "fcdb765eb2cf67e45343af8df3aeb986750bb036"
+              },
+              "passed": {
+                "at": "2026-11-28T15:09:29Z",
+                "tree": "9ccdb292e48d08e0e535ad53eb3b79fe345d31ad"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.8",
+          "tests": [
+            {
+              "test": "./internal/cli:TestItemAndInboxCommands_RefuseAWrongCommandLine",
+              "failed": {
+                "at": "2026-11-28T15:03:17Z",
+                "tree": "fcdb765eb2cf67e45343af8df3aeb986750bb036"
+              },
+              "passed": {
+                "at": "2026-11-28T15:09:29Z",
+                "tree": "9ccdb292e48d08e0e535ad53eb3b79fe345d31ad"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/cli:TestItemListShowAndAbandon_PrintWhatTheDaemonAnswered",
+              "failed": {
+                "at": "2026-11-28T15:03:17Z",
+                "tree": "fcdb765eb2cf67e45343af8df3aeb986750bb036"
+              },
+              "passed": {
+                "at": "2026-11-28T15:09:29Z",
+                "tree": "9ccdb292e48d08e0e535ad53eb3b79fe345d31ad"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/cli:TestInbox_PrintsTheActionAndUnreadSections",
+              "failed": {
+                "at": "2026-11-28T15:03:17Z",
+                "tree": "fcdb765eb2cf67e45343af8df3aeb986750bb036"
+              },
+              "passed": {
+                "at": "2026-11-28T15:09:29Z",
+                "tree": "9ccdb292e48d08e0e535ad53eb3b79fe345d31ad"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./internal/cli:TestThreadShow_PrintsTheEntriesAndTheOpenDecisions",
+              "failed": {
+                "at": "2026-11-28T15:03:17Z",
+                "tree": "fcdb765eb2cf67e45343af8df3aeb986750bb036"
+              },
+              "passed": {
+                "at": "2026-11-28T15:09:29Z",
+                "tree": "9ccdb292e48d08e0e535ad53eb3b79fe345d31ad"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.5",
+          "tests": [
+            {
+              "test": "./internal/cli:TestDecisionShow_PrintsTheDecisionWithItsOptionsAndAnswer",
+              "failed": {
+                "at": "2026-11-28T15:03:17Z",
+                "tree": "fcdb765eb2cf67e45343af8df3aeb986750bb036"
+              },
+              "passed": {
+                "at": "2026-11-28T15:09:29Z",
+                "tree": "9ccdb292e48d08e0e535ad53eb3b79fe345d31ad"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.6",
+          "tests": [
+            {
+              "test": "./internal/cli:TestDecide_SendsTheAnswerAndPrintsIt",
+              "failed": {
+                "at": "2026-11-28T15:03:17Z",
+                "tree": "fcdb765eb2cf67e45343af8df3aeb986750bb036"
+              },
+              "passed": {
+                "at": "2026-11-28T15:09:29Z",
+                "tree": "9ccdb292e48d08e0e535ad53eb3b79fe345d31ad"
+              }
+            },
+            {
+              "test": "./internal/cli:TestDecide_ReportsTheDaemonsRefusal",
+              "failed": {
+                "at": "2026-11-28T15:03:17Z",
+                "tree": "fcdb765eb2cf67e45343af8df3aeb986750bb036"
+              },
+              "passed": {
+                "at": "2026-11-28T15:09:29Z",
+                "tree": "9ccdb292e48d08e0e535ad53eb3b79fe345d31ad"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.7",
+          "tests": [
+            {
+              "test": "./internal/cli:TestWatch_PrintsEachEventOnceAcrossAReconnect",
+              "failed": {
+                "at": "2026-11-28T15:03:17Z",
+                "tree": "fcdb765eb2cf67e45343af8df3aeb986750bb036"
+              },
+              "passed": {
+                "at": "2026-11-28T15:09:29Z",
+                "tree": "9ccdb292e48d08e0e535ad53eb3b79fe345d31ad"
+              }
+            },
+            {
+              "test": "./internal/cli:TestWatch_FailsWhenItCannotStream",
+              "failed": {
+                "at": "2026-11-28T15:03:17Z",
+                "tree": "fcdb765eb2cf67e45343af8df3aeb986750bb036"
+              },
+              "passed": {
+                "at": "2026-11-28T15:09:29Z",
+                "tree": "9ccdb292e48d08e0e535ad53eb3b79fe345d31ad"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.8",
+          "tests": [
+            {
+              "test": "./internal/cli:TestItemAndInboxCommands_RefuseAWrongCommandLine",
+              "failed": {
+                "at": "2026-11-28T15:03:17Z",
+                "tree": "fcdb765eb2cf67e45343af8df3aeb986750bb036"
+              },
+              "passed": {
+                "at": "2026-11-28T15:09:29Z",
+                "tree": "9ccdb292e48d08e0e535ad53eb3b79fe345d31ad"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_AnswersADecisionAboutATextItemAcrossARestart",
+              "passed": {
+                "at": "2026-11-28T15:11:00Z",
+                "tree": "cd139c2218cc3ace759c30f267ed4b8a1c938e28"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_ImportsAnIssueAbandonsItAndRemovesItsWorkspace",
+              "passed": {
+                "at": "2026-11-28T15:11:00Z",
+                "tree": "cd139c2218cc3ace759c30f267ed4b8a1c938e28"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_NotesEachHubOutageOnceItHasLastedTheThreshold",
+              "passed": {
+                "at": "2026-11-28T15:11:00Z",
+                "tree": "cd139c2218cc3ace759c30f267ed4b8a1c938e28"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

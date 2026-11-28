@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,6 +30,8 @@ type Call struct {
 	usage     func()
 	addr      string
 	tokenPath string
+	// interrupt is Env.Interrupt.
+	interrupt <-chan struct{}
 }
 
 // Addr is the host:port of the daemon the call's requests go to.
@@ -84,20 +87,9 @@ type errorBody struct {
 // whatever its status. A request that gets no answer is printed here, and
 // its exit code returned.
 func (c *Call) send(method, path string, body io.Reader) (reply, int) {
-	content, err := os.ReadFile(c.tokenPath)
-	token := strings.TrimSpace(string(content))
-	if err != nil || token == "" {
-		fmt.Fprintf(c.Stderr, "cannot read the client token at %s\n", c.tokenPath)
-		return reply{}, 1
-	}
-	req, err := http.NewRequest(method, "http://"+c.addr+path, body)
-	if err != nil {
-		fmt.Fprintf(c.Stderr, "cannot reach nightshiftd at %s\n", c.addr)
-		return reply{}, 1
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	req, code := c.newRequest(context.Background(), method, path, body)
+	if code != 0 {
+		return reply{}, code
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -105,12 +97,33 @@ func (c *Call) send(method, path string, body io.Reader) (reply, int) {
 		return reply{}, 1
 	}
 	defer resp.Body.Close()
-	content, err = io.ReadAll(resp.Body)
+	content, err := io.ReadAll(resp.Body)
 	if err != nil {
 		fmt.Fprintf(c.Stderr, "cannot reach nightshiftd at %s\n", c.addr)
 		return reply{}, 1
 	}
 	return reply{status: resp.StatusCode, statusLine: resp.Status, body: content}, 0
+}
+
+// newRequest is a request for path to the daemon, bearing the client
+// token, or, printed here, the exit code of a token that cannot be read.
+func (c *Call) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, int) {
+	content, err := os.ReadFile(c.tokenPath)
+	token := strings.TrimSpace(string(content))
+	if err != nil || token == "" {
+		fmt.Fprintf(c.Stderr, "cannot read the client token at %s\n", c.tokenPath)
+		return nil, 1
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+c.addr+path, body)
+	if err != nil {
+		fmt.Fprintf(c.Stderr, "cannot reach nightshiftd at %s\n", c.addr)
+		return nil, 1
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, 0
 }
 
 // reportError prints the error answer a as Request does, its body on

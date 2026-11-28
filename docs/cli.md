@@ -75,6 +75,9 @@ Exit codes, for every command:
 | 2 | a usage error: no command, an unknown command or flag, a missing or extra argument, a flag value that does not parse | the usage, starting `usage: nightshift`; no request is sent |
 | 2 | `workspace protect`: the daemon refused a glob (`invalid_glob`) | the error's `message` |
 
+A command that takes subcommands (`workspace`, `item`, `thread`,
+`decision`) with no subcommand or an unknown one is a usage error too.
+
 ### `nightshift status`
 
 Prints the daemon's version and whether it reaches the hub:
@@ -170,7 +173,9 @@ demo  green  0/50000000 tokens  health: make check (30m0s)
 
 One line per workspace, ordered by slug, the columns separated by two
 spaces; `no workspaces` when none is registered. Other packages may add
-columns at the end of a line.
+columns at the end of a line. The column of the work items gives the
+workspace's open items, those neither `done` nor `abandoned`, by state in
+the order of the state table: `3 open (2 ready, 1 landing)`, or `0 open`.
 
 #### `workspace set`
 
@@ -187,9 +192,12 @@ Changes the given settings from their next use on, and prints `updated
 nightshift workspace remove <slug>
 ```
 
-Removes the workspace from nightshift, with its clone and its record of the
-rules `protect` wrote, and prints `removed <slug>`. The workspace and its
-policy stay on the hub.
+Removes the workspace from nightshift, with its clone, its record of the
+rules `protect` wrote, its work items and their threads, and prints
+`removed <slug>`. The workspace and its policy stay on the hub. While the
+workspace has a work item that is neither `done` nor `abandoned` the
+removal is refused, exit code 1: `workspace demo has open work items: 12
+(ready), 14 (landing)`.
 
 #### `workspace protect`
 
@@ -222,3 +230,182 @@ policy revision 5
 
 Removes a rule that `protect` wrote; any other rule exits 1 with `not a
 rule nightshift wrote`.
+
+### `nightshift item`
+
+```
+nightshift item <command> [arguments] [flags]
+```
+
+The commands of the work items. Their flags are accepted before and after
+their arguments. Each sends one request ([api.md](api.md#work-items)); with
+`--json` it prints the daemon's answer instead of the lines below.
+
+A usage error (exit code 2, the command's usage on stderr, no request):
+`new` without a slug or without `--text`, a text that is empty or longer
+than 20,000 Unicode code points, a `--kind` other than `defect` and
+`change_request`; `import` with both `--issue` and `--spec` or neither, an
+`--issue` that is not a positive integer, a `--spec` that is not two or more
+digits, or `--no-plan-approval` beside `--spec`; `list` with a `--state`
+that is not one of the eleven states, or with two slugs; `show` and
+`abandon` without a number, with one that is not a positive integer, or with
+a further argument.
+
+#### `item new`
+
+```
+nightshift item new <slug> --text <text> [--kind defect|change_request] [--no-plan-approval]
+```
+
+Creates a work item from the text, of the kind `change_request` unless
+`--kind` says `defect`, and prints its number and its thread:
+
+```
+item 12
+thread /api/v1/threads/31
+```
+
+#### `item import`
+
+```
+nightshift item import <slug> (--issue <N> [--no-plan-approval] | --spec <NN>)
+```
+
+Creates a work item from the forge's issue `N`, with its comments, or from
+the active spec package `NN` on the default branch, and prints the same two
+lines. A second import of the same issue or package is refused, exit code
+1, naming the item: `issue #7 is already item 12`.
+
+#### `item list`
+
+```
+nightshift item list [<slug>] [--state <state>]
+```
+
+One line per item, by number: number, workspace, state, the markers, what
+it waits on, and the title. Nothing for an empty list.
+
+```
+#1 demo new Add x
+#2 demo ready [paused] waiting on plan decision 5 Fix y
+```
+
+#### `item show`
+
+```
+nightshift item show <N>
+```
+
+```
+item 2 (defect) Fix y
+workspace: demo
+state: ready since 2026-11-28T10:00:00Z [paused]
+waiting on: plan decision 5: Approve?
+source: issue #7 https://…
+thread: /api/v1/threads/31
+```
+
+`waiting on: nothing` when the item waits on no decision. The source line is
+`source: text`, `source: issue #<n> <url>`, `source: package
+<spec_id>_<spec_name>` or `source: item <n>`; `parent: item <n>` and
+`children: item <n>, …` follow it where there are any.
+
+#### `item abandon`
+
+```
+nightshift item abandon <N>
+```
+
+Ends an item that has not landed and prints `item <N> abandoned`. An item
+that is `verifying`, `publishing`, `done` or already `abandoned` is
+refused, exit code 1.
+
+### `nightshift inbox`
+
+```
+nightshift inbox [--action | --unread]
+```
+
+Prints the section `Action`, one line per open decision, oldest first, then
+the section `Unread`, one line per unread thread, newest activity first;
+`--action` and `--unread` print one of them. Each list is read to its last
+page.
+
+```
+Action
+5 plan demo item 12 Approve the plan?
+9 origin demo Push again?
+Unread
+31 demo item 12 Greeting 2026-11-28T10:05:00Z
+40 brief daily brief 2026-11-28T08:00:00Z
+```
+
+A decision's line is its id, kind, workspace, ` item <n>` where it has one,
+and the question; a thread's line is its id, workspace (`brief` for the
+brief), ` item <n>`, its title and the time of its last activity. An empty
+section is `Action: nothing waits for you` or `Unread: nothing new`. With
+`--json` it prints `{"action": […], "unread": […]}`, only the requested
+members. Both flags together, or an argument, is a usage error.
+
+### `nightshift thread show`
+
+```
+nightshift thread show <id>
+```
+
+Prints the thread and marks it read: its title, one line per entry, `*`
+before an unread one, and a line for each open decision.
+
+```
+thread 31: Greeting
+  2026-11-28T10:00:00Z created item 12 created: Greeting
+  2026-11-28T10:01:00Z state new -> planning
+* 2026-11-28T10:02:00Z decision_opened plan: Approve?
+decision 5 (plan) waits: nightshift decision show 5
+```
+
+### `nightshift decision show`
+
+```
+nightshift decision show <id>
+```
+
+```
+decision 5 (plan) open
+Approve the plan for item 12?
+thread: /api/v1/threads/31 item 12
+blocks: item 12
+evidence: draft change: https://…
+option approve: activates the package (recommended)
+option revise: plans once more (comment required)
+```
+
+An answered decision ends with `answered <time>: <option>`, then `:
+<comment>` and ` (recorded)` where they apply; a closed one with `closed:
+<reason>`.
+
+### `nightshift decide`
+
+```
+nightshift decide <id> --option <key> [--comment <text>] [--record]
+```
+
+Answers the decision and prints `decision <id> answered: <option>`. A
+refusal is exit code 1 with its message: an option the decision does not
+have, a missing required comment, a decision already answered (with
+`--json`, the error body on stdout holds the first answer) or closed. No id
+or no `--option` is a usage error.
+
+### `nightshift watch`
+
+```
+nightshift watch
+```
+
+Prints one line per event of the daemon's event stream as it happens, until
+interrupted (`Ctrl-C`, exit code 0): `<seq> <time> <type> <data as compact
+JSON>`, or with `--json` the event as JSON. When the stream ends, it
+connects again from the last event printed, so that none is printed twice
+or left out. It exits 1 with `cannot reach nightshiftd at <address>` when
+it cannot connect, and with the daemon's message when the events after its
+cursor are no longer kept. An argument is a usage error.

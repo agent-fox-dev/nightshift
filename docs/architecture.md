@@ -23,12 +23,15 @@ exit code. That is how the tests run both programs in-process.
 | `internal/hubtest` | test helper: the fake Parley hub every package's tests use |
 | `internal/daemon` | `Run`: the start checks, the composition of the parts, signals and shutdown |
 | `internal/api` | the HTTP API server: the client token, the error body, the status and the event stream |
-| `internal/event` | the event log: gapless `seq`, 7-day retention, subscribers with a bounded buffer |
-| `internal/cli` | `nightshift`: global flags, the command table, the request function and its exit codes, and `nightshift workspace` |
+| `internal/event` | the event log: gapless `seq`, 7-day retention, subscribers with a bounded buffer, and `Tx`, a store transaction whose events commit with it |
+| `internal/cli` | `nightshift`: global flags, the command table, the request function and its exit codes, `nightshift workspace`, `item`, `inbox`, `thread`, `decision`, `decide` and `watch` |
 | `internal/command` | runs a shell command line (`sh -c`) in a directory with a timeout, in a process group of its own, keeping the last lines of its output |
 | `internal/gitclone` | brings a clone of a hub repository to a commit, the credential passed to git only through its environment |
 | `internal/policy` | the hub's landing policy: its document, which requirements lack nightshift's three checks, adopting them, the sensitive rules, the next rule name, and reading and writing it on the hub |
 | `internal/workspace` | the registered workspaces: registration through its five checks, settings, state, removal, protection of paths, the health run, and their API routes |
+| `internal/inbox` | the threads with their entries and unread marks, the decisions with the registry of their kinds, the dispatch of answers to their handlers, the reminders, the hub watch, and their API routes |
+| `internal/item` | the work items: creation from a text, an issue or a spec package, the transition table, abandoning, linked items, their ties to the workspaces, and their API routes; it imports `internal/inbox`, never the reverse |
+| `internal/notify` | runs the `[notify] command` for an event, with its JSON on standard input, in a process group of its own, with a timeout |
 | `internal/buildinfo` | the version, set at link time by `make build` |
 
 ## The start sequence
@@ -45,12 +48,22 @@ exit code. That is how the tests run both programs in-process.
    listen. A failure prints `store: `, `token: ` or `listen: ` and returns 1.
    Then build the API, one `command.Runner` and the `workspace.Service`
    (store, hub client, runner, `clones_dir`), and mount the workspace
-   routes and the `workspaces` status source.
+   routes and the `workspaces` status source. Then the notifier of
+   `[notify] command`, the inbox (store, event log, clock, the workspace
+   service, the notifier) and the item service (store, inbox, event log,
+   the workspace service, the hub client, the checkout of a spec import),
+   which registers its removal guard, removal hook and decorator with the
+   workspace service; the inbox and item routes are mounted.
+   `Env.Wire`, when a test sets it, runs here, once everything is wired.
 4. Prune the event log and remove the clones (directories holding `.git`)
    of no registered workspace
-   (a failure prints `workspaces: <error>` and the daemon goes on), then
-   start the hourly prune loop and the hub monitor's probe loop. Register
-   the event stream and serve.
+   (a failure prints `workspaces: <error>` and the daemon goes on). Start
+   the inbox's loop, whose first pass carries out the answers a stopped
+   daemon left and writes the reminders that fell due, and the hub watch,
+   under the shutdown steps `inbox` and `hub watch`, then register the
+   shutdown step `notify`, which ends the notification commands still
+   running. Start the hourly prune loop and the hub monitor's probe loop.
+   Register the event stream and serve.
 5. Wait for signals. `SIGHUP` runs `Daemon.Reload` in the background.
    `SIGTERM` or `SIGINT` starts the shutdown: end the streams,
    `http.Server.Shutdown`, run the shutdown steps under a context cancelled
@@ -71,6 +84,33 @@ The two tokens sit behind a lock in the client. A reload checks new tokens
 on a separate client without a monitor, so a refusal of the new tokens is
 not recorded against the ones in use, and swaps them in with `SetTokens`
 only when they pass.
+
+## Work items and the inbox
+
+An item's state changes only through `(*item.Service).Transition`, which
+holds the transition table; the move, its thread entry and the event
+`item.updated` are one transaction (`event.Log.Tx`), and an update that
+applies only where the item is still in the state it moves from lets one
+of two concurrent moves through. Every inbox and item write goes through
+`event.Log.Tx`, so they run one at a time and their events reach the
+stream only once committed. `waiting_on` is not stored: it is read from the
+inbox, the item's oldest open decision.
+
+A decision kind is declared by the package that owns it
+(`RegisterKind`), with its options; another package may add an option
+(`AddOption`) and registers the handler of an answer
+(`OnAnswer(kind, option, handler)`). A decision copies its kind's options
+when it is opened. An answer is stored first and carried out by its
+handler outside any transaction, at once, at the next start when the
+daemon stopped before, and every 30 seconds while the handler returns an
+error, so **a handler may be called twice for one answer** and has to
+allow for it. The inbox's loop runs the dispatch and, once a minute, the
+reminders.
+
+The hub watch asks the monitor every 30 seconds: once the hub has been
+unreachable for 15 minutes it writes `hub unreachable since <time>` to
+every workspace's thread and notifies `hub_unreachable`, once per outage;
+each newly refused token is written the same way, without a notification.
 
 ## Workspaces
 
@@ -131,7 +171,14 @@ restart. The workspace service keeps `workspaces(slug, git_url,
 health_command, health_timeout_ns, daily_tokens, state, created_at)`, where
 `git_url` is the `hub_url` the hub reported at registration, and
 `workspace_rules(slug, name)`, the rules `protect` wrote, removed with
-their workspace.
+their workspace. The inbox keeps `threads` (one per item, one per
+workspace, one brief, by partial unique indexes), `entries(thread_id, seq,
+time, kind, text)` and `decisions` (options and evidence as JSON, the
+answer, whether it was carried out, the next attempt and the last
+reminder); the item service keeps `items` (the source as JSON, the parent,
+the thread). Thread ids, decision ids and item numbers come from
+`AUTOINCREMENT` and are never given twice; removing a workspace deletes its
+items and threads, and the entries and decisions go with their threads.
 
 ## Extension points
 
@@ -145,7 +192,7 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | a client command | `cli.Register(cli.Command{…})` from an `init`, using `(*cli.Call).Request` |
 | tables in the store | `store.Register(component, migrations...)` |
 | a shutdown step | `(*daemon.Daemon).OnShutdown(name, fn)` |
-| an event | `(*event.Log).Append(ctx, type, data)`, on `Daemon.Log()` |
+| an event | `(*event.Log).Append(ctx, type, data)`, on `Daemon.Log()`; a change and its events in one transaction with `(*event.Log).Tx(ctx, func(*event.Tx) error)` and `(*event.Tx).Append` |
 | whether work needing the hub may start | `(*hub.Client).Available(hub.Worker)`, on `Daemon.Hub()` |
 | run a command (the gate, a session's command) | `(*command.Runner).Run(ctx, command.Spec{Dir, Line, Timeout, TailLines, Env})`, on `Daemon.Runner()` |
 | the operating-system user commands run as | `(*command.Runner).SetIdentity(command.Identity)`: called with each `*exec.Cmd` before it starts |
@@ -158,3 +205,11 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | members of the workspace object | `(*workspace.Service).Decorate(func(slug, obj map[string]any))` |
 | refuse a removal, or act on one | `(*workspace.Service).AddRemoveGuard(func(ctx, slug) error)` (the first error refuses it with its text), `OnRemoved(func(ctx, slug))` |
 | a column of `nightshift workspace list` | `cli.AddWorkspaceListColumn(header, func(obj map[string]any) string)` from an `init` |
+| move a work item | `(*item.Service).Transition(ctx, number, to, reason)` (`item.ErrTransition` for a move the table does not allow), on `Daemon.Items()` |
+| end a work item | `(*item.Service).Abandon(ctx, number, reason)`; `OnAbandon(name, func(ctx, item.Item) error)` for what an abandon has to end, called in the order registered |
+| create an item from another | `(*item.Service).CreateLinked(ctx, parent, kind, text)` |
+| act on an item's creation or move | `(*item.Service).OnCreated(func(ctx, item.Item) error)`, `OnChange(func(ctx, before, after item.Item) error)` |
+| a marker of an item (`paused`) | `(*item.Service).RegisterMarker(name, func(ctx, item.Item) bool)` |
+| an entry in a thread | `(*inbox.Inbox).Append(ctx, threadID, inbox.Entry{Kind, Text, Unread})`; `WorkspaceThread(ctx, slug)` and `BriefThread(ctx)` give the threads of no item; on `Daemon.Inbox()` |
+| a decision kind and its answers | `(*inbox.Inbox).RegisterKind(inbox.Kind{Name, Options})`, `AddOption(kind, option)`, `OnAnswer(kind, option, handler)`, then `Open(ctx, inbox.OpenRequest{…})` and `Close(ctx, id, reason)` |
+| tell the person | `(*notify.Notifier).Notify(notify.Event{…})`, on `Daemon.Notifier()`; it returns at once |
