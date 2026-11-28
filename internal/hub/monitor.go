@@ -96,6 +96,20 @@ func (m *Monitor) CredentialError() string {
 	return m.State().CredentialError
 }
 
+// CredentialErrors is the recorded error of each token the hub refused,
+// the worker token's first; empty when the hub refused neither.
+func (m *Monitor) CredentialErrors() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, e := range m.credErr {
+		if e != "" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // State is a consistent snapshot of the monitor.
 func (m *Monitor) State() State {
 	m.mu.Lock()

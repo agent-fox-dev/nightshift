@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
@@ -139,6 +140,16 @@ func WithReminderInterval(d time.Duration) Setting {
 // without it they are dropped.
 func WithLog(w io.Writer) Setting { return func(i *Inbox) { i.logger = w } }
 
+// Notifier tells the person of an event, without waiting for them; a
+// *notify.Notifier is one.
+type Notifier interface {
+	Notify(notify.Event)
+}
+
+// WithNotifier makes the inbox tell n when a decision opens and when a
+// reminder is written; without it nobody is told.
+func WithNotifier(n Notifier) Setting { return func(i *Inbox) { i.notifier = n } }
+
 // Inbox is the threads kept in a store. Its methods are safe for
 // concurrent use. Every write goes through the event log's transaction, so
 // that a change and its event are kept together and the inbox's writers
@@ -153,6 +164,9 @@ type Inbox struct {
 	period      time.Duration
 	remindEvery time.Duration
 	logger      io.Writer
+	// notifier is told of every decision opened and every reminder; nil
+	// tells nobody.
+	notifier Notifier
 
 	// mu guards the registry of decision kinds and their handlers.
 	mu       sync.RWMutex
@@ -197,6 +211,23 @@ func (i *Inbox) registered(ctx context.Context, slug string) error {
 		return notFound("workspace %s is not registered", slug)
 	}
 	return err
+}
+
+// notifyDecision tells the notifier of event about d at the time at. It is
+// called once the transaction that stored what it tells of committed, so
+// that the person who looks finds it.
+func (i *Inbox) notifyDecision(event string, d Decision, at time.Time) {
+	if i.notifier == nil {
+		return
+	}
+	keys := make([]string, 0, len(d.Options))
+	for _, o := range d.Options {
+		keys = append(keys, o.Key)
+	}
+	i.notifier.Notify(notify.Event{
+		Event: event, Time: at, Workspace: d.Workspace, Item: d.Item, Thread: threadPath(d.Thread),
+		Decision: &notify.DecisionRef{ID: d.ID, Kind: d.Kind, Question: d.Question, Options: keys},
+	})
 }
 
 // now is the clock's time as the store keeps it.

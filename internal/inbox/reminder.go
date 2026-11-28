@@ -20,11 +20,14 @@ const (
 // every open decision whose opening or last reminder, whichever is later,
 // is at least a reminder period ago, and makes now its last reminder. A
 // decision whose periods passed several times over while the daemon was
-// stopped gets one reminder. No option is ever taken for a decision.
+// stopped gets one reminder. Once the reminders are stored the notifier is
+// told of each. No option is ever taken for a decision.
 func (i *Inbox) RemindDue(ctx context.Context) error {
 	now := i.now()
-	return i.log.Tx(ctx, func(tx *event.Tx) error {
-		due, err := decisions(ctx, tx, `d.state = 'open' AND MAX(d.opened_at, COALESCE(d.last_reminder, 0)) <= ? ORDER BY d.opened_at, d.id`,
+	var due []Decision
+	err := i.log.Tx(ctx, func(tx *event.Tx) error {
+		var err error
+		due, err = decisions(ctx, tx, `d.state = 'open' AND MAX(d.opened_at, COALESCE(d.last_reminder, 0)) <= ? ORDER BY d.opened_at, d.id`,
 			now.Add(-i.period).UnixNano())
 		if err != nil {
 			return err
@@ -40,4 +43,11 @@ func (i *Inbox) RemindDue(ctx context.Context) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, d := range due {
+		i.notifyDecision("decision_reminder", d, now)
+	}
+	return nil
 }

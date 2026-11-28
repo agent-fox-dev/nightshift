@@ -15,6 +15,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/api"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
@@ -344,4 +345,28 @@ func (f *fixture) send(method, path, body string) answer {
 	var m map[string]any
 	json.Unmarshal(rec.Body.Bytes(), &m)
 	return answer{status: rec.Code, body: m, raw: rec.Body.String()}
+}
+
+// notified is a notifier that records the events it is told, calling
+// during, when set, as each one comes.
+type notified struct {
+	during func(notify.Event)
+	mu     sync.Mutex
+	events []notify.Event
+}
+
+func (n *notified) Notify(ev notify.Event) {
+	if n.during != nil {
+		n.during(ev)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.events = append(n.events, ev)
+}
+
+// all is the events told so far.
+func (n *notified) all() []notify.Event {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]notify.Event(nil), n.events...)
 }

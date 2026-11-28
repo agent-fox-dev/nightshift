@@ -1,6 +1,7 @@
 package inbox_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
@@ -423,5 +425,79 @@ func TestClose_ClosesAnOpenDecisionWithoutCallingItsHandler(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDecisions_TellThePersonWhenOpenedAndReminded(t *testing.T) {
+	t.Parallel()
+	rec := &notified{}
+	f := newFixture(t, inbox.WithNotifier(rec))
+	ctx := context.Background()
+	// The person is told once what they are told of is stored for every
+	// reader.
+	rec.during = func(ev notify.Event) {
+		d, err := f.inbox.Decision(ctx, ev.Decision.ID)
+		if err != nil {
+			t.Errorf("when %s was told, the decision could not be read: %v", ev.Event, err)
+			return
+		}
+		if e := f.lastEntry(t, d.Thread); e.Kind != ev.Event {
+			t.Errorf("when %s was told, the thread's last entry was %+v", ev.Event, e)
+		}
+	}
+	th := f.itemThread(t, 12)
+	ws, err := f.inbox.WorkspaceThread(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.declareTest(t)
+	f.clock.Set(at(5))
+	d := f.open(t, th.ID, "Go on?")
+	f.clock.Set(at(6))
+	w := f.open(t, ws.ID, "Hold it?")
+	if _, err := f.inbox.Open(ctx, inbox.OpenRequest{Kind: "undeclared", Thread: th.ID, Question: "?"}); err == nil {
+		t.Fatal("Open of an undeclared kind succeeded")
+	}
+	f.clock.Set(at(5).Add(24 * time.Hour))
+	for range 2 {
+		if err := f.inbox.RemindDue(ctx); err != nil {
+			t.Fatalf("RemindDue: %v", err)
+		}
+	}
+
+	ref := func(d inbox.Decision) *notify.DecisionRef {
+		return &notify.DecisionRef{ID: d.ID, Kind: "test", Question: d.Question, Options: []string{"yes", "no"}}
+	}
+	path := func(id int64) string { return fmt.Sprintf("/api/v1/threads/%d", id) }
+	want := []notify.Event{
+		{Event: "decision_opened", Time: at(5), Workspace: "demo", Item: 12, Thread: path(th.ID), Decision: ref(d)},
+		{Event: "decision_opened", Time: at(6), Workspace: "demo", Thread: path(ws.ID), Decision: ref(w)},
+		{Event: "decision_reminder", Time: at(5).Add(24 * time.Hour), Workspace: "demo", Item: 12, Thread: path(th.ID), Decision: ref(d)},
+	}
+	if got := rec.all(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the person was told\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+func TestOpen_GoesOnWhenTheNotifyCommandFails(t *testing.T) {
+	t.Parallel()
+	var log bytes.Buffer
+	n := notify.New("echo refused >&2; exit 3", &log)
+	t.Cleanup(n.Stop)
+	f := newFixture(t, inbox.WithNotifier(n))
+	th := f.itemThread(t, 12)
+	f.declareTest(t)
+
+	d, err := f.inbox.Open(context.Background(), inbox.OpenRequest{Kind: "test", Thread: th.ID, Question: "Go on?", Recommended: "yes"})
+
+	if err != nil || d.ID == 0 || d.State != inbox.StateOpen {
+		t.Fatalf("Open = %+v, %v; want the open decision", d, err)
+	}
+	if e := f.lastEntry(t, th.ID); e.Kind != "decision_opened" {
+		t.Errorf("the thread's last entry is %+v, want decision_opened", e)
+	}
+	n.Wait()
+	if got, want := log.String(), "notify: decision_opened: exit 3: refused\n"; got != want {
+		t.Errorf("the log holds %q, want %q", got, want)
 	}
 }

@@ -3,7 +3,7 @@
   "spec_id": "03",
   "spec_name": "work_items_and_inbox",
   "schema_version": 3,
-  "updated_at": "2026-11-28T14:42:41Z",
+  "updated_at": "2026-11-28T14:55:22Z",
   "tasks": [
     {
       "id": 1,
@@ -658,7 +658,161 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/notify:TestNotify_WritesTheEventAsOneJSONDocument",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/notify:TestNotify_StartsTheCommandWithoutWaitingForIt",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestDecisions_TellThePersonWhenOpenedAndReminded",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/config:TestLoad_ReadsEveryKeyFromTheFile",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/notify:TestNotify_LogsOneLineForACommandThatFails",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/notify:TestStop_EndsTheRunningCommands",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestOpen_GoesOnWhenTheNotifyCommandFails",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/daemon:TestDaemon_RunsTheNotifyCommandAndEndsItAtShutdown",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestHubWatch_NotesAnOutageOnceItHasLastedTheThreshold",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestHubWatch_RunChecksAtEveryIntervalUntilStopped",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/inbox:TestHubWatch_WritesEachNewCredentialErrorToEveryWorkspace",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            },
+            {
+              "test": "./internal/hub:TestMonitor_ReportsTheErrorOfEachRefusedToken",
+              "failed": {
+                "at": "2026-11-28T14:52:07Z",
+                "tree": "dfe07a0a54b49017850cf06d2ea8c7b850fe2c3a"
+              },
+              "passed": {
+                "at": "2026-11-28T14:55:20Z",
+                "tree": "2372e9a369d51132c8d27bbff13475fbd30358f0"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 6,

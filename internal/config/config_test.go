@@ -35,6 +35,9 @@ clones_dir = "~/work/clones"
 
 [store]
 path = "~/x.db"
+
+[notify]
+command = "notify-send nightshift"
 ` + hubKeys
 
 	tests := []struct {
@@ -67,6 +70,7 @@ path = "~/x.db"
 					WorkerToken:   "parley_pat_w1_secret",
 					ApproverToken: "parley_pat_a1_secret",
 				},
+				Notify: config.NotifyConfig{Command: "notify-send nightshift"},
 			}
 			if cfg != want {
 				t.Errorf("Load = %+v, want %+v", cfg, want)
@@ -114,6 +118,7 @@ func TestLoad_RejectsBadConfiguration(t *testing.T) {
 		{name: "missing file", want: "open %s: no such file or directory"},
 		{name: "malformed", content: ptr("listen = \n" + hubKeys), want: "%s: ", prefixOnly: true},
 		{name: "unknown key", content: ptr(strings.Replace(hubKeys, "endpoint", "endpont", 1)), want: `unknown key "hub.endpont"`},
+		{name: "unknown key under notify", content: ptr(hubKeys + "[notify]\ncmd = \"x\"\n"), want: `unknown key "notify.cmd"`},
 		{name: "no endpoint", content: ptr(dropLine(hubKeys, "endpoint")), want: "hub.endpoint is not set"},
 		{name: "no worker token", content: ptr(dropLine(hubKeys, "worker_token")), want: "hub.worker_token is not set"},
 		{name: "no approver token", content: ptr(dropLine(hubKeys, "approver_token")), want: "hub.approver_token is not set"},

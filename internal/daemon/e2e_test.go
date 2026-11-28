@@ -703,3 +703,56 @@ func TestDaemon_CreatesAnItemAndKeepsItAcrossARestart(t *testing.T) {
 		t.Errorf("after a restart GET /api/v1/items/1 answered %d %v, want the item in ready with its thread", status, got)
 	}
 }
+
+func TestDaemon_RunsTheNotifyCommandAndEndsItAtShutdown(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	dir := t.TempDir()
+	doc, pids := filepath.Join(dir, "doc.json"), filepath.Join(dir, "pids")
+	// The command reads its event, then leaves a process of its own running
+	// and waits for it, so that only the shutdown can end it.
+	command := "cat > '" + doc + "'; sleep 60 & echo $! > '" + pids + "'; wait"
+	f := writeConfig(t, hubLines(h.URL(), worker, approver)+"[notify]\ncommand = "+strconv.Quote(command)+"\n")
+	r := startDaemon(t, f, daemon.Env{})
+	in := r.d.Inbox()
+	if err := in.RegisterKind(inbox.Kind{Name: "test", Options: []inbox.Option{{Key: "yes", Does: "goes on"}}}); err != nil {
+		t.Fatal(err)
+	}
+	brief, err := in.BriefThread(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := in.Open(t.Context(), inbox.OpenRequest{Kind: "test", Thread: brief.ID, Question: "Go on?", Recommended: "yes"})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	var pid int
+	waitFor(t, "the notify command leaves its process running", func() bool {
+		data, err := os.ReadFile(pids)
+		if err != nil {
+			return false
+		}
+		pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
+		return err == nil
+	})
+	var got map[string]any
+	if data, err := os.ReadFile(doc); err != nil || json.Unmarshal(data, &got) != nil {
+		t.Fatalf("the command read %q (%v), want the event's document", data, err)
+	}
+	if got["event"] != "decision_opened" || got["decision"].(map[string]any)["id"] != float64(d.ID) {
+		t.Errorf("the command was told %v, want decision_opened of decision %d", got, d.ID)
+	}
+	begin := time.Now()
+	if code := r.stop(t); code != 0 {
+		t.Fatalf("the daemon exited %d; stderr %q", code, r.stderr.String())
+	}
+	if took := time.Since(begin); took > 5*time.Second {
+		t.Errorf("the stop took %v with a notify command running", took)
+	}
+	waitFor(t, "the notify command's process ends", func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	})
+}

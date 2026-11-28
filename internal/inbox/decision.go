@@ -239,7 +239,8 @@ func decisions(ctx context.Context, q querier, where string, args ...any) ([]Dec
 // Open opens a decision of the declared kind req.Kind in the thread
 // req.Thread, with a copy of the kind's options as they are now and
 // req.Recommended marked, appends the unread entry decision_opened and the
-// event decision.opened, all in one transaction, and returns it. A thread
+// event decision.opened, all in one transaction, tells the notifier once it
+// committed, and returns it. A thread
 // that does not exist is ErrNotFound; a kind not declared, an empty
 // question or a recommended key that is no option of the kind is
 // ErrInvalid. Either stores nothing.
@@ -296,6 +297,7 @@ func (i *Inbox) Open(ctx context.Context, req OpenRequest) (Decision, error) {
 	if err != nil {
 		return Decision{}, err
 	}
+	i.notifyDecision("decision_opened", d, d.OpenedAt)
 	return d, nil
 }
 
