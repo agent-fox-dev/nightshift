@@ -28,6 +28,15 @@ command line can be read by any user who lists processes.
   later, and exits. A daemon that dies closes the pipe too, so no session
   outlives it. `command.Identity` returns the function that closes it, and
   `command.Runner` calls that function where it would signal the group.
+- The id of the command's process group is the process id of a holder, not
+  of the command: the helper starts itself a second time as the leader of a
+  new group, starts the command in that group, and has the holder leave the
+  group and exit. The helper reaps the holder last, after its last signal to
+  the group. Until then the system gives that process id to no new process,
+  and so the group's id to no other group, even when the group has become
+  empty: the `SIGKILL` at the grace reaches only processes of the command.
+  The command cannot hold the id itself, because the helper has to reap it
+  to see that the group is empty (`holdGroup` in `internal/session`).
 - The directories of the session user (the clones of `gitclone`, the
   workspaces' clones under `<sessions.dir>/workspaces`) are created, reset and
   removed by commands through the same runner, not by the daemon's own file

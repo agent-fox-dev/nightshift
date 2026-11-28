@@ -15,8 +15,6 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/agentkit-go/core"
-
-	"github.com/agent-fox-dev/nightshift/internal/command"
 )
 
 // HelperArg is the first argument that starts nightshiftd as the helper.
@@ -53,6 +51,9 @@ type request struct {
 	GraceMS int64 `json:"grace_ms,omitempty"`
 	// Review, when set, is run in Dir instead of Argv.
 	Review *Review `json:"review,omitempty"`
+	// Hold makes the helper the holder of a command's group id instead
+	// (see holdGroup).
+	Hold bool `json:"hold,omitempty"`
 }
 
 // HelperOption configures HelperMain.
@@ -61,9 +62,6 @@ type HelperOption func(*helperConfig)
 // helperConfig is what the options of HelperMain set.
 type helperConfig struct {
 	client core.ProviderClient
-	// awaitExit waits for the command without reaping it; nil is
-	// command.AwaitExit.
-	awaitExit func(pid int) error
 }
 
 // WithProviderClient makes a review call client instead of the provider
@@ -77,7 +75,10 @@ func WithProviderClient(client core.ProviderClient) HelperOption {
 // unisolated. It reads one request from stdin and runs its command in the
 // directory given, in a process group of its own, with HOME, USER, LOGNAME
 // and PATH as the helper has them, PWD, the variables given and nothing
-// else. The command's output goes to stdout and stderr, and the helper
+// else. The group's id is the process id of a holder, a second helper
+// that left the group: the system gives the id to no other group until the
+// helper reaps the holder, so a signal to the group reaches only the
+// command's processes (docs/adr/04). The command's output goes to stdout and stderr, and the helper
 // exits with the command's exit code (128 plus the signal's number for a
 // command a signal ended), or 127 when it cannot start it. A request that
 // carries a review is run by the helper itself instead (see runReview).
@@ -110,6 +111,9 @@ func HelperMain(stdin io.Reader, stdout, stderr io.Writer, opts ...HelperOption)
 	if req.GraceMS > 0 {
 		grace = time.Duration(req.GraceMS) * time.Millisecond
 	}
+	if req.Hold {
+		return leaveGroup(io.MultiReader(dec.Buffered(), stdin), stdout, stderr)
+	}
 	if req.Review != nil {
 		return runReview(req, io.MultiReader(dec.Buffered(), stdin), stdout, stderr, grace, cfg.client)
 	}
@@ -131,7 +135,14 @@ func HelperMain(stdin io.Reader, stdout, stderr io.Writer, opts ...HelperOption)
 	cmd.Args[0] = req.Argv[0]
 	cmd.Dir = dir
 	cmd.Env = commandEnv(dir, req.Env)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	hold, err := holdGroup()
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: holding the command's process group: %v\n", HelperArg, err)
+		return startFailed
+	}
+	defer hold.release()
+	pgid := hold.pgid()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
 	if req.Input != nil {
 		cmd.Stdin = bytes.NewReader(req.Input)
 	}
@@ -150,44 +161,32 @@ func HelperMain(stdin io.Reader, stdout, stderr io.Writer, opts ...HelperOption)
 		return startFailed
 	}
 	closeWriteEnds(cmd)
+	exited := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		close(exited)
+	}()
+	if err := hold.leave(); err != nil {
+		syscall.Kill(-pgid, syscall.SIGKILL)
+		<-exited
+		for _, f := range outputs {
+			f.Close()
+		}
+		fmt.Fprintf(stderr, "%s: holding the command's process group: %v\n", HelperArg, err)
+		return startFailed
+	}
 
 	ended := make(chan struct{})
 	go func() {
 		io.Copy(io.Discard, io.MultiReader(dec.Buffered(), stdin))
 		close(ended)
 	}()
-	// A command that exits by itself is reaped only once its group has
-	// been killed: until then its process id, which is the group's, can
-	// name no other group (docs/adr/02). exited tells that the command has
-	// exited, and whether it is reaped already: where there is no wait
-	// that leaves it unreaped, it is waited for as os/exec waits, rather
-	// than taken for exited and killed.
-	exited := make(chan bool, 1)
-	pgid := cmd.Process.Pid
-	awaitExit := cfg.awaitExit
-	if awaitExit == nil {
-		awaitExit = command.AwaitExit
-	}
-	go func() {
-		if err := awaitExit(pgid); err != nil {
-			cmd.Wait()
-			exited <- true
-			return
-		}
-		exited <- false
-	}()
-
 	select {
-	case reaped := <-exited:
-		// A group that still has a process keeps its id, and one that has
-		// none takes no signal, so this reaches only what the command left.
+	case <-exited:
 		syscall.Kill(-pgid, syscall.SIGKILL)
-		if !reaped {
-			cmd.Wait()
-		}
 	case <-ended:
 		syscall.Kill(-pgid, syscall.SIGTERM)
-		endGroup(cmd, pgid, exited, grace)
+		endGroup(pgid, exited, grace)
 	}
 	select {
 	case <-copied:
@@ -201,40 +200,120 @@ func HelperMain(stdin io.Reader, stdout, stderr io.Writer, opts ...HelperOption)
 
 // endGroup waits, once the command's group was sent SIGTERM, until the
 // group is empty, and sends SIGKILL to what remains of it when grace has
-// passed; it returns with the command reaped. That the command has exited
-// and let go of its output does not show the group empty: a process of it
-// that ignores SIGTERM and writes elsewhere is still there, and has the
-// grace to end. The command is reaped as soon as it has exited, since the
-// group counts as having a process until then; a group with a process
-// left keeps its id, so the id names no other group while it is asked and
-// signalled.
-func endGroup(cmd *exec.Cmd, pgid int, exited <-chan bool, grace time.Duration) {
+// passed; it returns once the command is reaped. That the command has
+// exited and let go of its output does not show the group empty: a process
+// of it that ignores SIGTERM and writes elsewhere is still there, and has
+// the grace to end. A group counts as having a process until the command
+// is reaped, so it is asked only after that; its id stays the holder's
+// meanwhile, and names no other group when the SIGKILL is sent.
+func endGroup(pgid int, exited <-chan struct{}, grace time.Duration) {
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
 	poll := time.NewTicker(groupPoll)
 	defer poll.Stop()
+	reaped := exited
 	gone := false
 	for {
 		select {
-		case reaped := <-exited:
-			if !reaped {
-				cmd.Wait()
-			}
-			gone, exited = true, nil
+		case <-reaped:
+			gone, reaped = true, nil
 		case <-poll.C:
 		case <-timer.C:
 			syscall.Kill(-pgid, syscall.SIGKILL)
-			if !gone {
-				if reaped := <-exited; !reaped {
-					cmd.Wait()
-				}
-			}
+			<-exited
 			return
 		}
 		if gone && errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
 			return
 		}
 	}
+}
+
+// groupHold is the holder of a command's group id: a second helper, a
+// child of this one, whose process id is the group's.
+type groupHold struct {
+	cmd   *exec.Cmd
+	stdin io.WriteCloser
+	out   io.Reader
+}
+
+// left is what the holder writes once it has left its group.
+const left = "left\n"
+
+// holdGroup starts the holder as the leader of a new process group, for
+// the command to join. A group's id can be taken again only by a process
+// with that process id, and a process id is given to no new process while
+// one that has it is not reaped. The command itself cannot hold it: the
+// group is known to be empty only once the command is reaped, and with
+// the command as its leader its id would be free from then on, for
+// another group to take before the SIGKILL at the grace.
+func holdGroup() (*groupHold, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(exe, HelperArg)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	h := &groupHold{cmd: cmd, stdin: stdin, out: out}
+	if err := json.NewEncoder(stdin).Encode(request{Hold: true}); err != nil {
+		h.release()
+		return nil, err
+	}
+	return h, nil
+}
+
+// pgid is the id of the group the holder leads.
+func (h *groupHold) pgid() int { return h.cmd.Process.Pid }
+
+// leave makes the holder leave its group, once the command has joined it,
+// and exit. A holder that stayed, running or exited, would make the group
+// look as if it still had a process of the command's.
+func (h *groupHold) leave() error {
+	h.stdin.Close()
+	answer, err := io.ReadAll(h.out)
+	if err != nil {
+		return err
+	}
+	if string(answer) != left {
+		return errors.New("the holder did not leave the group")
+	}
+	return nil
+}
+
+// release reaps the holder, which frees the group's id: nothing is sent
+// to the group after it.
+func (h *groupHold) release() {
+	h.stdin.Close()
+	h.cmd.Wait()
+}
+
+// leaveGroup is the holder: it waits for the end of its input, which says
+// that the command has joined its group, moves to the group of the helper
+// that started it, says so and exits. Its process id stays the group's
+// until that helper reaps it.
+func leaveGroup(stdin io.Reader, stdout, stderr io.Writer) int {
+	io.Copy(io.Discard, stdin)
+	pgid, err := syscall.Getpgid(os.Getppid())
+	if err == nil {
+		err = syscall.Setpgid(0, pgid)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: leaving the command's process group: %v\n", HelperArg, err)
+		return 1
+	}
+	io.WriteString(stdout, left)
+	return 0
 }
 
 // lookPath finds the executable name in the absolute directories of the
