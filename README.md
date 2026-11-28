@@ -108,6 +108,29 @@ bin/nightshift item import demo --issue 7
 bin/nightshift item list
 ```
 
+A defect or a change request is planned before any code is written: a
+planner session writes a spec package for it in a task fork of the
+workspace, under a package number nightshift gives, a reviewer with a fresh
+context reads the package against your text, for up to three rounds, and
+you get one decision of the kind `plan` that shows the package, its draft
+change on the hub, the files it expects to touch and the policy rules those
+files would select. `approve` activates the package and the item is
+`ready`; `revise` sends it back with your comment; `abandon` ends the item.
+
+```sh
+bin/nightshift inbox --action
+bin/nightshift decide 5 --option approve
+bin/nightshift item new demo --kind defect --text "Greeting drops the name" --no-plan-approval
+bin/nightshift item plan 13
+```
+
+With `--no-plan-approval` the item is planned and reviewed in the same way
+and goes on without a decision when the reviewer agrees; when the reviewer
+objected to the end you are asked all the same. Work too large for one
+package is split: the remaining parts become new items, which wait until
+you run `nightshift item plan <N>`. An imported spec package is planned
+already and goes straight to `ready`.
+
 Where nightshift cannot go on by itself it asks you through a decision with
 fixed options, which waits in the inbox until you answer it; nothing is
 decided for you. `nightshift inbox` shows the decisions waiting for you
@@ -121,7 +144,7 @@ what happens. Set `[notify] command` to be told when you are needed
 - [docs/cli.md](docs/cli.md): both programs, their flags, exit codes and signals
 - [docs/configuration.md](docs/configuration.md): the configuration file and the start checks
 - [docs/api.md](docs/api.md): the HTTP API
-- [docs/architecture.md](docs/architecture.md): packages, the start sequence, work items and the inbox, workspaces and extension points
+- [docs/architecture.md](docs/architecture.md): packages, the start sequence, work items and the inbox, planning, workspaces and extension points
 - [docs/adr/](docs/adr/): the decisions the code follows
 
 ## Development

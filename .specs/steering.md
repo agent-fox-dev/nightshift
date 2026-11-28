@@ -155,6 +155,21 @@ grepping for declarations.
       `MintedTokens`, `SetError(route, …)`. Forks are workspaces with
       `Kind: "fork"`; `Pushes()` records each push's credential, refs and
       push options; `AddCommitTo` and `BranchHead` on a `*Repository`.
+    - **forks, refs and changes**: `POST /api/v1/workspaces/{slug}/forks`
+      (the name's format, `409 conflict`, the caller as the fork's owner,
+      the fork's repository a copy of its parent's with a git endpoint of
+      its own), `GET …/scm/refs/{name}` (`404 ref_not_found`), `POST
+      …/changes` (drafts, `400 source_not_found`, `409 change_exists` with
+      `details`) and `POST …/changes/{number}/abandon` (`409
+      change_closed`), each scriptable with `SetError(RouteCreateFork |
+      RouteRef | RouteOpenChange | RouteAbandonChange, …)`; `Fork`, `Ref`,
+      `Change` and `Changes`. `Request.Body` holds the body of every API
+      request.
+    - **the policy's evaluation**: `POST …/policy/evaluate` answers the
+      requirements scripted with `SetEvaluation(slug, …)`, whatever the
+      paths, and none where nothing was scripted; `SetError(
+      RouteEvaluatePolicy, …)` scripts an error; `Evaluations(slug)` gives
+      the paths of each request.
   - `internal/session/sessiontest`: `Main(m)` (a test binary started as the
     session helper runs it; call it from `TestMain`), `HelperOptions`,
     `NewClaude` (a fake `claude` that records each call's arguments and
@@ -176,6 +191,17 @@ grepping for declarations.
     `HelperOptions`), and `Daemon.Scheduler()` and `Daemon.Sessions()` give a
     test the scheduler, to register steps in `Env.Wire`, and the session
     service; `newSessionFlow` gives a hub with the workspace `demo`, its
-    forks, a fake `claude` and a `Faux`.
+    forks, a fake `claude` and a `Faux`; `newPlanFlow` gives the same
+    without seeded forks, with the daemon's planning steps registered, a
+    fake `claude` that writes, revises and pushes a fixture package and
+    writes its result file, and a scripted reviewer. `daemon.Env.NoPlanSteps`
+    starts a daemon without the planning steps, for a flow that creates
+    items and moves them by hand.
+  - `internal/plan/helpers_test.go` and `internal/change/helpers_test.go`:
+    a plan or change service over a store copy with a real item service and
+    inbox and the fake hub; in `internal/plan` also a fake session runner
+    (`fakeSessions`), fixture packages built through afspec once per
+    process (`plannerPackage`) and the test binary re-executed as
+    `activate-package`.
 - **Sandboxed runs.** Where the default Go build cache is not writable, set
   `GOCACHE` to a writable directory (for example `$TMPDIR/go-build`).

@@ -20,6 +20,17 @@ mode in which the daemon starts the commands of its sessions, as the session
 user ([configuration.md](configuration.md#sessions-and-their-user)); it reads
 one command from its standard input and is not run by hand.
 
+`nightshiftd activate-package <directory>` is the mode in which the daemon
+activates an approved spec package in its clone of an item's fork, as the
+session user ([architecture.md](architecture.md#planning)). It reads no
+configuration, opens no store and does not listen: it loads the package in
+the directory, moves it from `draft` to `active`, which writes its files,
+and exits `0` with nothing on stderr. A package that cannot be activated (a
+directory that holds none that loads, a package that is not a draft, a
+`prd.md` without a `## Intent` section) changes no file and exits `1` with
+one line, `activate-package: <error>`; no directory, or a further argument,
+exits `2` with `usage: nightshiftd activate-package <directory>`.
+
 Exit codes:
 
 | Code | When |
@@ -277,7 +288,7 @@ than 20,000 Unicode code points, a `--kind` other than `defect` and
 `change_request`; `import` with both `--issue` and `--spec` or neither, an
 `--issue` that is not a positive integer, a `--spec` that is not two or more
 digits, or `--no-plan-approval` beside `--spec`; `list` with a `--state`
-that is not one of the eleven states, or with two slugs; `show`,
+that is not one of the eleven states, or with two slugs; `plan`, `show`,
 `abandon`, `pause` and `resume` without a number, with one that is not a
 positive integer, or with a further argument.
 
@@ -305,6 +316,23 @@ Creates a work item from the forge's issue `N`, with its comments, or from
 the active spec package `NN` on the default branch, and prints the same two
 lines. A second import of the same issue or package is refused, exit code
 1, naming the item: `issue #7 is already item 12`.
+
+#### `item plan`
+
+```
+nightshift item plan <N> [--no-plan-approval]
+```
+
+Asks for the plan of an item that waits in `new`, and prints `planning item
+<N>`. A defect or a change request you created is planned without this
+command; an item made from another (a part a planner split off because the
+work did not fit one package) stays `new` until you run it. With
+`--no-plan-approval` the item's plan needs no approval, as if the item had
+been created with the flag: it is planned and reviewed in the same way, and
+goes on to `ready` without a decision when the reviewer agrees. The daemon
+refuses, exit code 1, an item that is not `new` (`item 12 is ready, not
+new`) and an imported spec package (`item 12 is a spec package and needs no
+plan`).
 
 #### `item list`
 
