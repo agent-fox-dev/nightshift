@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 	"github.com/agent-fox-dev/spec/afspec"
@@ -59,6 +61,7 @@ func (r registered) List(context.Context) ([]workspace.Workspace, error) {
 type fakeSessions struct {
 	mu       sync.Mutex
 	requests []sched.Request
+	results  []session.RunResult
 	script   []func(req sched.Request) (session.RunResult, error)
 }
 
@@ -86,13 +89,26 @@ func (s *fakeSessions) RunSession(ctx context.Context, req sched.Request) (sessi
 		return session.RunResult{}, errors.New("the test scripted no session for this request")
 	}
 	res, err := run(req)
-	if err != nil || res.Outcome != session.Completed || req.Accept == nil {
-		return res, err
+	if err == nil && res.Outcome == session.Completed && req.Accept != nil {
+		if err := req.Accept(ctx, res); err != nil {
+			res.Outcome, res.Reason = session.Failed, strings.SplitN(err.Error(), "\n", 2)[0]
+		}
 	}
-	if err := req.Accept(ctx, res); err != nil {
-		res.Outcome, res.Reason = session.Failed, strings.SplitN(err.Error(), "\n", 2)[0]
+	if err == nil {
+		s.mu.Lock()
+		s.results = append(s.results, res)
+		s.mu.Unlock()
 	}
-	return res, nil
+	return res, err
+}
+
+// ended is the results of the sessions that ran, in order, as the service
+// was given them: a session whose result its Accept refused is failed with
+// the first line of the refusal as its reason.
+func (s *fakeSessions) ended() []session.RunResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.results)
 }
 
 // asked is the requests the service made, in order.
@@ -145,6 +161,10 @@ type fixture struct {
 	tree     *branchTree
 	svc      *plan.Service
 	srv      *api.Server
+	// store is the store the services keep their state in, and clones the
+	// directory the plan service keeps its clones of the forks in.
+	store  *store.Store
+	clones string
 }
 
 // throughTheHub makes the fixture's service read the default branch as
@@ -179,6 +199,8 @@ func newFixture(t *testing.T, opts ...func(*plan.Config)) *fixture {
 		opt(&cfg)
 	}
 	f.svc = plan.New(cfg)
+	f.svc.RegisterWith(f.items)
+	f.store, f.clones = st, cfg.ClonesDir
 	f.srv = api.New(clientToken, api.HubReporterFunc(func() api.HubState { return api.HubState{} }))
 	f.inbox.Mount(f.srv)
 	f.items.Mount(f.srv)
@@ -357,20 +379,7 @@ var packageFiles = sync.OnceValues(func() (map[string]string, error) {
 	if _, err := spec.Transition("active", dir); err != nil {
 		return nil, err
 	}
-	files := map[string]string{}
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, path)
-		files[filepath.ToSlash(rel)] = string(content)
-		return err
-	})
-	return files, err
+	return readTree(root)
 })
 
 // packageTree writes the package tree into a directory of the test's and
@@ -395,8 +404,9 @@ func packageTree(t *testing.T) string {
 }
 
 // writePackage saves in dir a draft package with one requirement, one
-// path and one task that touches greet.go, which validates.
-func writePackage(dir, id, name, title string) (*afspec.Spec, error) {
+// path and one task that touches greet.go, which validates, after alter
+// changed it.
+func writePackage(dir, id, name, title string, alter ...func(*afspec.Spec)) (*afspec.Spec, error) {
 	spec := afspec.CreateSpec(id, name)
 	spec.Title, spec.CreatedAt, spec.Source = title, "2026-11-28T00:00:00Z", "docs/prd/greeting.md"
 	spec.PRDBody = "# " + title + "\n\n## Intent\n\nGreet the person.\n\n## Goals\n\n- Say hello.\n\n## Non-goals\n\n- Say more.\n"
@@ -420,8 +430,230 @@ func writePackage(dir, id, name, title string) (*afspec.Spec, error) {
 	}
 	tasks.TestCommands = afspec.TestCommands{AllTests: "go test ./...", Linter: "go vet ./..."}
 	spec.Requirements, spec.Tasks = &req, &tasks
+	for _, change := range alter {
+		change(spec)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
 	return spec, spec.Save(dir)
+}
+
+// fixtureIntent is the intent of the packages writePackage saves.
+const fixtureIntent = "Greet the person."
+
+// The packages a planner of these tests pushes, each the files of a tree
+// by slash-separated path, built through afspec once per test process.
+const (
+	// pkgGreeting is the valid draft package .specs/05_greeting.
+	pkgGreeting = "greeting"
+	// pkgRevised is pkgGreeting with another prd.md, as a revision leaves it.
+	pkgRevised = "revised"
+	// pkgWarned is 05_greeting whose validation has a warning and no error.
+	pkgWarned = "warned"
+	// pkgNoIntent is 05_greeting whose PRD has no intent section.
+	pkgNoIntent = "no intent"
+	// pkgUnknownCriterion is 05_greeting whose task names a criterion the
+	// package does not have.
+	pkgUnknownCriterion = "unknown criterion"
+	// pkgCutOff is 05_greeting whose requirements.json ends half way.
+	pkgCutOff = "cut off"
+	// pkgOther is the valid draft package .specs/06_other.
+	pkgOther = "other"
+)
+
+var plannerPackages = sync.OnceValues(func() (map[string]map[string]string, error) {
+	build := func(id, name string, alter ...func(*afspec.Spec)) (map[string]string, error) {
+		root, err := os.MkdirTemp("", "plan-package-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(root)
+		if _, err := writePackage(filepath.Join(root, ".specs", id+"_"+name), id, name, "Greeting", alter...); err != nil {
+			return nil, err
+		}
+		return readTree(root)
+	}
+	out := map[string]map[string]string{}
+	var err error
+	if out[pkgGreeting], err = build("05", "greeting"); err != nil {
+		return nil, err
+	}
+	if out[pkgOther], err = build("06", "other"); err != nil {
+		return nil, err
+	}
+	out[pkgWarned], err = build("05", "greeting", func(s *afspec.Spec) {
+		// An error outcome without a contract is a hint, not an error.
+		s.Requirements.Requirements[0].Criteria[0] = afspec.EventDrivenCriterion("REQ-1.1", "a person asks", "greeter", "reject the request").
+			WithCheck(afspec.CheckKindUnit, nil, "assert greet() fails")
+	})
+	if err != nil {
+		return nil, err
+	}
+	out[pkgNoIntent], err = build("05", "greeting", func(s *afspec.Spec) {
+		s.PRDBody = "# Greeting\n\n## Goals\n\n- Say hello.\n"
+	})
+	if err != nil {
+		return nil, err
+	}
+	out[pkgUnknownCriterion], err = build("05", "greeting", func(s *afspec.Spec) {
+		s.Tasks.Tasks[0].Criteria = []string{"REQ-1", "REQ-9"}
+	})
+	if err != nil {
+		return nil, err
+	}
+	out[pkgRevised], err = build("05", "greeting", func(s *afspec.Spec) {
+		s.PRDBody = strings.Replace(s.PRDBody, "- Say hello.", "- Say hello and the name.", 1)
+	})
+	if err != nil {
+		return nil, err
+	}
+	const requirements = ".specs/05_greeting/requirements.json"
+	cut := maps.Clone(out[pkgGreeting])
+	cut[requirements] = cut[requirements][:len(cut[requirements])/2]
+	out[pkgCutOff] = cut
+	return out, nil
+})
+
+// readTree is the regular files under root by slash-separated path.
+func readTree(root string) (map[string]string, error) {
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		files[filepath.ToSlash(rel)] = string(content)
+		return err
+	})
+	return files, err
+}
+
+// plannerPackage is the files of the planner's package name.
+func plannerPackage(t *testing.T, name string) map[string]string {
+	t.Helper()
+	all, err := plannerPackages()
+	if err != nil {
+		t.Fatalf("building the planner's packages: %v", err)
+	}
+	return all[name]
+}
+
+// written is the result file of a planner that wrote its package, with
+// the members more, each as JSON.
+func written(more ...string) string {
+	return `{"skill": "af-spec", "mode": "unattended", "outcome": "written"` + strings.Join(append([]string{""}, more...), ", ") + `}`
+}
+
+// planned creates an item of kind in demo and moves it to planning, with
+// a default branch that holds the packages 01 to 04, so that its package
+// number is 05.
+func (f *fixture) planned(t *testing.T, kind string) item.Item {
+	t.Helper()
+	f.setSpecs(t, "01_a", "02_b", "03_c", "04_d")
+	it := f.text(t, "demo", kind)
+	f.walk(t, it.Number, item.StatePlanning)
+	return f.get(t, it.Number)
+}
+
+// step calls the step of planning for the item n as it is now.
+func (f *fixture) step(t *testing.T, n int64) error {
+	t.Helper()
+	return f.svc.StepPlanning(context.Background(), f.get(t, n))
+}
+
+// forkOf is the slug of the first fork of item n.
+func forkOf(n int64) string { return fmt.Sprintf("demo--i%d", n) }
+
+// push commits files to the branch of item n on its fork, as a planner's
+// push does, and returns the commit.
+func (f *fixture) push(t *testing.T, n int64, files map[string]string) string {
+	t.Helper()
+	fork, ok := f.hub.Fork(forkOf(n))
+	if !ok {
+		t.Fatalf("the hub holds no fork %s to push to", forkOf(n))
+	}
+	return f.hub.Repository(fork.OrgSlug, fork.Slug).AddCommitTo(t, fmt.Sprintf("item-%d", n), files, "Plan the item")
+}
+
+// thenPlanner scripts the next session as a planner of item n with the
+// session id: it pushes files, when there are any, to the item's branch
+// and ends with result as its result file, none when result is empty. The
+// commit pushed is in what it returns once the session ran.
+func (f *fixture) thenPlanner(t *testing.T, n int64, id string, files map[string]string, result string) *string {
+	t.Helper()
+	head := new(string)
+	f.sessions.then(func(sched.Request) (session.RunResult, error) {
+		if len(files) > 0 {
+			*head = f.push(t, n, files)
+		}
+		res := session.RunResult{ID: id, Outcome: session.Completed}
+		if result != "" {
+			res.ResultFile = json.RawMessage(result)
+		}
+		return res, nil
+	})
+	return head
+}
+
+// entries is the texts of the entries of kind in the thread of item n.
+func (f *fixture) entries(t *testing.T, n int64, kind string) []string {
+	t.Helper()
+	entries, err := f.inbox.Entries(context.Background(), f.get(t, n).Thread)
+	if err != nil {
+		t.Fatalf("the entries of item %d's thread: %v", n, err)
+	}
+	var texts []string
+	for _, e := range entries {
+		if e.Kind == kind {
+			texts = append(texts, e.Text)
+		}
+	}
+	return texts
+}
+
+// keptCommits is how many commits of item n's branch the store keeps the
+// package's text of.
+func (f *fixture) keptCommits(t *testing.T, n int64) int {
+	t.Helper()
+	var count int
+	if err := f.store.DB().QueryRow(`SELECT COUNT(DISTINCT head) FROM plan_texts WHERE item = ?`, n).Scan(&count); err != nil {
+		t.Fatalf("counting the kept texts of item %d: %v", n, err)
+	}
+	return count
+}
+
+// cloneOf is the directory of the plan service's own clone of item n's
+// fork.
+func (f *fixture) cloneOf(n int64) string { return filepath.Join(f.clones, forkOf(n)+".plan") }
+
+// gitUsedItsOwnTokens fails the test unless git fetched fork alone, at
+// least once, each time with a token that is not the worker token, and
+// every token minted is revoked.
+func (f *fixture) gitUsedItsOwnTokens(t *testing.T, fork string) {
+	t.Helper()
+	var fetched int
+	for _, fetch := range f.hub.Fetches() {
+		if fetch.Repository != "/git/acme/"+fork+".git" {
+			t.Errorf("git fetched %s, want the item's fork alone", fetch.Repository)
+		}
+		for _, req := range fetch.Requests {
+			fetched++
+			if req.Basic == "" || req.Basic == f.worker {
+				t.Errorf("git sent %s %s with the credential %q, want a token of the fetch's own, not the worker token", req.Method, req.Path, req.Basic)
+			}
+		}
+	}
+	if fetched == 0 {
+		t.Error("the hub saw no git request, want the fork fetched")
+	}
+	for _, tok := range f.hub.MintedTokens() {
+		if !tok.Revoked {
+			t.Errorf("the token %+v is still valid after the fetch, want it revoked", tok)
+		}
+	}
 }

@@ -307,8 +307,11 @@ func (d *Daemon) open() error {
 		Sessions: d.sched, Runner: d.runner, ClonesDir: d.cfg.ClonesDir,
 	})
 	d.plans.Mount(d.api)
+	// An item that ended keeps no package text and no clone of its fork.
+	d.plans.RegisterWith(d.items)
 	if !d.env.NoPlanSteps {
 		d.sched.RegisterStep(item.StateNew, d.plans.StepNew)
+		d.sched.RegisterStep(item.StatePlanning, d.plans.StepPlanning)
 	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.

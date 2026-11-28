@@ -1,0 +1,143 @@
+package plan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/agent-fox-dev/nightshift/internal/change"
+	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/item"
+)
+
+// prdFile is the file of a package that holds its PRD.
+const prdFile = "prd.md"
+
+// Package is the text of a package as it was read from an item's fork.
+type Package struct {
+	// Number is the package's number, as its directory's prefix.
+	Number string
+	// Dir is the package's directory in the repository, slash-separated,
+	// and Head the commit of the item's branch it was read at.
+	Dir  string
+	Head string
+	// Files are the regular files of the directory, each by its
+	// slash-separated path below it.
+	Files map[string][]byte
+}
+
+// Kept returns the package text stored last for the item n: the files of
+// its accepted package as the fork held them, which the store keeps until
+// the item is done or abandoned, so that the package can be shown and
+// restored without the fork. An item with none is ErrNotFound.
+func (s *Service) Kept(ctx context.Context, n int64) (Package, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.number, p.package_dir, p.head, t.path, t.content
+		FROM plans p JOIN plan_texts t ON t.item = p.item AND t.head = p.head WHERE p.item = ?`, n)
+	if err != nil {
+		return Package{}, fmt.Errorf("item %d: reading its kept package: %w", n, err)
+	}
+	defer rows.Close()
+	pkg := Package{Files: map[string][]byte{}}
+	for rows.Next() {
+		var number int
+		var name string
+		var content []byte
+		if err := rows.Scan(&number, &pkg.Dir, &pkg.Head, &name, &content); err != nil {
+			return Package{}, fmt.Errorf("item %d: reading its kept package: %w", n, err)
+		}
+		pkg.Number, pkg.Files[name] = formatNumber(number), content
+	}
+	if err := rows.Err(); err != nil {
+		return Package{}, fmt.Errorf("item %d: reading its kept package: %w", n, err)
+	}
+	if len(pkg.Files) == 0 {
+		return Package{}, &failure{is: ErrNotFound, message: fmt.Sprintf("item %d has no kept package", n)}
+	}
+	return pkg, nil
+}
+
+// keep makes got the accepted package of it, in one transaction: the
+// plan holds its directory and head and waits for its review, the parts
+// the planner left out are listed, each name once, the package's text is
+// kept beside the texts of the commits before, and the item's thread says
+// that the package was written.
+func (s *Service) keep(ctx context.Context, it item.Item, got *accepted) error {
+	pkg := got.pkg
+	_, err := s.update(ctx, it, func(tx *event.Tx, p *Plan) error {
+		p.PackageDir, p.Head, p.Phase = pkg.Dir, pkg.Head, PhaseReview
+		for _, sc := range got.scopes {
+			known := slices.ContainsFunc(p.Parts, func(part Part) bool { return part.Name == sc.Name })
+			// A part without a name cannot be told from the next one, and
+			// one without a text makes no item.
+			if known || sc.Name == "" || strings.TrimSpace(sc.Text+sc.Summary) == "" {
+				continue
+			}
+			p.Parts = append(p.Parts, Part{Name: sc.Name, Summary: sc.Summary, Text: sc.Text})
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plan_texts WHERE item = ? AND head = ?`, it.Number, pkg.Head); err != nil {
+			return err
+		}
+		for name, content := range pkg.Files {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO plan_texts (item, head, path, content) VALUES (?, ?, ?, ?)`,
+				it.Number, pkg.Head, name, content); err != nil {
+				return err
+			}
+		}
+		_, err := s.inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: "plan_written", Text: "package " + path.Base(pkg.Dir) + " written"})
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("item %d: keeping its package: %w", it.Number, err)
+	}
+	return nil
+}
+
+// RegisterWith makes items tell the service of every move of an item, so
+// that the kept texts and the clone of an item that became done or
+// abandoned are removed: nothing reads them after that.
+func (s *Service) RegisterWith(items *item.Service) {
+	items.OnChange(func(ctx context.Context, _, after item.Item) error {
+		if after.State != item.StateDone && after.State != item.StateAbandoned {
+			return nil
+		}
+		// The item has ended whatever becomes of the caller's context.
+		return s.discard(context.WithoutCancel(ctx), after.Number)
+	})
+}
+
+// discard removes every kept text of the item n and nightshift's clone of
+// its fork. The clone is removed through the runner, as the user its
+// files belong to (ADR 04); one that is gone already is no error.
+func (s *Service) discard(ctx context.Context, n int64) error {
+	err := s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM plan_texts WHERE item = ?`, n)
+		return err
+	})
+	rec, gerr := s.changes.Get(ctx, n)
+	if errors.Is(gerr, change.ErrNotFound) {
+		return err
+	}
+	if gerr != nil {
+		return errors.Join(err, gerr)
+	}
+	return errors.Join(err, s.runner.RemoveAll(ctx, s.cloneDir(rec.Fork)))
+}
+
+// intentSection is the section Intent of a PRD up to its next section, as
+// afspec reads it for the package's intent hash.
+var intentSection = regexp.MustCompile(`(?m)^## Intent\s*\n([\s\S]*?)(?:^## |\z)`)
+
+// intentOf is the text of the section Intent of the PRD prd without its
+// heading and the blank lines around it, empty for a PRD without one.
+func intentOf(prd string) string {
+	m := intentSection.FindStringSubmatch(prd)
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(m[1])
+}

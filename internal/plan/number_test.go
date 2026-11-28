@@ -150,24 +150,5 @@ func TestNumber_ReadsTheDefaultBranchThroughTheItemsOwnCloneOfItsFork(t *testing
 	if _, err := os.Stat(filepath.Join(clone, ".specs", "03_sorting", "prd.md")); err != nil {
 		t.Errorf("the item's clone %s does not hold the default branch at %s: %v", clone, head, err)
 	}
-	var fetched int
-	for _, fetch := range f.hub.Fetches() {
-		if fetch.Repository != "/git/acme/"+fork+".git" {
-			t.Errorf("git fetched %s, want the item's fork alone", fetch.Repository)
-		}
-		for _, req := range fetch.Requests {
-			fetched++
-			if req.Basic == "" || req.Basic == f.worker {
-				t.Errorf("git sent %s %s with the credential %q, want a token of the fetch's own, not the worker token", req.Method, req.Path, req.Basic)
-			}
-		}
-	}
-	if fetched == 0 {
-		t.Error("the hub saw no git request, want the fork fetched")
-	}
-	for _, tok := range f.hub.MintedTokens() {
-		if !tok.Revoked {
-			t.Errorf("the token %+v is still valid after the fetch, want it revoked", tok)
-		}
-	}
+	f.gitUsedItsOwnTokens(t, fork)
 }
