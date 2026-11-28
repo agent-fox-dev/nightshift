@@ -190,6 +190,23 @@ func TestStatus_PrintsTheDaemonsState(t *testing.T) {
 				"sessions: unisolated\nworkspace demo: green, 0 tokens today\n",
 		},
 		{
+			name: "a running session, unisolated",
+			body: `{"version":"1.2.3","hub":{"endpoint":"https://hub.example","reachable":true,"unreachable_since":null,"credential_error":null},"isolation":"unisolated",` +
+				`"sessions":[{"id":"6f1c2a4e-9b3d-4c7a-8e2f-0a1b2c3d4e5f","item":7,"workspace":"demo","role":"implementer","model":"m-impl","started_at":"2026-11-28T09:00:00Z","tokens":170}],` +
+				`"workspaces":[{"slug":"demo","state":"green","tokens_used_today":170}]}`,
+			want: "nightshiftd 1.2.3\nhub: https://hub.example reachable\n" +
+				"sessions: unisolated\nsession 6f1c2a4e-9b3d-4c7a-8e2f-0a1b2c3d4e5f item 7 implementer m-impl 170 tokens\n" +
+				"workspace demo: green, 170 tokens today\n",
+		},
+		{
+			name: "two running sessions of a session user",
+			body: `{"version":"1.2.3","hub":{"endpoint":"https://hub.example","reachable":true,"unreachable_since":null,"credential_error":null},"isolation":"user",` +
+				`"sessions":[{"id":"s-1","item":7,"workspace":"demo","role":"planner","model":"m-plan","started_at":"2026-11-28T09:00:00Z","tokens":0},` +
+				`{"id":"s-2","item":9,"workspace":"web","role":"reviewer","model":"m-review","started_at":"2026-11-28T09:01:00Z","tokens":12}],"workspaces":[]}`,
+			want: "nightshiftd 1.2.3\nhub: https://hub.example reachable\n" +
+				"session s-1 item 7 planner m-plan 0 tokens\nsession s-2 item 9 reviewer m-review 12 tokens\n",
+		},
+		{
 			name: "sessions of a session user",
 			body: `{"version":"1.2.3","hub":{"endpoint":"https://hub.example","reachable":true,"unreachable_since":null,"credential_error":null},"isolation":"user","sessions":[],"workspaces":[]}`,
 			want: "nightshiftd 1.2.3\nhub: https://hub.example reachable\n",
@@ -458,4 +475,49 @@ func TestSessionLog_PrintsTheStreamOrTheRefusal(t *testing.T) {
 			t.Errorf("the daemon saw %v, want no request", got)
 		}
 	})
+}
+
+func TestPauseAndResume_PrintTheirLineOrTheRefusal(t *testing.T) {
+	t.Parallel()
+	const (
+		item      = `{"number":7,"workspace":"demo","state":"implementing","markers":["paused"]}`
+		workspace = `{"slug":"demo","state":"green","paused":true}`
+	)
+	tests := []struct {
+		name           string
+		args           []string
+		path           string
+		status         int
+		body           string
+		code           int
+		stdout, stderr string
+	}{
+		{"item pause", []string{"item", "pause", "7"}, "/api/v1/items/7/pause", 200, item, 0, "paused item 7\n", ""},
+		{"item pause with --json", []string{"item", "pause", "7", "--json"}, "/api/v1/items/7/pause", 200, item, 0, item, ""},
+		{"item resume", []string{"item", "resume", "7"}, "/api/v1/items/7/resume", 200, item, 0, "resumed item 7\n", ""},
+		{"workspace pause", []string{"workspace", "pause", "demo"}, "/api/v1/workspaces/demo/pause", 200, workspace, 0, "paused demo\n", ""},
+		{"workspace pause with --json", []string{"workspace", "pause", "demo", "--json"}, "/api/v1/workspaces/demo/pause", 200, workspace, 0, workspace, ""},
+		{"workspace resume", []string{"workspace", "resume", "demo"}, "/api/v1/workspaces/demo/resume", 200, workspace, 0, "resumed demo\n", ""},
+		{"the pause of an unknown item", []string{"item", "pause", "999"}, "/api/v1/items/999/pause", 404,
+			`{"error_type":"not_found","message":"item 999 does not exist"}`, 1, "", "item 999 does not exist\n"},
+		{"the resume of an item that is not paused", []string{"item", "resume", "7"}, "/api/v1/items/7/resume", 409,
+			`{"error_type":"conflict","message":"item 7 is not paused"}`, 1, "", "item 7 is not paused\n"},
+		{"the pause of a paused workspace", []string{"workspace", "pause", "demo"}, "/api/v1/workspaces/demo/pause", 409,
+			`{"error_type":"conflict","message":"workspace demo is already paused"}`, 1, "", "workspace demo is already paused\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			d := newFakeDaemon(t, tt.status, tt.body)
+
+			code, stdout, stderr := newClient(t).run(append(tt.args, "--addr", d.addr())...)
+
+			if code != tt.code || stdout != tt.stdout || stderr != tt.stderr {
+				t.Errorf("exit code, stdout, stderr = %d, %q, %q; want %d, %q, %q", code, stdout, stderr, tt.code, tt.stdout, tt.stderr)
+			}
+			if got := d.seen(); len(got) != 1 || got[0].method != http.MethodPost || got[0].path != tt.path {
+				t.Errorf("the daemon saw %+v, want one POST %s", got, tt.path)
+			}
+		})
+	}
 }

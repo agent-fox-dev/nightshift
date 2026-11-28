@@ -33,6 +33,10 @@ type Request struct {
 // held: one at its item's limit of sessions, or one a start check failed.
 var ErrNotStarted = errors.New("the session was not started")
 
+// ErrStopped is the error of a request asked, or still waiting, once the
+// scheduler was stopped.
+var ErrStopped = errors.New("the scheduler has stopped")
+
 // The ranks of the start order, first to last.
 const (
 	rankRepair = iota
@@ -97,6 +101,10 @@ func (s *Scheduler) RunSession(ctx context.Context, req Request) (session.RunRes
 		return session.RunResult{}, err
 	}
 	s.mu.Lock()
+	if s.base.Err() != nil {
+		s.mu.Unlock()
+		return session.RunResult{}, ErrStopped
+	}
 	s.seq++
 	r := &request{Request: req, seq: s.seq, asked: s.c.Clock(), reason: ReasonPlace, start: make(chan struct{})}
 	s.queue = append(s.queue, r)
@@ -203,10 +211,10 @@ func (s *Scheduler) startRequests(ctx context.Context, items map[int64]item.Item
 }
 
 // checks are the start checks a request passes before it takes a place,
-// in order: no open decision of its item, its workspace's daily limit,
-// then the guards; s.mu is held.
+// in order: no pause holds its item, no open decision of its item, its
+// workspace's daily limit, then the guards; s.mu is held.
 func (s *Scheduler) checks() []startCheck {
-	checks := []startCheck{waitsOnDecision, s.dailyLimitCheck}
+	checks := []startCheck{s.pausedCheck, waitsOnDecision, s.dailyLimitCheck}
 	for _, g := range s.guards {
 		checks = append(checks, guardCheck(g))
 	}

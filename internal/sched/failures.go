@@ -47,6 +47,16 @@ func init() {
 			reached INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (workspace, day)
 		)`,
+		// The pause flags of the items and of the workspaces, and the
+		// answers to the scheduler's decisions of a paused item, which are
+		// carried out, in the order they were given, at its release.
+		`CREATE TABLE sched_paused_items (item INTEGER PRIMARY KEY)`,
+		`CREATE TABLE sched_paused_workspaces (workspace TEXT PRIMARY KEY)`,
+		`CREATE TABLE sched_held_answers (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			decision INTEGER NOT NULL UNIQUE,
+			item INTEGER NOT NULL
+		)`,
 	)
 }
 

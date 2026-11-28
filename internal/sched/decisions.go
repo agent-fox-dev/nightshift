@@ -35,15 +35,24 @@ func (s *Scheduler) registerAnswers() {
 		{KindSessionLimit, "continue", s.answerContinue},
 		{KindSessionLimit, "abandon", s.answerAbandon},
 	} {
+		s.answers[answerKey{a.kind, a.option}] = a.fn
 		s.c.Inbox.OnAnswer(a.kind, a.option, s.carryOut(a.fn))
 	}
 }
 
+// answerKey names the handler of one option of a kind.
+type answerKey struct{ kind, option string }
+
 // carryOut is the handler the inbox is given for fn, the one way every
-// answer to the scheduler's decisions takes: it carries the answer out,
-// then wakes a pass, so that the item's step is called again at once.
+// answer to the scheduler's decisions takes: the answer of an item a pause
+// holds is kept, to be carried out at its release; any other is carried
+// out, then a pass is woken, so that the item's step is called again at
+// once.
 func (s *Scheduler) carryOut(fn inbox.Handler) inbox.Handler {
 	return func(ctx context.Context, d inbox.Decision) error {
+		if held, err := s.holdAnswer(ctx, d); err != nil || held {
+			return err
+		}
 		if err := fn(ctx, d); err != nil {
 			return err
 		}

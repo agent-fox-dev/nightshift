@@ -10,6 +10,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
 // action is what one call of a test's step does: ask for a session of
@@ -213,5 +214,95 @@ func TestRunSession_AsksThePersonAfterTheSecondFailureInARow(t *testing.T) {
 	f.drive(t, it.Number, 3)
 	if s.count() != calls {
 		t.Errorf("the step was called %d times in three passes with the decision open, want none", s.count()-calls)
+	}
+}
+
+func TestRunSession_LeavesTheFailuresAsTheyWereAtAnInterruption(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		// interrupt ends f's running session of the item n, and returns
+		// the fixture the item goes on in, nil when it is no longer.
+		interrupt func(t *testing.T, f *fixture, n int64, path string) *fixture
+	}{
+		{"a pause", func(t *testing.T, f *fixture, n int64, _ string) *fixture {
+			if _, err := f.sched.PauseItem(ctx, n); err != nil {
+				t.Fatalf("PauseItem: %v", err)
+			}
+			if _, err := f.sched.ResumeItem(ctx, n); err != nil {
+				t.Fatalf("ResumeItem: %v", err)
+			}
+			return f
+		}},
+		{"an abandon hook", func(t *testing.T, f *fixture, n int64, _ string) *fixture {
+			if _, err := f.items.Abandon(ctx, n, "not wanted"); err != nil {
+				t.Fatalf("Abandon: %v", err)
+			}
+			return nil
+		}},
+		{"the shutdown step", func(t *testing.T, f *fixture, n int64, path string) *fixture {
+			f.sched.Stop()
+			if err := f.runner.Interrupt(ctx, n); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.sched.Wait(ctx); err != nil {
+				t.Fatalf("Wait: %v", err)
+			}
+			return f.reopen(t, path)
+		}},
+		{"the recovery at a start", func(t *testing.T, f *fixture, n int64, path string) *fixture {
+			// The daemon died: its session never returned, and the next
+			// daemon starts on the store it left.
+			return f.reopen(t, path)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := storetest.Path(t)
+			f := newFixtureAt(t, path, &clock{now: t0}, 3)
+			f.items.OnAbandon("sessions", func(ctx context.Context, it item.Item) error { return f.runner.Interrupt(ctx, it.Number) })
+			newStepper(f, []action{{step: "implement", result: failed("a", "/streams/a.jsonl")}, {step: "implement", result: blocks}})
+			n := f.in(t, item.StateImplementing).Number
+			f.passUntil(t, "the second session runs", func() bool { return len(f.runner.started()) == 2 && f.running(t, n) == 1 })
+
+			g := tc.interrupt(t, f, n, path)
+
+			if g == nil {
+				g = f
+			}
+			if got := g.sched.Failures(n, "implement"); got != 1 {
+				t.Errorf("the step has %d failures in a row after the interruption, want 1", got)
+			}
+			if open := g.openDecisions(t, n); len(open) != 0 {
+				t.Fatalf("decisions open at the interruption: %+v, want none", open)
+			}
+			if g.get(t, n).State == item.StateAbandoned {
+				return
+			}
+			g.runner.mu.Lock()
+			g.runner.script = nil
+			g.runner.mu.Unlock()
+			newStepper(g, []action{{step: "implement", result: failed("c", "/streams/c.jsonl")}})
+			for range 10 {
+				if len(g.openDecisions(t, n)) > 0 {
+					break
+				}
+				g.drive(t, n, 1)
+			}
+			open := g.openDecisions(t, n)
+			if len(open) != 1 || open[0].Kind != sched.KindSessionFailed {
+				t.Fatalf("open decisions = %+v, want one session_failed at the second failed session", open)
+			}
+			text := evidenceText(open[0])
+			for _, w := range []string{"failure 1: a\n", "failure 2: c\n", "/streams/a.jsonl", "/streams/c.jsonl"} {
+				if !strings.Contains(text, w) {
+					t.Errorf("the evidence %q does not hold %q", text, w)
+				}
+			}
+			if strings.Contains(text, "interrupted") || strings.Contains(text, "failure 3") {
+				t.Errorf("the evidence %q names more than the two failed sessions", text)
+			}
+		})
 	}
 }

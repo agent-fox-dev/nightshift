@@ -33,6 +33,11 @@ func (s *Service) Mount(srv *api.Server) {
 	srv.SetStatusSource("workspaces", s.statusWorkspaces)
 }
 
+// Object is the workspace object the API answers for w, with the members
+// the Decorate functions add, for a package whose route answers with the
+// workspace.
+func (s *Service) Object(w Workspace) map[string]any { return s.object(w) }
+
 // object is the workspace object the API answers for w, with the members
 // the Decorate functions add; a route adds its own members to it.
 func (s *Service) object(w Workspace) map[string]any {

@@ -63,6 +63,10 @@ func (r registered) Get(_ context.Context, slug string) (workspace.Workspace, er
 	return workspace.Workspace{Slug: slug}, nil
 }
 
+func (r registered) Object(w workspace.Workspace) map[string]any {
+	return map[string]any{"slug": w.Slug}
+}
+
 func (r registered) List(context.Context) ([]workspace.Workspace, error) {
 	out := make([]workspace.Workspace, len(r))
 	for i, slug := range r {
@@ -101,11 +105,20 @@ type fakeSession struct {
 	ctx    context.Context
 	end    chan session.RunResult
 	record session.Record
+	// cancel ends the session as interrupted; done is closed once it
+	// returned.
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
+// blocks is a scripted result that runs the session until the test ends
+// it or its context ends, as a session that is still working does.
+var blocks = session.RunResult{}
+
 // fakeRunner runs sessions as the test says: a scripted result is
-// returned at once, in order; once the script is used up a session runs
-// until the test ends it or its context ends. It keeps the history of the
+// returned at once, in order, but for blocks; once the script is used up,
+// and for blocks, a session runs until the test ends it, its context ends
+// or Interrupt ends it. It keeps the history of the
 // sessions it ran, started at the time of its clock, and hands the tokens
 // of a result to observe, when set, before it returns, as the session
 // service hands its observer the tokens it read.
@@ -122,8 +135,11 @@ type fakeRunner struct {
 }
 
 func (r *fakeRunner) Run(ctx context.Context, spec session.Spec) (session.RunResult, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	r.mu.Lock()
-	s := &fakeSession{spec: spec, ctx: ctx, end: make(chan session.RunResult, 1)}
+	s := &fakeSession{spec: spec, ctx: ctx, end: make(chan session.RunResult, 1), cancel: cancel, done: make(chan struct{})}
+	defer close(s.done)
 	s.record = session.Record{ID: fmt.Sprintf("session-%d", len(r.sessions)+1), Role: spec.Role, Step: spec.Step,
 		Outcome: "running", StartedAt: r.clock()}
 	r.sessions = append(r.sessions, s)
@@ -137,7 +153,7 @@ func (r *fakeRunner) Run(ctx context.Context, spec session.Spec) (session.RunRes
 	observe, ws := r.observe, r.workspaces[spec.Item]
 	r.mu.Unlock()
 	var res session.RunResult
-	if scripted != nil {
+	if scripted != nil && scripted.Outcome != "" {
 		res = *scripted
 	} else {
 		select {
@@ -155,6 +171,38 @@ func (r *fakeRunner) Run(ctx context.Context, spec session.Spec) (session.RunRes
 	s.record.Outcome, s.record.Reason, s.record.Tokens = res.Outcome, res.Reason, res.Tokens
 	r.mu.Unlock()
 	return res, nil
+}
+
+// Interrupt ends the running sessions of the item n as interrupted and
+// waits until they returned, as the session service does.
+func (r *fakeRunner) Interrupt(ctx context.Context, n int64) error {
+	r.mu.Lock()
+	var running []*fakeSession
+	for _, s := range r.sessions {
+		if s.spec.Item == n && s.record.Outcome == "running" {
+			s.cancel()
+			running = append(running, s)
+		}
+	}
+	r.mu.Unlock()
+	for _, s := range running {
+		select {
+		case <-s.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// outcome is the outcome of the i-th session the runner was called for,
+// "running" while it runs.
+func (r *fakeRunner) outcome(t *testing.T, i int) string {
+	t.Helper()
+	s := r.session(t, i)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return s.record.Outcome
 }
 
 // Started is the history of the sessions the runner ran for the item n
@@ -226,6 +274,10 @@ func (l *limits) Get(_ context.Context, slug string) (workspace.Workspace, error
 	return workspace.Workspace{Slug: slug, DailyTokens: l.daily[slug]}, nil
 }
 
+func (l *limits) Object(w workspace.Workspace) map[string]any {
+	return map[string]any{"slug": w.Slug, "daily_tokens": w.DailyTokens}
+}
+
 func (l *limits) set(slug string, n int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -237,8 +289,9 @@ func (l *limits) set(slug string, n int64) {
 
 // fixture is a scheduler over a fake runner, its history and a hub stub,
 // with a real item service and inbox over a copy of the store template,
-// the workspaces demo and other registered and the inbox's routes
-// mounted. The scheduler is told when an item becomes ready.
+// the workspaces demo and other registered and the inbox's and the
+// scheduler's routes mounted. The scheduler is told when an item becomes
+// ready, and is stopped when the test ends.
 type fixture struct {
 	clock  *clock
 	store  *store.Store
@@ -284,7 +337,7 @@ func newFixtureOn(t *testing.T, st *store.Store, c *clock, maxParallel int, opts
 	})
 	cfg := sched.Config{
 		Log: log, Store: st, Items: f.items, Inbox: f.inbox, Runner: f.runner, Hub: f.hub, History: f.runner,
-		MaxParallel: maxParallel, Clock: c.Now, Logger: f.logged,
+		Workspaces: ws, MaxParallel: maxParallel, Clock: c.Now, Logger: f.logged,
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -294,7 +347,59 @@ func newFixtureOn(t *testing.T, st *store.Store, c *clock, maxParallel int, opts
 		t.Fatal(err)
 	}
 	f.sched.RegisterWith(f.items)
+	f.sched.Mount(f.srv)
+	// The sessions still running end as interrupted, before the store
+	// closes.
+	t.Cleanup(f.sched.Stop)
 	return f
+}
+
+// newFixtureAt is a fixture over the store file at path, opened for it and
+// closed when the test ends.
+func newFixtureAt(t *testing.T, path string, c *clock, maxParallel int, opts ...func(*sched.Config)) *fixture {
+	t.Helper()
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return newFixtureOn(t, st, c, maxParallel, opts...)
+}
+
+// reopen closes f's store and returns a fixture over the file at path
+// opened again, as a restart of the daemon does; f's scheduler is left as
+// it is, as a daemon that died leaves it.
+func (f *fixture) reopen(t *testing.T, path string, opts ...func(*sched.Config)) *fixture {
+	t.Helper()
+	if err := f.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return newFixtureAt(t, path, f.clock, 3, opts...)
+}
+
+// post sends POST path through the router and returns the status and the
+// JSON object answered.
+func (f *fixture) post(t *testing.T, path string) (int, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest("POST", path, nil)
+	req.Header.Set("Authorization", "Bearer "+clientToken)
+	rec := httptest.NewRecorder()
+	f.srv.ServeHTTP(rec, req)
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("POST %s answered %d %q, not a JSON object", path, rec.Code, rec.Body)
+	}
+	return rec.Code, body
+}
+
+// events is every event the log holds, in order.
+func (f *fixture) events(t *testing.T) []event.Event {
+	t.Helper()
+	evs, err := f.log.After(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evs
 }
 
 // walks are the allowed moves that take a new item to each state.

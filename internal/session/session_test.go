@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/agent-fox-dev/agentkit-go/tools"
 
+	"github.com/agent-fox-dev/nightshift/internal/api"
+	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/session"
@@ -767,5 +770,139 @@ func TestStarted_ListsTheSessionsAnItemStarted(t *testing.T) {
 				t.Errorf("Started = %+v,\nwant %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRecover_InterruptsTheSessionsADeadDaemonLeftRunning(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, hubDown := range []bool{false, true} {
+		name := "the hub is available"
+		if hubDown {
+			name = "the hub is not available at the start"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var client *hub.Client
+			f := newFixture(t, func(d *session.Deps) { client = d.Hub })
+			// A session as a killed daemon leaves it: on the hub, with its
+			// token, and running in the store.
+			const id = "7d1c2a4e-9b3d-4c7a-8e2f-0a1b2c3d4e5f"
+			if _, err := client.CreateSession(ctx, hub.NewSession{ID: id, WorkspaceSlug: "demo", Archetype: session.RoleImplementer, Model: "m-impl"}); err != nil {
+				t.Fatal(err)
+			}
+			tok, err := client.MintWorkspaceToken(ctx, f.fork, hub.NewToken{Name: "nightshift session " + id, Permissions: []string{"git:write"}, Expires: 30})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.DB().ExecContext(ctx, `INSERT INTO sessions
+				(id, item, workspace, fork, role, model, step, status, hub_token_id, started_at)
+				VALUES (?, ?, 'demo', ?, ?, 'm-impl', 'implement', 'running', ?, ?)`,
+				id, f.item.Number, f.fork, session.RoleImplementer, tok.TokenID, t0.UnixNano()); err != nil {
+				t.Fatal(err)
+			}
+			if hubDown {
+				f.hub.Stop()
+			}
+
+			if err := f.svc.Recover(ctx); err != nil {
+				t.Fatalf("Recover: %v", err)
+			}
+
+			got, err := f.svc.Started(ctx, f.item.Number, time.Time{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || got[0].Outcome != session.Interrupted || got[0].Reason != "interrupted" {
+				t.Fatalf("the sessions of the item after Recover = %+v, want the one interrupted", got)
+			}
+			if hubDown {
+				f.hub.Start(t)
+				f.svc.FlushReports(ctx)
+			}
+			if s, ok := f.hub.Session(id); !ok || s.Status != "failed" || s.ErrorMessage != "interrupted" {
+				t.Errorf("the hub's session = %+v, want failed with the error_message interrupted", s)
+			}
+			if tok := f.minted(t, 0); !tok.Revoked {
+				t.Errorf("the session's token is not revoked")
+			}
+		})
+	}
+}
+
+func TestStatus_ReportsTheRunningSessionsOldestFirst(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	srv := api.New("client-token", api.HubReporterFunc(func() api.HubState { return api.HubState{} }))
+	f.svc.Mount(srv)
+	status := func(t *testing.T) []map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
+		req.Header.Set("Authorization", "Bearer client-token")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		var body struct {
+			Sessions []map[string]any `json:"sessions"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+			t.Fatalf("GET /api/v1/status = %d %s", rec.Code, rec.Body)
+		}
+		return body.Sessions
+	}
+	if got := status(t); len(got) != 0 {
+		t.Fatalf("sessions = %v with none running, want []", got)
+	}
+	f.claude.Script(t, `echo $$ > "$rec/pid"`+"\n"+
+		emit(assistantLine("m1", `{"input_tokens":100,"cache_creation_input_tokens":20,"cache_read_input_tokens":900,"output_tokens":50}`))+
+		"\nexec sleep 30")
+	other, otherFork := f.newItem(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var ran sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		ran.Wait()
+	})
+	for i, spec := range []session.Spec{f.spec(t, session.RoleImplementer), {Item: other.Number, Role: session.RolePlanner,
+		Step: "plan", Fork: otherFork, Branch: fmt.Sprintf("item-%d", other.Number), Prompt: "plan --result {result}"}} {
+		f.clock.Set(t0.Add(time.Duration(i) * time.Minute))
+		ran.Go(func() { f.svc.Run(ctx, spec) })
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if calls := f.claude.Calls(t); len(calls) > i && strings.HasSuffix(calls[i].Record("pid"), "\n") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the fake claude of session %d did not start", i+1)
+			}
+		}
+	}
+
+	var got []map[string]any
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		got = status(t)
+		if len(got) == 2 && got[0]["tokens"] == 170.0 && got[1]["tokens"] == 170.0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sessions = %v, want the two running with 170 tokens each", got)
+		}
+	}
+	want := []map[string]any{
+		{"item": float64(f.item.Number), "workspace": "demo", "role": "implementer", "model": "m-impl", "started_at": "2026-11-28T09:00:00Z", "tokens": 170.0},
+		{"item": float64(other.Number), "workspace": "demo", "role": "planner", "model": "m-plan", "started_at": "2026-11-28T09:01:00Z", "tokens": 170.0},
+	}
+	for i, s := range got {
+		id, _ := s["id"].(string)
+		if !uuidPattern.MatchString(id) {
+			t.Errorf("session %d's id = %v, want a UUID", i+1, s["id"])
+		}
+		delete(s, "id")
+		if !reflect.DeepEqual(s, want[i]) {
+			t.Errorf("session %d = %v, want %v", i+1, s, want[i])
+		}
+	}
+	cancel()
+	ran.Wait()
+	if left := status(t); len(left) != 0 {
+		t.Errorf("sessions = %v once both ended, want []", left)
 	}
 }

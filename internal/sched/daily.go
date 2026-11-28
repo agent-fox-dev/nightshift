@@ -18,10 +18,12 @@ import (
 // count of the day is at or above the workspace's daily limit.
 const ReasonDailyLimit = "the daily limit"
 
-// Workspaces reads a workspace and its daily limit; *workspace.Service is
-// one.
+// Workspaces reads a workspace and its daily limit, and gives the object
+// the API answers for it; *workspace.Service is one.
 type Workspaces interface {
 	Get(ctx context.Context, slug string) (workspace.Workspace, error)
+	// Object is the workspace object the API answers for w.
+	Object(w workspace.Workspace) map[string]any
 }
 
 // dayOf is the local day of t, in t's own location: the clock's, which

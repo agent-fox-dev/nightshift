@@ -132,8 +132,18 @@ type Scheduler struct {
 	mu      sync.Mutex
 	stepFns map[string]StepFunc
 	guards  []namedGuard
-	// stepping holds the cancel of each item's running step.
-	stepping map[int64]context.CancelFunc
+	// stepping holds each item's running step.
+	stepping map[int64]stepRun
+	// pausedItems and pausedWorkspaces are the pause flags as the store
+	// holds them; onPause and onResume are the hooks of a hold and a
+	// release.
+	pausedItems      map[int64]bool
+	pausedWorkspaces map[string]bool
+	onPause          []itemHook
+	onResume         []itemHook
+	// answers are the handlers of the answers to the scheduler's
+	// decisions, by kind and option, for the answers a pause held.
+	answers map[answerKey]inbox.Handler
 	// queue is the requests that wait for their start, in the order they
 	// were asked; running counts the sessions started and not ended.
 	queue   []*request
@@ -142,6 +152,17 @@ type Scheduler struct {
 	// limiting makes the checks of the limit per item run one at a time,
 	// so that one session_limit decision opens however often an item asks.
 	limiting sync.Mutex
+	// pausing makes the pauses, the resumes and the holding of an answer
+	// run one at a time, so that no answer is held after its item's
+	// release read the held ones.
+	pausing sync.Mutex
+}
+
+// stepRun is an item's running step: cancel ends its context, and done is
+// closed once it returned.
+type stepRun struct {
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // New returns a scheduler working with c. It declares the decision kinds
@@ -174,7 +195,11 @@ func New(c Config) (*Scheduler, error) {
 	base, stop := context.WithCancel(context.Background())
 	s := &Scheduler{
 		c: c, db: c.Store.DB(), base: base, stop: stop, wake: make(chan struct{}, 1),
-		stepFns: map[string]StepFunc{}, stepping: map[int64]context.CancelFunc{},
+		stepFns: map[string]StepFunc{}, stepping: map[int64]stepRun{}, answers: map[answerKey]inbox.Handler{},
+	}
+	if err := s.loadPauses(context.Background()); err != nil {
+		stop()
+		return nil, err
 	}
 	s.registerAnswers()
 	// The log is watched from here on, so that the daemon's readers of it
@@ -297,7 +322,7 @@ func wakes(ev event.Event) bool {
 func (s *Scheduler) pass(ctx context.Context) {
 	s.passing.Lock()
 	defer s.passing.Unlock()
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || s.base.Err() != nil {
 		return
 	}
 	available := s.c.Hub == nil || s.c.Hub.Available(hub.Worker)
@@ -332,8 +357,8 @@ func (s *Scheduler) flush() {
 }
 
 // callSteps calls, each in a goroutine of its own, the step of every item
-// whose state has one, that waits on no decision and whose step does not
-// run.
+// whose state has one, that waits on no decision, that no pause holds and
+// whose step does not run.
 func (s *Scheduler) callSteps(items []item.Item) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -342,20 +367,22 @@ func (s *Scheduler) callSteps(items []item.Item) {
 	}
 	for _, it := range items {
 		fn := s.stepFns[it.State]
-		if fn == nil || it.WaitingOn != nil {
+		if fn == nil || it.WaitingOn != nil || s.heldLocked(it) {
 			continue
 		}
 		if _, ok := s.stepping[it.Number]; ok {
 			continue
 		}
 		ctx, cancel := context.WithCancel(s.base)
-		s.stepping[it.Number] = cancel
+		run := stepRun{cancel: cancel, done: make(chan struct{})}
+		s.stepping[it.Number] = run
 		s.steps.Go(func() {
 			defer func() {
 				cancel()
 				s.mu.Lock()
 				delete(s.stepping, it.Number)
 				s.mu.Unlock()
+				close(run.done)
 			}()
 			s.callStep(ctx, fn, it)
 		})

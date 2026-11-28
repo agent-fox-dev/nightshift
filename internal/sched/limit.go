@@ -24,8 +24,10 @@ type History interface {
 var countedRoles = []string{session.RoleImplementer, session.RoleReviewer}
 
 // RegisterWith makes items tell the scheduler when an item becomes ready,
-// the time the limit per item counts from.
+// the time the limit per item counts from, and report the marker paused
+// of every item a pause flag holds.
 func (s *Scheduler) RegisterWith(items *item.Service) {
+	items.RegisterMarker(MarkerPaused, func(_ context.Context, it item.Item) bool { return s.held(it) })
 	items.OnChange(func(ctx context.Context, before, after item.Item) error {
 		if after.State != item.StateReady || before.State == item.StateReady {
 			return nil

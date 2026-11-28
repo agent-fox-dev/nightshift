@@ -3,7 +3,7 @@
   "spec_id": "04",
   "spec_name": "sessions_and_scheduling",
   "schema_version": 3,
-  "updated_at": "2026-11-28T17:19:24Z",
+  "updated_at": "2026-11-28T17:42:03Z",
   "tasks": [
     {
       "id": 1,
@@ -830,7 +830,290 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/sched:TestPauseItem_EndsItsSessionAndKeepsItsState",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            },
+            {
+              "test": "./internal/cli:TestPauseAndResume_PrintTheirLineOrTheRefusal/item_pause",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/sched:TestPass_HoldsAPausedItem",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/sched:TestResumeItem_CallsItsStepAgain",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            },
+            {
+              "test": "./internal/cli:TestPauseAndResume_PrintTheirLineOrTheRefusal/item_resume",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/sched:TestPauseWorkspace_HoldsEveryItemOfItUntilItsResume",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            },
+            {
+              "test": "./internal/cli:TestPauseAndResume_PrintTheirLineOrTheRefusal/workspace_pause",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            },
+            {
+              "test": "./internal/cli:TestPauseAndResume_PrintTheirLineOrTheRefusal/workspace_resume",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            },
+            {
+              "test": "./internal/cli:TestWorkspaceList_PrintsOneLinePerWorkspace/a_paused_workspace",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/sched:TestPause_RefusesAndChangesNothing",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            },
+            {
+              "test": "./internal/cli:TestPauseAndResume_PrintTheirLineOrTheRefusal/the_pause_of_an_unknown_item",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemAndInboxCommands_RefuseAWrongCommandLine/item_pause_without_a_number",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemAndInboxCommands_RefuseAWrongCommandLine/item_pause_of_x",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            },
+            {
+              "test": "./internal/cli:TestWorkspaceCommands_RefuseAWrongCommandLine/workspace_pause",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.6",
+          "tests": [
+            {
+              "test": "./internal/sched:TestAnswer_HoldsTheAnswerOfAPausedItemUntilItsResume",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_InterruptsTheRunningSessionsAtAStop",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/session:TestRecover_InterruptsTheSessionsADeadDaemonLeftRunning",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/sched:TestRunSession_LeavesTheFailuresAsTheyWereAtAnInterruption",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./internal/session:TestStatus_ReportsTheRunningSessionsOldestFirst",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            },
+            {
+              "test": "./internal/cli:TestStatus_PrintsTheDaemonsState/a_running_session,_unisolated",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            },
+            {
+              "test": "./internal/cli:TestStatus_PrintsTheDaemonsState/two_running_sessions_of_a_session_user",
+              "failed": {
+                "at": "2026-11-28T17:34:30Z",
+                "tree": "d4fec94f8f8f84bac14a776286f5a5c1b1054a18"
+              },
+              "passed": {
+                "at": "2026-11-28T17:41:56Z",
+                "tree": "ddd71bf62d03619a949b134c6c8974589649370b"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 7,

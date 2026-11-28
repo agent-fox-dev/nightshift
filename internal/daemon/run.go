@@ -172,8 +172,10 @@ func Run(args []string, env Env) int {
 	d.prune(context.Background())
 	d.pruneStreams(context.Background())
 	d.removeStrayClones(context.Background())
+	d.recoverSessions(context.Background())
 	d.startInbox()
 	d.startHubWatch()
+	d.stopSessionsAtShutdown()
 	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
 	// when it ends the commands still running.
@@ -276,6 +278,8 @@ func (d *Daemon) open() error {
 		return fmt.Errorf("scheduler: %w", err)
 	}
 	d.sched.RegisterWith(d.items)
+	d.sched.Mount(d.api)
+	d.workspaces.Decorate(d.sched.DecorateWorkspace)
 	d.sessions.ObserveUsage(d.sched.ObserveUsage)
 	d.workspaces.SetTokensUsed(d.sched.TokensToday)
 	return nil
@@ -286,6 +290,29 @@ func (d *Daemon) open() error {
 // until the shutdown step inbox stops it, before the store closes. The
 // packages have registered their decision kinds and handlers by then.
 func (d *Daemon) startInbox() { d.runUntilShutdown("inbox", d.inbox.Run) }
+
+// recoverSessions records the sessions a daemon that died left running as
+// interrupted, before the scheduler starts, so that each item's step asks
+// for a new session at its first pass; a failure is reported and the
+// daemon goes on, since the next start tries again.
+func (d *Daemon) recoverSessions(ctx context.Context) {
+	if err := d.sessions.Recover(ctx); err != nil {
+		fmt.Fprintf(d.stderr, "sessions: %v\n", err)
+	}
+}
+
+// stopSessionsAtShutdown registers the shutdown step "sessions", before
+// the step "scheduler": it stops the passes and the waiting requests and
+// ends the steps' context, ends every running session, a step's or not, as
+// interrupted, and returns once their ends are recorded and the steps
+// have returned, while the store is open.
+func (d *Daemon) stopSessionsAtShutdown() {
+	d.OnShutdown("sessions", func(ctx context.Context) error {
+		d.sched.Stop()
+		ended := d.sessions.InterruptAll(ctx)
+		return errors.Join(ended, d.sched.Wait(ctx))
+	})
+}
 
 // startScheduler runs the scheduler's passes, which the API's listener is
 // open for, until the shutdown step "scheduler" stops them; the steps

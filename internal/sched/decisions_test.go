@@ -11,6 +11,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
 func TestAnswer_CarriesOutTheSchedulersDecisions(t *testing.T) {
@@ -140,6 +141,83 @@ func TestAnswer_CarriesOutTheSchedulersDecisions(t *testing.T) {
 			}
 			f.drive(t, n, 3)
 			check(t)
+		})
+	}
+}
+
+func TestAnswer_HoldsTheAnswerOfAPausedItemUntilItsResume(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	completed := session.RunResult{Outcome: session.Completed}
+	for _, tc := range []struct {
+		name, kind, option string
+		// restart closes the store and builds a new scheduler over it
+		// between the answer and the resume.
+		restart bool
+	}{
+		{name: "session_failed answered abandon", kind: sched.KindSessionFailed, option: "abandon"},
+		{name: "session_failed answered retry", kind: sched.KindSessionFailed, option: "retry"},
+		{name: "session_limit answered continue across a restart", kind: sched.KindSessionLimit, option: "continue", restart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := storetest.Path(t)
+			limit := func(c *sched.Config) { c.MaxSessions = 2 }
+			f := newFixtureAt(t, path, &clock{now: t0}, 3, limit)
+			var actions []action
+			if tc.kind == sched.KindSessionFailed {
+				actions = []action{{step: "implement", result: failed("a", "")}, {step: "implement", result: failed("b", "")}}
+			} else {
+				actions = []action{{step: "implement", result: completed}, {step: "implement", result: completed}, {step: "implement", result: completed}}
+			}
+			newStepper(f, actions)
+			n := f.in(t, item.StateImplementing).Number
+			for range 10 {
+				if len(f.openDecisions(t, n)) > 0 {
+					break
+				}
+				f.drive(t, n, 1)
+			}
+			open := f.openDecisions(t, n)
+			if len(open) != 1 || open[0].Kind != tc.kind {
+				t.Fatalf("open decisions = %+v, want one %s", open, tc.kind)
+			}
+			if _, err := f.sched.PauseItem(ctx, n); err != nil {
+				t.Fatalf("PauseItem: %v", err)
+			}
+			f.clock.Set(at(1))
+
+			f.answer(t, open[0].ID, tc.option)
+
+			sessions := len(f.runner.started())
+			f.drive(t, n, 3)
+			if got := f.get(t, n).State; got != item.StateImplementing {
+				t.Errorf("the paused item is %s after the answer, want it still implementing", got)
+			}
+			if got := len(f.runner.started()); got != sessions {
+				t.Errorf("%d sessions started for the paused item after the answer, want none", got-sessions)
+			}
+			if tc.restart {
+				f = f.reopen(t, path, limit)
+				sessions = 0
+			}
+			s := newStepper(f, []action{{step: "implement", result: completed}})
+
+			if _, err := f.sched.ResumeItem(ctx, n); err != nil {
+				t.Fatalf("ResumeItem: %v", err)
+			}
+
+			f.drive(t, n, 3)
+			if tc.option == "abandon" {
+				if got := f.get(t, n).State; got != item.StateAbandoned {
+					t.Errorf("the item is %s after the resume, want abandoned", got)
+				}
+				return
+			}
+			if s.count() == 0 || len(f.runner.started()) <= sessions {
+				t.Errorf("after the resume the step was called %d times and %d sessions started, want the step called and a session started",
+					s.count(), len(f.runner.started())-sessions)
+			}
 		})
 	}
 }

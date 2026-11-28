@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -21,6 +22,8 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/daemon"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
@@ -454,5 +457,106 @@ func assertListenerClosed(t *testing.T, addr string) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestDaemon_InterruptsTheRunningSessionsAtAStop(t *testing.T) {
+	t.Parallel()
+	w := withWorkspace(t, "demo")
+	for n := 1; n <= 2; n++ {
+		w.hub.AddWorkspace(t, hubtest.Workspace{Slug: fmt.Sprintf("demo--i%d", n), Kind: "fork"})
+	}
+	// A claude that records its process id and works until it is ended.
+	pids := t.TempDir()
+	bin := sessiontest.Bin(t, map[string]string{"claude": "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--version\" ]; then echo '1.0.0 (Claude Code)'; exit 0; fi\n" +
+		"echo $$ > '" + pids + "'/$$\necho '{\"type\":\"system\"}'\nexec sleep 30\n"})
+	request := func(n int64) sched.Request {
+		return sched.Request{Spec: session.Spec{
+			Item: n, Role: session.RoleImplementer, Step: "implement",
+			Fork: fmt.Sprintf("demo--i%d", n), Branch: fmt.Sprintf("item-%d", n), Prompt: "af-impl --result {result}",
+		}}
+	}
+	var calls atomic.Int32
+	r := startDaemon(t, w.files, daemon.Env{
+		HelperEnv:    sessiontest.Env(sessiontest.PathWith(bin)),
+		SessionGrace: 200 * time.Millisecond,
+		Wire: func(d *daemon.Daemon) {
+			d.Scheduler().RegisterStep(item.StateImplementing, func(ctx context.Context, it item.Item) error {
+				calls.Add(1)
+				_, err := d.Scheduler().RunSession(ctx, request(it.Number))
+				return err
+			})
+		},
+	})
+	registerWorkspace(t, r, "demo")
+	// Item 1 is implementing, item 2 ready, which has no step.
+	for n, walk := range [][]string{{item.StateReady, item.StateImplementing}, {item.StateReady}} {
+		if code, _, stderr := r.nightshift("item", "new", "demo", "--text", fmt.Sprintf("Item %d", n+1)); code != 0 {
+			t.Fatalf("item new exit code = %d (stderr %q)", code, stderr)
+		}
+		for _, state := range walk {
+			if _, err := r.d.Items().Transition(t.Context(), int64(n+1), state, ""); err != nil {
+				t.Fatalf("Transition of item %d to %s: %v", n+1, state, err)
+			}
+		}
+	}
+	// Item 1's session runs under its step; item 2's is asked for outside
+	// any step, as a package asks for a repair, with a context of its own.
+	asked := make(chan error, 1)
+	go func() {
+		_, err := r.d.Scheduler().RunSession(context.Background(), request(2))
+		asked <- err
+	}()
+	var running []int
+	for deadline := time.Now().Add(15 * time.Second); len(running) < 2; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d sessions run after 15s, want two; stderr %q", len(running), r.stderr.String())
+		}
+		entries, _ := os.ReadDir(pids)
+		running = running[:0]
+		for _, e := range entries {
+			if pid, err := strconv.Atoi(e.Name()); err == nil {
+				running = append(running, pid)
+			}
+		}
+	}
+	before := calls.Load()
+
+	r.signal(syscall.SIGTERM)
+
+	if code := r.wait(t); code != 0 {
+		t.Errorf("exit code = %d, want 0; stderr %q", code, r.stderr.String())
+	}
+	select {
+	case err := <-asked:
+		if err != nil {
+			t.Errorf("the session asked outside a step returned %v, want it run and interrupted", err)
+		}
+	case <-time.After(startTimeout):
+		t.Error("the session asked outside a step had not returned once the daemon stopped")
+	}
+	if got := calls.Load(); got != before {
+		t.Errorf("the step was called %d times after the signal, want none", got-before)
+	}
+	for _, pid := range running {
+		if syscall.Kill(pid, 0) == nil {
+			t.Errorf("the session's process %d remains after the stop", pid)
+		}
+	}
+	st, err := store.Open(w.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	sessions := session.NewService(session.Deps{Store: st})
+	for n := int64(1); n <= 2; n++ {
+		got, err := sessions.Started(t.Context(), n, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Outcome != session.Interrupted {
+			t.Errorf("the sessions of item %d = %+v, want one interrupted", n, got)
+		}
 	}
 }

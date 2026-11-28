@@ -78,6 +78,10 @@ func object(it Item, full bool) itemObject {
 	return obj
 }
 
+// Object is it as GET /api/v1/items/{number} answers it, for a package
+// whose route answers with the item.
+func Object(it Item) any { return object(it, true) }
+
 // sourceObject is src as the API answers it, by its type.
 func sourceObject(src Source, full bool) map[string]any {
 	obj := map[string]any{"type": src.Type}

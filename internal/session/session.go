@@ -309,8 +309,11 @@ type run struct {
 	runDir     string
 	prompt     string
 	usage      Usage
-	// observed is the count the observer was last given.
+	// observed is the count the observer was last given, and listed is set
+	// once the session is registered and runs; both are guarded by s.mu,
+	// since the status reads them.
 	observed int64
+	listed   bool
 	res      RunResult
 	// cancel ends the session's context, and done is closed once the
 	// session has ended and its end is recorded.
@@ -336,6 +339,9 @@ func (s *Service) Run(ctx context.Context, spec Spec) (RunResult, error) {
 	if err := r.start(ctx); err != nil {
 		reason = r.reasonOf(err)
 	} else {
+		s.mu.Lock()
+		r.listed = true
+		s.mu.Unlock()
 		outcome, reason = r.work(ctx)
 	}
 	// A session ended by an interrupt, or by its caller, did not fail,
@@ -484,12 +490,13 @@ func (r *run) start(ctx context.Context) error {
 // is called from the one goroutine that reads the session's stream.
 func (r *run) observe(u Usage) {
 	tokens := u.Tokens()
+	r.s.mu.Lock()
 	if tokens <= r.observed {
+		r.s.mu.Unlock()
 		return
 	}
 	delta := tokens - r.observed
 	r.observed = tokens
-	r.s.mu.Lock()
 	fn := r.s.observer
 	r.s.mu.Unlock()
 	if fn != nil {
