@@ -129,9 +129,6 @@ type Client struct {
 // Option configures a Client.
 type Option func(*Client)
 
-// WithHTTPClient sends the requests through hc.
-func WithHTTPClient(hc *http.Client) Option { return func(c *Client) { c.http = hc } }
-
 // New returns a client of the hub at endpoint holding the worker and the
 // approver token.
 func New(endpoint, worker, approver string, opts ...Option) *Client {

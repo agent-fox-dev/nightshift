@@ -28,10 +28,6 @@ const (
 var states = []string{StateNew, StatePlanning, StateAwaitingApproval, StateReady, StateImplementing, StateReviewing,
 	StateLanding, StateVerifying, StatePublishing, StateDone, StateAbandoned}
 
-// States returns the eleven states, in the order an item goes through
-// them.
-func States() []string { return slices.Clone(states) }
-
 // transitions are the moves an item may make, by the state it is in: by
 // the state alone, whatever the item's kind. A move to the state an item
 // is in is not one of them. verifying to awaiting_approval is the revert,

@@ -577,32 +577,3 @@ func (s *Service) MarkDelivered(ctx context.Context, n, through int64, session s
 		return err
 	})
 }
-
-// Findings is the findings source over the notes of the service: the
-// notes no completed session was given, and their delivery.
-type Findings struct{ s *Service }
-
-// Source is the findings source over the service's notes.
-func (s *Service) Source() Findings { return Findings{s} }
-
-// Pending is the texts of the pending notes of the item n, in the order
-// they were given, and the id of the last of them, 0 for none.
-func (f Findings) Pending(ctx context.Context, n int64) ([]string, int64, error) {
-	notes, err := f.s.Pending(ctx, n)
-	if err != nil {
-		return nil, 0, err
-	}
-	texts := make([]string, 0, len(notes))
-	var through int64
-	for _, nt := range notes {
-		texts = append(texts, nt.Text)
-		through = nt.ID
-	}
-	return texts, through, nil
-}
-
-// Delivered marks the pending notes of the item n up to through as given
-// to session, as MarkDelivered does.
-func (f Findings) Delivered(ctx context.Context, n, through int64, session string) error {
-	return f.s.MarkDelivered(ctx, n, through, session)
-}

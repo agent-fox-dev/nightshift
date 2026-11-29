@@ -526,15 +526,15 @@ func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) error {
 	}
 	// The review of every gated version, over the implementation; its
 	// decision and its handlers are there with or without the steps too.
-	d.review = review.New(review.Config{
+	rev := review.New(review.Config{
 		Hub: d.hub, Items: d.items, Inbox: d.inbox, Changes: d.changes, Impl: d.impl, Sessions: d.sched, Logger: d.stderr,
 	})
-	if err := d.review.RegisterDecisions(); err != nil {
+	if err := rev.RegisterDecisions(); err != nil {
 		return err
 	}
 	if !d.env.NoImplSteps {
 		d.impl.RegisterSteps()
-		d.review.RegisterSteps()
+		rev.RegisterSteps()
 	}
 	return nil
 }
@@ -918,7 +918,6 @@ type Daemon struct {
 	changes    *change.Service
 	plans      *plan.Service
 	impl       *impl.Service
-	review     *review.Service
 	land       *land.Service
 	notes      *note.Service
 	takeover   *takeover.Service
@@ -953,10 +952,6 @@ func (d *Daemon) Log() *event.Log { return d.log }
 // them, all through the helper as the session user.
 func (d *Daemon) Runner() *command.Runner { return d.runner }
 
-// Users runs commands and reads, writes and removes files as the session
-// user, or as the daemon's user when sessions are unisolated.
-func (d *Daemon) Users() *session.UserRunner { return d.users }
-
 // Workspaces is the service of the registered workspaces.
 func (d *Daemon) Workspaces() *workspace.Service { return d.workspaces }
 
@@ -988,18 +983,5 @@ func (d *Daemon) Plans() *plan.Service { return d.plans }
 // on.
 func (d *Daemon) Impl() *impl.Service { return d.impl }
 
-// Review reviews every gated version of an item's change and takes a
-// disagreement to the person.
-func (d *Daemon) Review() *review.Service { return d.review }
-
-// Land lands the items whose change was reviewed, under the hub's
-// landing policy; the packages built after it add their conditions and
-// land changes of their own through it.
-func (d *Daemon) Land() *land.Service { return d.land }
-
 // Notes is the service that keeps the notes a person gives an item.
 func (d *Daemon) Notes() *note.Service { return d.notes }
-
-// Notifier runs the notification command, which other packages call with
-// their events.
-func (d *Daemon) Notifier() *notify.Notifier { return d.notifier }

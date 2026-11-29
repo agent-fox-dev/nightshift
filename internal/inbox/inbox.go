@@ -124,14 +124,6 @@ type Setting func(*Inbox)
 // WithPageSize makes a page of Threads and of Decisions hold n.
 func WithPageSize(n int) Setting { return func(i *Inbox) { i.pageSize = n } }
 
-// WithRetryInterval makes a handler that failed be called again d later,
-// instead of DefaultRetryInterval.
-func WithRetryInterval(d time.Duration) Setting { return func(i *Inbox) { i.retry = d } }
-
-// WithReminderPeriod makes an open decision get a reminder every d,
-// instead of DefaultReminderPeriod.
-func WithReminderPeriod(d time.Duration) Setting { return func(i *Inbox) { i.period = d } }
-
 // WithReminderInterval makes Run look for the reminders due every d,
 // instead of DefaultReminderInterval.
 func WithReminderInterval(d time.Duration) Setting {

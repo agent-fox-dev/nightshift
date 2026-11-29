@@ -9,7 +9,7 @@ import (
 
 const (
 	// DefaultReminderPeriod is how long an open decision waits for each
-	// reminder, unless WithReminderPeriod says otherwise.
+	// reminder.
 	DefaultReminderPeriod = 24 * time.Hour
 	// DefaultReminderInterval is how often Run looks for the reminders
 	// due, unless WithReminderInterval says otherwise.
