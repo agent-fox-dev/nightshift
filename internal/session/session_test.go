@@ -358,12 +358,14 @@ func TestRun_ReviewsTheCommitInAFreshContext(t *testing.T) {
 
 	f.faux.Script(t, sessiontest.Turn{Text: `{"verdict":"agree","findings":[]}`})
 	again := f.spec(t, session.RoleReviewer)
-	again.Prompt = "review again"
+	// A reviewer's prompt is sent as it is: it holds the hub's diff, which
+	// may hold the placeholders an implementer's prompt has replaced.
+	again.Prompt = "review again: {input:findings} {result}"
 	if res := f.run(t, again); res.Outcome != session.Completed {
 		t.Fatalf("the second review: %s, %q; want completed", res.Outcome, res.Reason)
 	}
 	second := f.faux.Requests(t)[len(reqs):]
-	if want := []sessiontest.Message{{Role: "user", Text: "review again"}}; len(second) == 0 || !reflect.DeepEqual(second[0].Messages, want) {
+	if want := []sessiontest.Message{{Role: "user", Text: again.Prompt}}; len(second) == 0 || !reflect.DeepEqual(second[0].Messages, want) {
 		t.Errorf("the second review's requests = %+v, want the first to hold its prompt alone", second)
 	}
 }

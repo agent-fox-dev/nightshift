@@ -119,12 +119,11 @@ the code is not read as drift from the package.
 - **`replies` of a rework's result that are no list are none**, and an
   entry that is no object is left out: the session's account decides
   nothing, the version it pushed does.
-- **A reviewer's prompt cannot hold `{result}` or `{input:<name>}`
-  verbatim.** The session service replaces both in every prompt and
-  refuses an input that was not given, so the diff, the paths, the gate's
-  summary and the earlier findings get a zero-width space after the brace
-  of either (`internal/review/prompt.go`). A diff that holds one is not
-  byte for byte the hub's.
+- **A reviewer's prompt is sent as it is.** The session service replaces
+  `{result}` and `{input:<name>}` only in the prompts of the roles it gives
+  inputs and a result file; a reviewer gets neither and ends with its
+  verdict, so its prompt is not expanded (`internal/session/session.go`)
+  and the diff in it is byte for byte the hub's, whatever it holds.
 - **The review keeps its rows in the implementation's tables**, through
   `impl.Service` (`StoreReview`, `Reviews`, `Objections`,
   `SetReviewDecision`): a version has one row with its gate's and its

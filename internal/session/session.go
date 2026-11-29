@@ -639,8 +639,13 @@ func (r *run) start(ctx context.Context) error {
 		return errors.New("sessions.dir is not set")
 	}
 	r.runDir = filepath.Join(r.dir(), "run", r.id)
-	if r.prompt, err = expandPrompt(spec.Prompt, r.runDir, spec.Inputs); err != nil {
-		return err
+	// A reviewer is given no inputs and ends with its verdict, not a result
+	// file, so its prompt, which holds the hub's diff, is sent as it is.
+	r.prompt = spec.Prompt
+	if spec.Role != RoleReviewer {
+		if r.prompt, err = expandPrompt(spec.Prompt, r.runDir, spec.Inputs); err != nil {
+			return err
+		}
 	}
 	if _, err := s.d.Hub.CreateSession(ctx, hub.NewSession{
 		ID: r.id, WorkspaceSlug: r.item.Workspace, Archetype: spec.Role, Model: model,
