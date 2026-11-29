@@ -1864,22 +1864,33 @@ func planPackage(id, name string, revision int) (map[string]string, error) {
 }
 
 // planPackages are the packages of the planning flows, built once per
-// test process: 01_a, which the default branch of demo holds, and for
-// each of the numbers 02 and 03 the package <number>_greeting as its
-// planner writes it first, under "<number>/0", and as each revision
-// leaves it, under "<number>/<revision>".
+// test process: 01_a, which the default branch of demo holds, the package
+// 02_greeting as its planner writes it first, under "02/0", and as each
+// revision leaves it, under "02/<revision>", and 03_greeting as its
+// planner writes it, under "03/0": no flow revises the plan of a second
+// item. Every flow waits for them before its daemon starts, so they are
+// built at the same time.
 var planPackages = sync.OnceValues(func() (map[string]map[string]string, error) {
-	out := map[string]map[string]string{}
-	var err error
-	if out["01"], err = planPackage("01", "a", 0); err != nil {
-		return nil, err
+	type build struct {
+		key, id, name string
+		revision      int
 	}
-	for _, id := range []string{"02", "03"} {
-		for revision := 0; revision <= planRevisions; revision++ {
-			if out[fmt.Sprintf("%s/%d", id, revision)], err = planPackage(id, "greeting", revision); err != nil {
-				return nil, err
-			}
+	builds := []build{{"01", "01", "a", 0}, {"03/0", "03", "greeting", 0}}
+	for revision := 0; revision <= planRevisions; revision++ {
+		builds = append(builds, build{fmt.Sprintf("02/%d", revision), "02", "greeting", revision})
+	}
+	files, errs := make([]map[string]string, len(builds)), make([]error, len(builds))
+	var wg sync.WaitGroup
+	for i, b := range builds {
+		wg.Go(func() { files[i], errs[i] = planPackage(b.id, b.name, b.revision) })
+	}
+	wg.Wait()
+	out := map[string]map[string]string{}
+	for i, b := range builds {
+		if errs[i] != nil {
+			return nil, errs[i]
 		}
+		out[b.key] = files[i]
 	}
 	return out, nil
 })
