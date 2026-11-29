@@ -51,28 +51,42 @@ func (s *Service) sendBack(ctx context.Context, it item.Item, text string) (Note
 }
 
 // withdraw is Add for the item it in landing. The landing is withdrawn
-// first, before anything is stored: the release check is reported failed
-// with SummaryWithdrawn once no land of the item is being answered, so
-// the version that waited does not land. A change that landed is
-// ErrLanded, as for an item that is verifying; a withdrawal that fails
-// otherwise is the hub's error, a 503 or a 502. Then the note is stored
-// and handed to the implementer as a rework, which moves the item to
-// implementing, and every open decision of the item is closed as
-// superseded by a note: the scheduler calls no step of an item that waits
-// on one, and an approval asks about the version being reworked. A rework
-// that fails removes the note and closes nothing.
+// first, before anything is stored (withdrawLanding). Then the note is
+// stored and reworked (reworkWithdrawn).
 func (s *Service) withdraw(ctx context.Context, it item.Item, text string) (Note, error) {
-	if err := s.lander.Withdraw(ctx, it.Number, SummaryWithdrawn); err != nil {
-		if errors.Is(err, land.ErrLanded) {
-			return Note{}, landed(it.Number)
-		}
-		message, _, _ := strings.Cut(err.Error(), "\n")
-		return Note{}, &failure{is: errHub, message: message}
+	if err := s.withdrawLanding(ctx, it.Number); err != nil {
+		return Note{}, err
 	}
 	nt, err := s.store(ctx, it.Number, text)
 	if err != nil {
 		return Note{}, err
 	}
+	return s.reworkWithdrawn(ctx, it, nt)
+}
+
+// withdrawLanding withdraws the landing of the item n: the release check
+// is reported failed with SummaryWithdrawn once no land of the item is
+// being answered, so the version that waited does not land. A change
+// that landed is ErrLanded, as for an item that is verifying; a
+// withdrawal that fails otherwise is the hub's error, a 503 or a 502.
+func (s *Service) withdrawLanding(ctx context.Context, n int64) error {
+	if err := s.lander.Withdraw(ctx, n, SummaryWithdrawn); err != nil {
+		if errors.Is(err, land.ErrLanded) {
+			return landed(n)
+		}
+		message, _, _ := strings.Cut(err.Error(), "\n")
+		return &failure{is: errHub, message: message}
+	}
+	return nil
+}
+
+// reworkWithdrawn hands the stored note nt of the item it, whose landing
+// was withdrawn, to the implementer as a rework, which moves the item to
+// implementing, and closes every open decision of the item as superseded
+// by a note: the scheduler calls no step of an item that waits on one,
+// and an approval asks about the version being reworked. A rework that
+// fails removes the note and closes nothing; the withdrawal stays.
+func (s *Service) reworkWithdrawn(ctx context.Context, it item.Item, nt Note) (Note, error) {
 	if err := s.implementer.Rework(ctx, it.Number, []impl.Finding{finding(nt)}); err != nil {
 		s.remove(ctx, nt)
 		return Note{}, err

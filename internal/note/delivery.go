@@ -70,7 +70,8 @@ type ended struct {
 // item, once the planner holds no finding of the person as waiting: the
 // planning settles what a session carried only after the session's end
 // is logged (ADR 11). A session that failed or was interrupted is given
-// nothing.
+// nothing. At an update of the item, the notes no session will carry are
+// handed to its implementer first (handOver).
 func (s *Service) HandleEvent(ctx context.Context, ev event.Event) {
 	var n int64
 	implementer := ""
@@ -100,6 +101,11 @@ func (s *Service) HandleEvent(ctx context.Context, ev event.Event) {
 			return
 		}
 		n = data.Item
+		// A note whose hand-over failed, or that no session will carry, is
+		// handed to the implementer at the item's next change.
+		if err := s.handOver(ctx, n); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(s.logger, "item %d: handing over its notes: %v\n", n, err)
+		}
 	default:
 		return
 	}

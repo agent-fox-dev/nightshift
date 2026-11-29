@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/takeover"
@@ -116,5 +118,37 @@ func TestRecover_HoldsTheItemsOfTheTakeOversADaemonStoppedBeforeTheirHold(t *tes
 	}
 	if got := f.holder.calls()[holds:]; !slices.Contains(got, n) {
 		t.Errorf("Recover held the items %v, want %d among them", got, n)
+	}
+}
+
+func TestTakeOver_GoesOnWhenItsDecisionsCannotBeClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, false)
+	it := f.in(t, item.StateImplementing)
+	failed := f.openKind(t, it.Thread, sched.KindSessionFailed)
+	if _, err := f.store.DB().Exec(`CREATE TRIGGER refuse_close BEFORE UPDATE OF state ON decisions
+		WHEN NEW.closed_reason = 'taken over' BEGIN SELECT RAISE(ABORT, 'closing refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := f.svc.TakeOver(ctx, it.Number, takeover.ViaCommand)
+
+	if err != nil || res.Version != 3 {
+		t.Fatalf("TakeOver = %+v, %v; want the take-over at version 3", res, err)
+	}
+	if d := f.decision(t, failed.ID); d.State != inbox.StateOpen {
+		t.Errorf("the session_failed decision is %s, want it left open", d.State)
+	}
+	entries := f.entries(t, it.Thread)
+	if last := entries[len(entries)-1]; last.Kind != "taken_over" {
+		t.Errorf("the thread's last entry is %s %q, want taken_over", last.Kind, last.Text)
+	}
+	evs := f.events(t)
+	if ev := evs[len(evs)-1]; ev.Type != "item.updated" {
+		t.Errorf("the last event is %s, want item.updated", ev.Type)
+	}
+	if got := f.logs.String(); !strings.Contains(got, "closing refused") {
+		t.Errorf("the log holds %q, want the error of the close", got)
 	}
 }

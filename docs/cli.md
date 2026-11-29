@@ -450,8 +450,10 @@ landed or published; `item show` and `item list` mark it `paused`. It
 prints `paused item <N>` once the item's step has returned and its
 session's end is recorded. `resume` continues it with the step it was at and
 prints `resumed item <N>`; for a taken-over item it also gives the item
-back, and the thread's entry `given_back` says how it continues. A decision of a paused item can still be
-answered; the answer takes effect at the resume. Refusals, exit code 1:
+back, and the thread's entry `given_back` says how it continues, or, while
+the item's workspace is paused, the workspace's resume gives it back. A
+decision of a paused item can still be answered; the answer takes effect
+at the resume, except `take_over`, which takes effect at once. Refusals, exit code 1:
 `item <N> is done`, `item <N> is abandoned`, `item <N> is already paused`
 (also for an item whose workspace is paused), `item <N> is not paused`,
 `item <N> is paused with its workspace <slug>`.

@@ -13,6 +13,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/land"
@@ -178,7 +179,7 @@ func TestRegisterOption_RefusesTheFirstKindNotDeclared(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			in := inbox.New(st, log, f.clock.time, registered{"demo"})
+			in := inbox.New(st, log, f.clock.time, impltest.Registered{"demo"})
 			for _, name := range tt.declared {
 				if err := in.RegisterKind(declared(t, name)); err != nil {
 					t.Fatal(err)
@@ -280,12 +281,18 @@ func TestTakeOverOption_TakesTheItemOverAndLeavesItsOtherDecisionsOpen(t *testin
 
 func TestTakeOverOption_OpensTheDecisionAgainForAnItemWithNoChange(t *testing.T) {
 	t.Parallel()
+	noFork := func(c *changes, n int64) { c.fail(n, fmt.Errorf("item %d: %w", n, change.ErrNotFound)) }
 	tests := []struct {
 		name string
 		set  func(c *changes, n int64)
+		// openBefore opens a decision of the answered one's kind before it,
+		// which is asked still: none is opened again, and a second call
+		// tells the thread once more.
+		openBefore bool
 	}{
-		{"no fork", func(c *changes, n int64) { c.fail(n, fmt.Errorf("item %d: %w", n, change.ErrNotFound)) }},
-		{"no change open", func(c *changes, n int64) { c.noChange(n) }},
+		{name: "no fork", set: noFork},
+		{name: "no change open", set: func(c *changes, n int64) { c.noChange(n) }},
+		{name: "a decision of the kind open already", set: noFork, openBefore: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -298,6 +305,14 @@ func TestTakeOverOption_OpensTheDecisionAgainForAnItemWithNoChange(t *testing.T)
 			tt.set(f.changes, n)
 			evidence := []inbox.Evidence{{Label: "stream", Text: "/x"}}
 			blocks := fmt.Sprintf("item %d", n)
+			var before inbox.Decision
+			if tt.openBefore {
+				var err error
+				if before, err = f.inbox.Open(ctx, inbox.OpenRequest{Kind: sched.KindSessionFailed, Thread: it.Thread,
+					Question: "the session failed again", Recommended: "retry"}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			d, err := f.inbox.Open(ctx, inbox.OpenRequest{Kind: sched.KindSessionFailed, Thread: it.Thread, Question: "the session failed twice",
 				Evidence: evidence, Recommended: "retry", Blocks: blocks})
 			if err != nil {
@@ -335,7 +350,11 @@ func TestTakeOverOption_OpensTheDecisionAgainForAnItemWithNoChange(t *testing.T)
 				t.Fatalf("the item has %d open decisions, want 1", len(open))
 			}
 			got := open[0]
-			if got.ID == d.ID || got.Kind != sched.KindSessionFailed || got.Question != d.Question || !slices.Equal(got.Evidence, evidence) ||
+			if tt.openBefore {
+				if got.ID != before.ID {
+					t.Errorf("the open decision is %+v, want the one open before, %d, and none opened again", got, before.ID)
+				}
+			} else if got.ID == d.ID || got.Kind != sched.KindSessionFailed || got.Question != d.Question || !slices.Equal(got.Evidence, evidence) ||
 				got.Blocks != blocks || got.Recommended != "retry" {
 				t.Errorf("the open decision is %+v, want a new session_failed decision with the question, evidence, blocks and recommendation of %+v", got, d)
 			}
@@ -352,8 +371,12 @@ func TestTakeOverOption_OpensTheDecisionAgainForAnItemWithNoChange(t *testing.T)
 			if open, _ := f.inbox.OpenDecisions(ctx, n); len(open) != 1 {
 				t.Errorf("the item has %d open decisions after the second call, want 1", len(open))
 			}
-			if got := f.entriesOf(t, it.Thread, "take_over_refused"); len(got) != 1 {
-				t.Errorf("the thread holds %d take_over_refused entries after the second call, want 1", len(got))
+			want2 := 1
+			if tt.openBefore {
+				want2 = 2
+			}
+			if got := f.entriesOf(t, it.Thread, "take_over_refused"); len(got) != want2 {
+				t.Errorf("the thread holds %d take_over_refused entries after the second call, want %d", len(got), want2)
 			}
 		})
 	}

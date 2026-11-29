@@ -19,6 +19,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/land"
@@ -28,7 +29,6 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/takeover"
-	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
 const clientToken = "client-token"
@@ -77,29 +77,6 @@ var kinds = []inbox.Kind{
 
 // waitTimeout bounds how long a test waits for the scheduler's goroutines.
 const waitTimeout = 5 * time.Second
-
-// registered is a workspace source holding the slugs it lists, for the
-// inbox, the items and the scheduler.
-type registered []string
-
-func (r registered) Get(_ context.Context, slug string) (workspace.Workspace, error) {
-	if !slices.Contains(r, slug) {
-		return workspace.Workspace{}, fmt.Errorf("workspace %s: %w", slug, workspace.ErrNotFound)
-	}
-	return workspace.Workspace{Slug: slug}, nil
-}
-
-func (r registered) List(context.Context) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, len(r))
-	for i, slug := range r {
-		out[i] = workspace.Workspace{Slug: slug}
-	}
-	return out, nil
-}
-
-func (r registered) Object(w workspace.Workspace) map[string]any {
-	return map[string]any{"slug": w.Slug}
-}
 
 // changes answers package 05's record of an item, its fork demo--i<N>,
 // or the error the test sets for it.
@@ -309,13 +286,32 @@ type fixture struct {
 	sched     *sched.Scheduler
 	runner    *runner
 	steps     *counter
+	logs      *logs
 	stop      func()
+}
+
+// logs is what the service writes to its log.
+type logs struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (l *logs) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *logs) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }
 
 func newFixture(t *testing.T, scheduled bool) *fixture {
 	t.Helper()
 	f := &fixture{path: storetest.Path(t), scheduled: scheduled, clock: &clock{now: t0}, changes: &changes{}, versions: &versions{number: 3},
-		hub: &hubState{}, runner: &runner{}, steps: &counter{}}
+		hub: &hubState{}, runner: &runner{}, steps: &counter{}, logs: &logs{}}
 	f.open(t)
 	return f
 }
@@ -333,7 +329,7 @@ func (f *fixture) open(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws := registered{"demo"}
+	ws := impltest.Registered{"demo"}
 	f.store, f.log = st, log
 	f.srv = api.New(clientToken, api.HubReporterFunc(func() api.HubState { return api.HubState{} }))
 	f.inbox = inbox.New(st, log, f.clock.time, ws)
@@ -372,7 +368,7 @@ func (f *fixture) open(t *testing.T) {
 		}
 	}
 	f.svc = takeover.New(takeover.Config{Store: st, Log: log, Items: f.items, Inbox: f.inbox, Changes: f.changes,
-		Versions: f.versions, Hub: f.hub, Holder: f.holder, Clock: f.clock.time})
+		Versions: f.versions, Hub: f.hub, Holder: f.holder, Clock: f.clock.time, Logger: f.logs})
 	f.svc.RegisterMarker()
 	if err := f.svc.RegisterCondition(f.lander); err != nil {
 		t.Fatal(err)

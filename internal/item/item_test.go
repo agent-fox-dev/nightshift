@@ -156,6 +156,38 @@ func TestTransition_RefusesAMoveTheStatesDoNotAllow(t *testing.T) {
 	}
 }
 
+func TestTransitionFrom_MovesOnlyAnItemStillInTheStateGiven(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, from string
+		want       error
+		state      string
+	}{
+		{name: "the item is in the state", from: "reviewing", state: "implementing"},
+		{name: "the item left the state", from: "implementing", want: item.ErrTransition, state: "reviewing"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			it := f.in(t, "reviewing")
+			entries := len(f.entries(t, it.Thread))
+
+			_, err := f.items.TransitionFrom(context.Background(), it.Number, tc.from, "implementing", "")
+
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("TransitionFrom(%s) = %v, want %v", tc.from, err, tc.want)
+			}
+			if got := f.get(t, it.Number).State; got != tc.state {
+				t.Errorf("the item is %s, want %s", got, tc.state)
+			}
+			if got, moved := len(f.entries(t, it.Thread)), tc.want == nil; moved != (got == entries+1) || !moved && got != entries {
+				t.Errorf("the thread has %d entries, want %d before and one more for a move", got, entries)
+			}
+		})
+	}
+}
+
 func TestTransition_LetsOneOfConcurrentMovesThrough(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

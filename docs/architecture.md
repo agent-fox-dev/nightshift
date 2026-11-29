@@ -90,7 +90,12 @@ exit code. That is how the tests run both programs in-process.
    that a stopped daemon left awaiting it (`health.Service.Recover`; a
    failure prints `health: <error>` and the daemon goes on). Hold the item of every take-over a stopped daemon
    left before its hold (`takeover.Service.Recover`; a failure prints
-   `takeover: <error>` and the daemon goes on). Start the inbox's loop, whose first pass carries out
+   `takeover: <error>` and the daemon goes on). Hand to the implementer
+   the notes no session will carry: those handed to nobody, and those
+   handed to the planner while it holds a finding of the person as waiting,
+   of every item in `ready`, `implementing` or `reviewing`
+   (`note.Service.Recover`; a failure prints `notes: <error>` and the
+   daemon goes on). Start the inbox's loop, whose first pass carries out
    the answers a stopped daemon left and writes the reminders that fell
    due, and the hub watch, under the shutdown steps `inbox` and
    `hub watch`. Start the implementation's reader of the event log
@@ -300,11 +305,21 @@ person, to the package whose session is next, which keeps it for that
 session across failed sessions and restarts: `plan.Service.AddFinding` for
 an item in `new` or `planning`, `plan.Service.ReviseWith` (Revise with the
 reason `superseded by a note` for the decisions it closes) for one in
-`awaiting_approval`, `impl.Service.Rework` with the finding `note-<id>`
-for one in `ready`, `implementing`, `reviewing` or `landing`, after
-`land.Service.Withdraw` for one in `landing`. A note of a `spec` item
-before it is ready waits, handed to nobody, until the item becomes `ready`
-(an `OnChange` hook). The planning does not end while a finding of the
+`awaiting_approval`, `impl.Service.ReworkUnlessLanding` with the finding
+`note-<id>` for one in `ready`, `implementing` or `reviewing`, and
+`impl.Service.Rework` after `land.Service.Withdraw` for one in `landing`.
+`ReworkUnlessLanding` refuses an item that is landing with
+`impl.ErrLanding`, also one the review moved to `landing` after it was
+read (its move is `item.Service.TransitionFrom`, from the state read), and
+removes the findings it stored; the note service then withdraws the
+landing and reworks the note as for an item read in `landing`. A note of a
+`spec` item before it is ready waits, handed to nobody. The notes no
+session will carry, those handed to nobody and those handed to the planner
+while `plan.Service.PendingFindings` is above 0 once planning is over, are
+handed to `ReworkUnlessLanding` in id order (`handOver`) for an item in
+`ready`, `implementing` or `reviewing`: by an `OnChange` hook at `ready`,
+by the reader of the event log at each `item.updated` of the item, and at
+the start; the implementer skips a finding it holds, so a repeat is safe. The planning does not end while a finding of the
 person waits, and runs one more revision for it; the first implementation
 is given the waiting findings of the person in its input `notes` (the
 prompt line `Findings of the person, each of which must be followed:
@@ -329,12 +344,16 @@ A take-over (`internal/takeover`, ADR 11) is a row of `takeovers` with the
 version read from the hub, and the item's own pause flag, set with
 `Scheduler.HoldItem` also while the workspace's flag holds the item: the
 pause ends the session, starts none and keeps the item from landing, and
-`item resume` is the one command that gives it back. The marker and the
+`item resume` is the one command that gives it back; while the item's
+workspace is paused, the item's resume clears its own flag and the
+give-back runs at the workspace's resume, which lets the item go. The marker and the
 landing condition `taken over` read the table alone. The give back is a
 function registered with `Scheduler.OnResume`; it starts nothing, since
 the implementation's step gates a current version with no gate verdict and
 the review's and the landing's steps move the item to `implementing` for
-one. The option `take_over` is registered with the inbox's plain
+one. A close of the five kinds' decisions that fails at a take-over by
+the command is written to the log, and the take-over is answered all the
+same. The option `take_over` is registered with the inbox's plain
 `OnAnswer`, so it takes effect at once for a paused item; the scheduler
 settles an answer to its own kinds that another package's handler carried
 out.
@@ -1104,8 +1123,7 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | a failure that was not a session's, or the decision opened directly | `(*sched.Scheduler).RecordFailure(ctx, item, step, reason, streamPath)`, `OpenSessionFailed(ctx, item, step, failures)` |
 | pausing | `(*sched.Scheduler).Paused(item)`, `OnPause(fn)`, `OnResume(fn)`; `HoldItem(ctx, item)` sets the item's own flag with every effect of a pause, nil for an item whose flag is set |
 | the notes of an item | `Daemon.Notes()`: `Add(ctx, item, text)`, `Pending(ctx, item)`, `MarkDelivered(ctx, item, through, session)`, `Source()` |
-| take an item over | `Daemon.TakeOver()`: `TakeOver(ctx, item, via)`, `Lasting(ctx, item)` |
-| send work back to an item's implementer | `(*impl.Service).Rework(ctx, item, []impl.Finding{{ID, Source, Text, File, Line, Criterion, Output, Binding}})`, on `Daemon.Impl()`; `impl.ErrInvalid`, `impl.ErrState`; `Waiting` and `History` read the findings |
+| send work back to an item's implementer | `(*impl.Service).Rework(ctx, item, []impl.Finding{{ID, Source, Text, File, Line, Criterion, Output, Binding}})`, on `Daemon.Impl()`; `impl.ErrInvalid`, `impl.ErrState`; `ReworkUnlessLanding` refuses an item that is landing with `impl.ErrLanding`, storing nothing; `Waiting` and `History` read the findings |
 | the class of an item's later sessions | `(*impl.Service).SetClass(ctx, item, sched.ClassRepair)`; `Class` reads it |
 | report a check on the current version of an item's change | `(*impl.Service).ReportCheck(ctx, item, name, status, summary)`, or `ReportCheckOn(ctx, item, change, version, name, status, summary)` for the version a verdict was reached on (`impl.ErrStale` when it is not the current one any more); `OnReported(name, follower)` for what follows once the hub took it, `SendReports(ctx, item)` at the start of a state's step |
 | an item's change as the hub has it | `(*impl.Service).Version(ctx, item)`: an `impl.Version` with `Workspace`, `Change`, `Number`, `HeadSHA`, `BaseSHA`, `State`, `Paths`, `PathsTruncated`, `Requirements`, `Overlaps`; `GateOf(ctx, item, change, version)` gives the stored gate verdict |

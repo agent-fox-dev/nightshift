@@ -300,6 +300,49 @@ func TestRework_RefusesWhatItCannotStore(t *testing.T) {
 	}
 }
 
+func TestReworkUnlessLanding_RefusesAnItemThatIsLandingAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, state string
+		// lands moves the item from reviewing to landing once the
+		// findings are stored and before the item is moved.
+		lands bool
+		want  error
+		// after is the state of the item after the call, and waits whether
+		// the finding waits.
+		after string
+		waits bool
+	}{
+		{name: "an item that is reviewing", state: item.StateReviewing, after: item.StateImplementing, waits: true},
+		{name: "an item read as landing", state: item.StateLanding, want: impl.ErrLanding, after: item.StateLanding},
+		{name: "an item that lands while the findings are stored", state: item.StateReviewing, lands: true,
+			want: impl.ErrLanding, after: item.StateLanding},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newFixture(t)
+			it := f.in(t, tc.state)
+			if tc.lands {
+				impl.OnStored(f.svc, func(n int64) { f.move(t, n, item.StateLanding) })
+			}
+
+			err := f.svc.ReworkUnlessLanding(ctx, it.Number, []impl.Finding{{ID: "note-1", Source: "person", Text: "b"}})
+
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("ReworkUnlessLanding = %v, want %v", err, tc.want)
+			}
+			if state := f.get(t, it.Number).State; state != tc.after {
+				t.Errorf("the item is %s, want %s", state, tc.after)
+			}
+			if got := f.waiting(t, it.Number); (len(got) == 1) != tc.waits || len(got) > 1 {
+				t.Errorf("the findings waiting are %+v, want the note's only if the item was reworked", got)
+			}
+		})
+	}
+}
+
 func TestStep_StartsAReworkWithTheFindingsWaiting(t *testing.T) {
 	t.Parallel()
 	gateFinding := impl.Finding{Source: "gate", Text: "tests fail", Output: "FAIL x"}

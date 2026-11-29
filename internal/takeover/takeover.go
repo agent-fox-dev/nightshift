@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -109,20 +110,19 @@ type Config struct {
 	Holder   Holder
 	// Clock is the time a take-over starts and ends; nil is time.Now.
 	Clock func() time.Time
+	// Logger takes what a take-over could not do and went on without;
+	// nil is io.Discard.
+	Logger io.Writer
 }
 
-// Record is a take-over of an item: the version of its change when it
-// was taken over, how it came and when, and its end, nil while it lasts.
+// Record is a take-over of an item that lasts: the version of its change
+// when it was taken over, and how it came and when.
 type Record struct {
 	ID      int64
 	Item    int64
 	Version int
 	Via     string
 	Started time.Time
-	// Ended is nil while the take-over lasts; EndVersion is nil also when
-	// the version could not be read at the end.
-	Ended      *time.Time
-	EndVersion *int
 }
 
 // Result is what a take-over answers: the item as it is then, where the
@@ -146,14 +146,18 @@ type Service struct {
 	hub      Hub
 	holder   Holder
 	clock    func() time.Time
+	logger   io.Writer
 }
 
 // New returns the service kept in c.Store.
 func New(c Config) *Service {
 	s := &Service{db: c.Store.DB(), log: c.Log, items: c.Items, inbox: c.Inbox, changes: c.Changes, versions: c.Versions,
-		hub: c.Hub, holder: c.Holder, clock: c.Clock}
+		hub: c.Hub, holder: c.Holder, clock: c.Clock, logger: c.Logger}
 	if s.clock == nil {
 		s.clock = time.Now
+	}
+	if s.logger == nil {
+		s.logger = io.Discard
 	}
 	return s
 }
@@ -165,7 +169,8 @@ func New(c Config) *Service {
 // session as interrupted, appends to the item's thread an entry of kind
 // taken_over that says where to push, which does not mark the thread
 // unread, and the event item.updated. A take-over by the command also
-// closes the item's open decisions of the Kinds with ReasonTakenOver. It
+// closes the item's open decisions of the Kinds with ReasonTakenOver; a
+// close that fails is written to the log and the take-over goes on. It
 // answers the item as it is then, where to push and the version.
 //
 // Refused, changing nothing: an unknown item with the item service's
@@ -226,8 +231,10 @@ func (s *Service) TakeOver(ctx context.Context, n int64, via string) (Result, er
 		return Result{}, fmt.Errorf("item %d: holding it: %w", n, err)
 	}
 	if via == ViaCommand {
-		if err := s.closeDecisions(ctx, n); err != nil {
-			return Result{}, err
+		// The item is held: a decision left open does not keep the person
+		// from pushing, and the take-over is answered all the same.
+		if err := s.closeOpen(ctx, n, Kinds, ReasonTakenOver); err != nil {
+			fmt.Fprintf(s.logger, "%v\n", err)
 		}
 	}
 	if it, err = s.items.Get(ctx, n); err != nil {
@@ -311,18 +318,19 @@ func (s *Service) insert(ctx context.Context, n int64, version int, via string) 
 	return res.LastInsertId()
 }
 
-// closeDecisions closes the open decisions of the item n of the Kinds
-// with ReasonTakenOver; one closed meanwhile is left as it is.
-func (s *Service) closeDecisions(ctx context.Context, n int64) error {
+// closeOpen closes the open decisions of the item n of the kinds, of
+// every kind for none, with reason; one closed meanwhile is left as it
+// is.
+func (s *Service) closeOpen(ctx context.Context, n int64, kinds []string, reason string) error {
 	open, err := s.inbox.OpenDecisions(ctx, n)
 	if err != nil {
 		return fmt.Errorf("item %d: reading its decisions: %w", n, err)
 	}
 	for _, d := range open {
-		if !slices.Contains(Kinds, d.Kind) {
+		if len(kinds) > 0 && !slices.Contains(kinds, d.Kind) {
 			continue
 		}
-		if _, err := s.inbox.Close(ctx, d.ID, ReasonTakenOver); err != nil && !errors.Is(err, inbox.ErrNotOpen) {
+		if _, err := s.inbox.Close(ctx, d.ID, reason); err != nil && !errors.Is(err, inbox.ErrNotOpen) {
 			return fmt.Errorf("item %d: closing decision %d: %w", n, d.ID, err)
 		}
 	}

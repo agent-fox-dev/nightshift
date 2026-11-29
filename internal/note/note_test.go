@@ -2,13 +2,19 @@ package note_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/note"
+	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 )
 
@@ -178,4 +184,154 @@ func TestDelivery_MarksThePlannersNotesOnceNoneOfItsFindingsWaits(t *testing.T) 
 			t.Errorf("the thread's last entry is %q, want %q", got, want)
 		}
 	})
+}
+
+func TestHandOver_ReworksTheNotesNoSessionWillCarry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tests := []struct {
+		name string
+		// pending is what PendingFindings answers once the note is handed
+		// to the planner, and walk the moves that take the item to ready.
+		pending int
+		walk    []string
+		want    []rework
+	}{
+		{name: "a planner's note no revision was given, at ready", pending: 1, walk: []string{item.StateReady},
+			want: []rework{{1, []impl.Finding{{ID: "note-1", Source: "person", Text: "Keep the old log line"}}}}},
+		{name: "a planner's note no revision was given, after the approval", pending: 1,
+			walk: []string{item.StateAwaitingApproval, item.StateReady},
+			want: []rework{{1, []impl.Finding{{ID: "note-1", Source: "person", Text: "Keep the old log line"}}}}},
+		{name: "a planner's note a revision was given", walk: []string{item.StateReady}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			it := f.in(t, item.StatePlanning)
+			f.add(t, it.Number, "Keep the old log line")
+			f.planner.setPending(tt.pending)
+
+			for _, to := range tt.walk {
+				if it, _ = f.items.Transition(ctx, it.Number, to, ""); it.State != to {
+					t.Fatalf("Transition(%s) left the item %s", to, it.State)
+				}
+			}
+			f.svc.HandleEvent(ctx, updated(t, it))
+
+			if got := f.implementer.calls(); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("the implementer was given %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHandOver_TriesAgainAtTheNextUpdateOfTheItem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	it := f.spec(t)
+	f.planner.refuse = fmt.Errorf("item %d is a spec in new: %w", it.Number, plan.ErrNotPlanning)
+	f.add(t, it.Number, "Keep the old log line")
+	f.implementer.setRefuse(errors.New("database is locked"))
+	if _, err := f.items.Transition(ctx, it.Number, item.StateReady, ""); err != nil {
+		t.Fatalf("Transition(ready): %v", err)
+	}
+	f.implementer.setRefuse(nil)
+	it, err := f.items.Transition(ctx, it.Number, item.StateImplementing, "")
+	if err != nil {
+		t.Fatalf("Transition(implementing): %v", err)
+	}
+
+	f.svc.HandleEvent(ctx, updated(t, it))
+	f.svc.HandleEvent(ctx, updated(t, it))
+
+	note1 := []impl.Finding{{ID: "note-1", Source: "person", Text: "Keep the old log line"}}
+	if got, want := f.implementer.calls(), []rework{{it.Number, note1}, {it.Number, note1}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the implementer was given %v, want the note at the failed hook and once more at the update", got)
+	}
+}
+
+func TestRecover_HandsTheNotesADaemonLeftForNobody(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	it := f.spec(t)
+	other := f.in(t, item.StateImplementing)
+	f.planner.refuse = fmt.Errorf("item %d is a spec in new: %w", it.Number, plan.ErrNotPlanning)
+	f.add(t, it.Number, "Keep the old log line")
+	f.add(t, other.Number, "handed already")
+	f.implementer.setRefuse(errors.New("database is locked"))
+	if _, err := f.items.Transition(ctx, it.Number, item.StateReady, ""); err != nil {
+		t.Fatalf("Transition(ready): %v", err)
+	}
+	f.implementer.setRefuse(nil)
+	before := len(f.implementer.calls())
+	f.open(t)
+
+	if err := f.svc.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	if err := f.svc.Recover(ctx); err != nil {
+		t.Fatalf("Recover called again: %v", err)
+	}
+
+	want := []rework{{it.Number, []impl.Finding{{ID: "note-1", Source: "person", Text: "Keep the old log line"}}}}
+	if got := f.implementer.calls()[before:]; !reflect.DeepEqual(got, want) {
+		t.Errorf("at the start the implementer was given %v, want %v once", got, want)
+	}
+}
+
+func TestAdd_WithdrawsALandingTheItemReachedWhileTheNoteWasHanded(t *testing.T) {
+	t.Parallel()
+	const text = "Keep the old log line"
+	ctx := context.Background()
+	tests := []struct {
+		name string
+		// to is the state the item reaches meanwhile, and answer what the
+		// implementer answers then; withdraw is what Withdraw answers.
+		to       string
+		answer   error
+		withdraw error
+		// want is the error of Add, nil for the note, and calls the calls
+		// after the first.
+		want  error
+		calls []string
+	}{
+		{name: "the item is landing", to: item.StateLanding, answer: impl.ErrLanding, calls: []string{
+			`Withdraw(1, "note from the owner") with 1 stored`, `Rework(1, [note-1 person "Keep the old log line"]) with 1 stored`}},
+		{name: "the item is landing and lands", to: item.StateLanding, answer: impl.ErrLanding, withdraw: land.ErrLanded,
+			want: note.ErrLanded, calls: []string{`Withdraw(1, "note from the owner") with 1 stored`}},
+		{name: "the item landed", to: item.StateVerifying, answer: impl.ErrState, want: note.ErrLanded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			it := f.in(t, item.StateReviewing)
+			f.lander.refuse = tt.withdraw
+			f.implementer.setLands(func(n int64) error {
+				f.implementer.setLands(nil)
+				for _, to := range walks[tt.to][len(walks[item.StateReviewing]):] {
+					if _, err := f.items.Transition(ctx, n, to, ""); err != nil {
+						t.Errorf("Transition(%s): %v", to, err)
+					}
+				}
+				return fmt.Errorf("item %d: %w", n, tt.answer)
+			})
+
+			nt, err := f.svc.Add(ctx, it.Number, text)
+
+			if !errors.Is(err, tt.want) || tt.want == nil && nt.ID != 1 {
+				t.Fatalf("Add = %+v, %v; want note 1 or an error that is %v", nt, err, tt.want)
+			}
+			want := append([]string{`ReworkUnlessLanding(1, [note-1 person "Keep the old log line"]) with 1 stored`}, tt.calls...)
+			if got := f.trace.calls(); !reflect.DeepEqual(got, want) {
+				t.Errorf("the calls were\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+			if got := len(f.notes(t, it.Number)); (got == 1) != (tt.want == nil) {
+				t.Errorf("the item has %d notes, want the note only when it was taken", got)
+			}
+		})
+	}
 }

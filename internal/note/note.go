@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,10 @@ const (
 	EntryNote      = "note"
 	EntryDelivered = "note_delivered"
 )
+
+// reworked are the states in which a note is the implementer's and is
+// reworked with no landing to withdraw.
+var reworked = []string{item.StateReady, item.StateImplementing, item.StateReviewing}
 
 // Whom a note was handed to; a note nobody holds yet has neither.
 const (
@@ -72,10 +77,12 @@ type Planner interface {
 }
 
 // Implementer is what the service asks of the implementation: to take a
-// note as a finding of a rework, and the findings an accepted rework was
+// note as a finding of a rework, also, refused with impl.ErrLanding, of
+// an item that is not landing, and the findings an accepted rework was
 // given.
 type Implementer interface {
 	Rework(ctx context.Context, n int64, findings []impl.Finding) error
+	ReworkUnlessLanding(ctx context.Context, n int64, findings []impl.Finding) error
 	History(ctx context.Context, n int64) ([]impl.Answered, error)
 }
 
@@ -149,8 +156,9 @@ type Service struct {
 	locks map[int64]*sync.Mutex
 }
 
-// New returns the service kept in c.Store, and has the notes an item
-// keeps for nobody handed to its implementer when it becomes ready.
+// New returns the service kept in c.Store, and has the notes no session
+// will carry handed to an item's implementer when it becomes ready
+// (handOver).
 func New(c Config) *Service {
 	s := &Service{
 		db: c.Store.DB(), log: c.Log, items: c.Items, inbox: c.Inbox, hub: c.Hub,
@@ -190,7 +198,8 @@ func (s *Service) lock(n int64) func() {
 // item of kind spec, is kept for nobody until the item is ready. There it
 // ends no session and closes no decision. An item in awaiting_approval
 // has its plan sent back with the note, and one in landing its landing
-// withdrawn and the note reworked, each closing decisions (effects.go).
+// withdrawn and the note reworked, each closing decisions (effects.go),
+// as one the implementer finds landing does (handFailed).
 //
 // A text of 0 or more than MaxText code points is ErrInvalid, an unknown
 // item the item service's ErrNotFound, an item that is verifying,
@@ -226,13 +235,36 @@ func (s *Service) Add(ctx context.Context, n int64, text string) (Note, error) {
 	}
 	handed, err := s.hand(ctx, nt, to)
 	if err != nil {
-		s.remove(ctx, nt)
-		return Note{}, err
+		return s.handFailed(ctx, it, nt, err)
 	}
 	if err := s.keep(ctx, it, nt, handed); err != nil {
 		return Note{}, err
 	}
 	return nt, nil
+}
+
+// handFailed is Add for the stored note nt of it whose hand-over failed
+// with err. An item the implementer finds landing, which the review let
+// land since it was read, has its landing withdrawn and the note
+// reworked, as for an item read in landing; one that landed since is
+// ErrLanded. The note is removed otherwise, and when the withdrawal
+// fails.
+func (s *Service) handFailed(ctx context.Context, it item.Item, nt Note, err error) (Note, error) {
+	if errors.Is(err, impl.ErrLanding) {
+		if err := s.withdrawLanding(ctx, it.Number); err != nil {
+			s.remove(ctx, nt)
+			return Note{}, err
+		}
+		return s.reworkWithdrawn(ctx, it, nt)
+	}
+	s.remove(ctx, nt)
+	if errors.Is(err, impl.ErrState) {
+		if now, getErr := s.items.Get(ctx, it.Number); getErr == nil && !slices.Contains(reworked, now.State) &&
+			now.State != item.StateLanding {
+			return Note{}, landed(it.Number)
+		}
+	}
+	return Note{}, err
 }
 
 // store stores text as a pending note of the item n, held by nobody,
@@ -280,7 +312,8 @@ func (s *Service) insert(ctx context.Context, nt Note) (int64, error) {
 }
 
 // hand hands the note nt to the package to and returns whom it was
-// handed to: nobody for a note the planner takes no finding for.
+// handed to: nobody for a note the planner takes no finding for. The
+// implementer takes it only while the item is not landing.
 func (s *Service) hand(ctx context.Context, nt Note, to string) (string, error) {
 	if to == ToPlanner {
 		err := s.planner.AddFinding(ctx, nt.Item, nt.Text)
@@ -289,7 +322,7 @@ func (s *Service) hand(ctx context.Context, nt Note, to string) (string, error) 
 		}
 		return ToPlanner, err
 	}
-	return ToImplementer, s.implementer.Rework(ctx, nt.Item, []impl.Finding{finding(nt)})
+	return ToImplementer, s.implementer.ReworkUnlessLanding(ctx, nt.Item, []impl.Finding{finding(nt)})
 }
 
 // finding is the note nt as a finding of the person for a rework.
@@ -300,34 +333,104 @@ func finding(nt Note) impl.Finding {
 // findingID is the id of the finding of the note id.
 func findingID(id int64) string { return "note-" + strconv.FormatInt(id, 10) }
 
-// changed hands the notes nobody holds of an item that became ready to
-// its implementer, in their order: they were given while the planner took
-// no finding for the item.
+// changed hands the notes no session will carry of an item that became
+// ready to its implementer (handOver).
 func (s *Service) changed(ctx context.Context, _, after item.Item) error {
 	if after.State != item.StateReady {
 		return nil
 	}
-	defer s.lock(after.Number)()
-	rows, err := s.rows(ctx, after.Number, `AND handed_to = ''`)
-	if err != nil || len(rows) == 0 {
+	return s.handOver(ctx, after.Number)
+}
+
+// handOver hands to the implementer, for an item in one of the states
+// reworked, in id order and each as the finding note-<id>, the pending
+// notes of the item n no session will carry otherwise, and records them
+// as handed to the implementer: those handed to nobody, given while the
+// planner took no finding for the item, and those handed to the planner
+// while it holds a finding of the person as waiting, given as the
+// planning ended, so that no revision carries them. The implementer skips
+// a finding it holds already, so a repeat after a failure is safe; it is
+// called at the item's ready, at each of its updates and at the start
+// (Recover), and an item that is landing is left to a note's withdrawal.
+func (s *Service) handOver(ctx context.Context, n int64) error {
+	defer s.lock(n)()
+	pending, err := s.rows(ctx, n, "")
+	if err != nil {
 		return err
+	}
+	var rows []row
+	for _, r := range pending {
+		if r.handedTo != ToImplementer {
+			rows = append(rows, r)
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	it, err := s.items.Get(ctx, n)
+	if err != nil || !slices.Contains(reworked, it.State) {
+		return err
+	}
+	if anyHandedTo(rows, ToPlanner) {
+		count, err := s.planner.PendingFindings(ctx, n)
+		if err != nil {
+			return fmt.Errorf("item %d: reading its plan's findings: %w", n, err)
+		}
+		if count == 0 {
+			rows = slices.DeleteFunc(rows, func(r row) bool { return r.handedTo == ToPlanner })
+		}
+	}
+	if len(rows) == 0 {
+		return nil
 	}
 	findings := make([]impl.Finding, 0, len(rows))
 	for _, r := range rows {
 		findings = append(findings, finding(r.Note))
 	}
-	if err := s.implementer.Rework(ctx, after.Number, findings); err != nil {
-		return fmt.Errorf("item %d: handing its notes to the implementer: %w", after.Number, err)
+	if err := s.implementer.ReworkUnlessLanding(ctx, n, findings); err != nil {
+		return fmt.Errorf("item %d: handing its notes to the implementer: %w", n, err)
 	}
 	return s.log.Tx(ctx, func(tx *event.Tx) error {
 		for _, r := range rows {
-			if _, err := tx.ExecContext(tx.Context(), `UPDATE notes SET handed_to = ? WHERE id = ? AND handed_to = ''`,
+			if _, err := tx.ExecContext(tx.Context(), `UPDATE notes SET handed_to = ? WHERE id = ? AND delivered_session = ''`,
 				ToImplementer, r.ID); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+// Recover hands over, as handOver does, the notes no session will carry
+// of every item that has one, so that a note a daemon left when it
+// stopped, or whose hand-over failed, reaches the item's implementer. The
+// errors of the items are returned together, each of the rest handed.
+func (s *Service) Recover(ctx context.Context) error {
+	q, err := s.db.QueryContext(ctx, `SELECT DISTINCT item FROM notes WHERE delivered_session = '' AND handed_to != ?
+		ORDER BY item`, ToImplementer)
+	if err != nil {
+		return fmt.Errorf("reading the notes: %w", err)
+	}
+	var numbers []int64
+	for q.Next() {
+		var n int64
+		if err := q.Scan(&n); err != nil {
+			q.Close()
+			return fmt.Errorf("reading the notes: %w", err)
+		}
+		numbers = append(numbers, n)
+	}
+	q.Close()
+	if err := q.Err(); err != nil {
+		return fmt.Errorf("reading the notes: %w", err)
+	}
+	var errs []error
+	for _, n := range numbers {
+		if err := s.handOver(ctx, n); err != nil && !errors.Is(err, item.ErrNotFound) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // row is a pending note as stored, with whom it was handed to and the

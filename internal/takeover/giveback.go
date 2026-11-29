@@ -54,7 +54,7 @@ func (s *Service) GiveBack(ctx context.Context, it item.Item) error {
 	case newer && gatedHere(it.State):
 		// A decision that could not be closed is the error, and the
 		// take-over ends all the same: the pause is cleared already.
-		closeErr = s.supersede(ctx, n, *version)
+		closeErr = s.closeOpen(ctx, n, nil, fmt.Sprintf("superseded by version %d", *version))
 		text = fmt.Sprintf("given back with version %d (taken over at version %d); it is gated and reviewed", *version, rec.Version)
 	case newer:
 		text = fmt.Sprintf("given back with version %d; continuing with %s", *version, it.State)
@@ -85,20 +85,4 @@ func (s *Service) GiveBack(ctx context.Context, it item.Item) error {
 // that has no gate verdict: those of implementing, reviewing and landing.
 func gatedHere(state string) bool {
 	return state == item.StateImplementing || state == item.StateReviewing || state == item.StateLanding
-}
-
-// supersede closes every open decision of the item n as superseded by
-// the version; one closed meanwhile is left as it is.
-func (s *Service) supersede(ctx context.Context, n int64, version int) error {
-	open, err := s.inbox.OpenDecisions(ctx, n)
-	if err != nil {
-		return fmt.Errorf("item %d: reading its decisions: %w", n, err)
-	}
-	reason := fmt.Sprintf("superseded by version %d", version)
-	for _, d := range open {
-		if _, err := s.inbox.Close(ctx, d.ID, reason); err != nil && !errors.Is(err, inbox.ErrNotOpen) {
-			return fmt.Errorf("item %d: closing decision %d: %w", n, d.ID, err)
-		}
-	}
-	return nil
 }

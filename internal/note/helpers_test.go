@@ -134,26 +134,60 @@ type rework struct {
 	findings []impl.Finding
 }
 
-// implementer records the reworks the service asks for, answers them with
-// refuse, and answers History with history.
+// implementer records the reworks the service asks for, by either
+// method, answers them with refuse, and answers History with history. A
+// ReworkUnlessLanding answers what lands answers, when it is set, which
+// stands for an item that left its state meanwhile.
 type implementer struct {
 	mu      sync.Mutex
 	reworks []rework
 	refuse  error
+	lands   func(n int64) error
 	history map[int64][]string
 	trace   *trace
 }
 
 func (m *implementer) Rework(_ context.Context, n int64, findings []impl.Finding) error {
+	return m.record("Rework", n, findings, nil)
+}
+
+func (m *implementer) ReworkUnlessLanding(_ context.Context, n int64, findings []impl.Finding) error {
+	m.mu.Lock()
+	lands := m.lands
+	m.mu.Unlock()
+	return m.record("ReworkUnlessLanding", n, findings, lands)
+}
+
+// record traces and records the call method, and answers it.
+func (m *implementer) record(method string, n int64, findings []impl.Finding, lands func(int64) error) error {
 	var given []string
 	for _, f := range findings {
 		given = append(given, fmt.Sprintf("%s %s %q", f.ID, f.Source, f.Text))
 	}
-	m.trace.add("Rework(%d, [%s])", n, strings.Join(given, ", "))
+	m.trace.add("%s(%d, [%s])", method, n, strings.Join(given, ", "))
+	if lands != nil {
+		if err := lands(n); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reworks = append(m.reworks, rework{n, slices.Clone(findings)})
 	return m.refuse
+}
+
+// setRefuse makes the reworks answer err.
+func (m *implementer) setRefuse(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.refuse = err
+}
+
+// setLands makes ReworkUnlessLanding answer what fn answers.
+func (m *implementer) setLands(fn func(n int64) error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lands = fn
 }
 
 func (m *implementer) History(_ context.Context, n int64) ([]impl.Answered, error) {

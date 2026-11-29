@@ -59,10 +59,11 @@ func (s *Service) RegisterOption(opts Options) error {
 // takes d's item over by the decision, which closes none of its
 // decisions. An item taken over already or unknown changes nothing; an
 // item that ended is told so on its thread; an item with no change yet is
-// told so and asked again, unless a decision of d's kind is open for it.
-// A version that cannot be read is the error, so that the inbox calls it
-// again; nothing is changed then. Called again for one answer it changes
-// nothing, but for an item that ended, which is told once more.
+// told so and asked again, unless a decision of d's kind is open for it
+// (refuse). A version that cannot be read is the error, so that the inbox
+// calls it again; nothing is changed then. Called again for one answer it
+// changes nothing, but for an item that ended, or one with no change and
+// a decision of d's kind that was open before, which is told once more.
 func (s *Service) answered(ctx context.Context, d inbox.Decision) error {
 	n := d.Item
 	if n == 0 {
@@ -87,8 +88,9 @@ func (s *Service) answered(ctx context.Context, d inbox.Decision) error {
 // marking it unread, and, for an item that has no change yet, opens
 // again a decision of d's kind with d's question, evidence,
 // recommendation, blocks and urgency, so that the person answers once
-// the item has one; an open decision of the kind for the item is the one
-// opened before, and nothing is written again.
+// the item has one, unless a decision of the kind is open for the item.
+// An open decision of the kind newer than d is the one a first call for
+// d opened again, and a second call writes nothing.
 func (s *Service) refuse(ctx context.Context, d inbox.Decision, why error) error {
 	reopen := errors.Is(why, ErrNoChange)
 	if reopen {
@@ -97,9 +99,13 @@ func (s *Service) refuse(ctx context.Context, d inbox.Decision, why error) error
 			return fmt.Errorf("item %d: reading its decisions: %w", d.Item, err)
 		}
 		for _, o := range open {
-			if o.Kind == d.Kind {
+			if o.Kind != d.Kind {
+				continue
+			}
+			if o.ID > d.ID {
 				return nil
 			}
+			reopen = false
 		}
 	}
 	if _, err := s.inbox.Append(ctx, d.Thread, inbox.Entry{Kind: EntryRefused, Text: "take-over refused: " + why.Error(), Unread: true}); err != nil {

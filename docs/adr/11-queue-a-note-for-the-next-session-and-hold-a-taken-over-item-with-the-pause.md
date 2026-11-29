@@ -38,6 +38,9 @@ item and keeps beside it the version of the item's change at that moment.
   implementer settles a rework's findings within the session's accept,
   before its end is logged, so a note handed to it is delivered at the end
   of the completed implementer session whose `History` holds `note-<id>`.
+  The carrier is the last completed planner session before
+  `PendingFindings` reached 0, so a note can be credited to a later
+  planner session than the one that first carried it.
 - **Notes are marked delivered from the oldest on.** `MarkDelivered`
   marks every pending note up to an id, so the delivery stops at the first
   pending note no completed session was given, and the notes after it wait
@@ -45,9 +48,29 @@ item and keeps beside it the version of the item's change at that moment.
 - **A note to a spec item before it is ready waits for its
   implementation.** The planning takes no finding for an item of kind
   `spec` in any state (`plan.ErrNotPlanning`); such a note is kept, handed
-  to nobody, and handed to `Rework` in id order when the item becomes
-  `ready`, by a hook of the item service's `OnChange`
+  to nobody, and handed to the implementer when the item becomes `ready`
   (`TestNoteRoute_KeepsTheNoteOfASpecItemForItsImplementation`).
+- **A note no session will carry is handed to the implementer.** A note
+  handed to nobody, and one the planner took as the planning ended
+  (`AddFinding` accepts it while the item is `planning` or
+  `awaiting_approval`, after the planning's last look at its pending
+  findings), which no revision is given, would reach no session: nothing
+  consumes the plan's pending findings once the item is approved or
+  `ready`, and the delivery waits on the oldest pending note. For an item
+  in `ready`, `implementing` or `reviewing`, the note service hands, under
+  its lock of the item, every pending note handed to nobody, or to the
+  planner while `PendingFindings` is above 0, to
+  `impl.Service.ReworkUnlessLanding` in id order as `note-<id>` of the
+  person, and records it as handed to the implementer; the implementer
+  skips an id it holds, so a repeat is safe. It runs at the item's move to
+  `ready` (an `OnChange` hook, whose error is only logged and whose context
+  the mover's cancel ends), at every `item.updated` of the item the
+  reader of the event log sees, and once at the daemon's start for every
+  item that has such notes (`note.Service.Recover`, `notes: <error>` on a
+  failure, the daemon going on)
+  (`TestHandOver_ReworksTheNotesNoSessionWillCarry`,
+  `TestHandOver_TriesAgainAtTheNextUpdateOfTheItem`,
+  `TestRecover_HandsTheNotesADaemonLeftForNobody`).
 - **The planning counts the person's findings itself**
   (`plan.Service.PendingFindings`, the length of the plan's `Pending`,
   every entry of which is the person's; 0 for an item with no plan).
@@ -71,7 +94,9 @@ item and keeps beside it the version of the item's change at that moment.
   this one is no failure but the person's own answer, which decides, and
   the note is sent again once it is carried out (`internal/note/routes.go`
   `writeError`).
-- **Planning does not end while a finding of the person waits.** A finding
+- **Planning does not end while a finding of the person waits**, as far
+  as the planning's step sees it; a note it takes after that is handed to
+  the implementer as above. A finding
   added during the last round's revision, or after it and before the item
   moved on, stayed pending while the plan went before the person or to
   `ready`. Where the plan has ended with a finding of the person pending,
@@ -89,6 +114,19 @@ item and keeps beside it the version of the item's change at that moment.
   result; a finding of another source, and one stored during the session,
   waits for the rework after it (`internal/impl/step.go` `implement`,
   `TestStep_TakesThePersonsFindingsGivenWithTheFirstImplementationOutOfTheWaitingOnes`).
+- **A note to a `reviewing` item that lands meanwhile withdraws the
+  landing too.** The note service hands a note for an item it read as
+  `ready`, `implementing` or `reviewing` to
+  `impl.Service.ReworkUnlessLanding`, which refuses an item that is
+  `landing` with `impl.ErrLanding`, whether it reads it so or the move
+  from the state it read, made with `item.Service.TransitionFrom`, finds it
+  so; it then removes the findings the call stored. The note service then
+  withdraws the landing and reworks the note it stored, as for an item it
+  read in `landing`, and an item that has landed since (`impl.ErrState`)
+  refuses the note as landed. `Rework` itself still reworks a landing item,
+  for the callers that withdraw nothing
+  (`TestReworkUnlessLanding_RefusesAnItemThatIsLandingAndStoresNothing`,
+  `TestAdd_WithdrawsALandingTheItemReachedWhileTheNoteWasHanded`).
 - **A note to a landing item withdraws the landing before anything is
   stored**: `land.Service.Withdraw` reports `nightshift-release` failed with
   `note from the owner`; `land.ErrLanded` refuses the note as for an item
@@ -118,9 +156,13 @@ item and keeps beside it the version of the item's change at that moment.
   `TakeOver` holds no lock of its own across the hold, so that a function
   the scheduler calls at a resume, under its pause lock, can read the
   take-overs. Once a take-over is stored it goes on though its caller
-  goes away; a hold that fails removes it. The take-over appends
-  `item.updated` itself, since the hold appends none for an item a pause
-  held before.
+  goes away; a hold that fails removes it. A close of the five kinds'
+  decisions that fails after the hold is written to the log, and the
+  take-over goes on to its entry and is answered: the item is held, and a
+  retry would only answer `already taken over`
+  (`TestTakeOver_GoesOnWhenItsDecisionsCannotBeClosed`). The take-over
+  appends `item.updated` itself, since the hold appends none for an item a
+  pause held before.
 - **A take-over stored before its hold is held at the next start**: a
   daemon that stopped between the two writes holds, before the scheduler
   starts, the item of every take-over that lasts (`takeover.Service.Recover`,
@@ -151,7 +193,10 @@ item and keeps beside it the version of the item's change at that moment.
   handler writes the unread entry `take_over_refused` and opens a decision
   of the answered one's kind again, with its question, evidence,
   recommendation, `blocks` and urgency, unless one of the kind is open for
-  the item, which a second call finds, writing nothing. For an item that
+  the item. An open decision of the kind newer than the answered one is
+  the one a first call opened again, which a second call finds, writing
+  nothing; with one of the kind open from before, each call writes the
+  entry. For an item that
   is verifying, publishing, done or abandoned it writes `take-over
   refused: item <N> is <state>` and asks nothing; for an unknown item or one
   taken over already it does nothing

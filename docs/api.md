@@ -519,14 +519,17 @@ depends on the item's state:
 
 | State | What the note does |
 |---|---|
-| `new`, `planning` | it is a finding for the planner's next revision; when the reviewer agrees while one waits, one more revision runs for it, and planning does not end while one waits. An item of kind `spec` takes no finding of the planner: its note waits and is handed to the implementer when the item becomes `ready` |
+| `new`, `planning` | it is a finding for the planner's next revision; when the reviewer agrees while one waits, one more revision runs for it, and planning does not end while one waits. An item of kind `spec` takes no finding of the planner: its note waits and is handed to the implementer when the item becomes `ready`. A note the planner took as the planning ended, which no revision was given, is handed to the implementer once the item is `ready`, as a finding of the first implementation |
 | `awaiting_approval` | the plan is sent back to the planner with the note, the open `plan` decision is closed as `superseded by a note`, and a new one opens when planning ends |
 | `ready` | the first implementer session is given it beside the package |
-| `implementing`, `reviewing` | it is the finding `note-<id>` of the next rework, which starts once the running session has ended, also when the gate and the reviewer had nothing to send back; a `reviewing` item is `implementing` at once |
+| `implementing`, `reviewing` | it is the finding `note-<id>` of the next rework, which starts once the running session has ended, also when the gate and the reviewer had nothing to send back; a `reviewing` item is `implementing` at once. A `reviewing` item that the reviewer let move to `landing` meanwhile is treated as `landing` (below) |
 | `landing` | the landing is withdrawn first: `nightshift-release` is reported `failed` with the summary `note from the owner`; then the item is reworked with the note (`landing -> implementing`) and every open decision of it is closed as `superseded by a note` |
 
 A note to a paused or taken-over item is accepted and waits for its next
-session.
+session. A note whose hand-over to the implementer did not complete, or
+that no planner revision will carry, is handed to the implementer at the
+item's next change while it is `ready`, `implementing` or `reviewing`, and
+at the daemon's start.
 
 | Status | `error_type` | When |
 |---|---|---|
@@ -537,8 +540,13 @@ session.
 | `502` | `hub_error` | the hub did not withdraw the landing: the first line of its error |
 | `500` | `internal` | the hand-over failed otherwise |
 
-A refused note stores nothing, writes no entry and closes no decision; the
-same request sent again once the cause is gone is accepted.
+A refused note is not kept and writes no `note` entry; the same request
+sent again once the cause is gone is accepted. What the hand-over did
+before it failed stays: for a `landing` item whose rework fails, the
+landing stays withdrawn (`nightshift-release` reported `failed`) and its
+decisions stay open; for an item in `awaiting_approval` whose send-back
+fails after the planning closed its `plan` decision, that decision stays
+closed and the planning asks again. Any other refusal changes nothing.
 
 ### `POST /api/v1/items/{number}/take-over`
 
@@ -579,7 +587,9 @@ before its hold holds the item at the next start.
 A refused take-over changes nothing.
 
 **Giving back.** `POST /api/v1/items/{number}/resume` clears the flag of a
-taken-over item as of any paused one, and ends the take-over: the current
+taken-over item as of any paused one, and ends the take-over; while the
+item's workspace is paused, the take-over ends instead at the
+workspace's resume, which lets the item go: the current
 version is read from the hub, the take-over is kept with its end, the
 entry `given_back` (not marking the thread unread) is written and
 `item.updated` appended. Nothing is started for it; the item's step
@@ -818,7 +828,8 @@ side_with_implementer`, and the item is `landing`. `abandon` abandons the
 item with the reason `review disagreement: abandoned by the person`.
 
 The answer to a decision of either kind is carried out at once, and for a
-paused item when it is resumed, in the order of the answers. nightshift
+paused item when it is resumed, in the order of the answers, except
+`take_over`, which takes effect at once (see *The option `take_over`*). nightshift
 never records an approval on the hub for a reviewer's verdict or for one of
 these answers: a review is a check, and an approval a policy rule requires
 stays a person's.
@@ -961,7 +972,8 @@ what it blocks. Its options, in this order, none requiring a comment:
 with the report as its `text`. `retry` counts the conflicts from zero and
 sends the report to the implementer; `abandon` abandons the item with the
 reason `abandoned at the conflict decision`. As for `approval`, the answer
-to the decision of a paused item is carried out at its resume.
+to the decision of a paused item is carried out at its resume, except
+`take_over`, which takes effect at once.
 
 ### The kind `policy`
 
@@ -1179,7 +1191,9 @@ already it does nothing. For an item with no change yet it writes the entry
 `take_over_refused` (`take-over refused: item <N> has no change yet`,
 marking the thread unread) and, unless a decision of that kind is open for
 the item, opens the decision again with its question, evidence,
-recommended option and what it blocks; for an item that is `verifying`,
+recommended option and what it blocks; a decision of that kind opened
+after the answered one is the one it opened again, and the answer carried
+out a second time writes nothing then; for an item that is `verifying`,
 `publishing`, `done` or `abandoned` it writes `take-over refused: item <N>
 is <state>`. While the version cannot be read the answer fails (`hub
 unavailable`, or the first line of the hub's error) and is tried again

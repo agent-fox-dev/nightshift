@@ -208,6 +208,7 @@ func Run(args []string, env Env) int {
 	d.recoverSessions(context.Background())
 	d.recoverTips(context.Background())
 	d.recoverTakeOvers(context.Background())
+	d.recoverNotes(context.Background())
 	d.startInbox()
 	d.startHubWatch()
 	d.startImplementation()
@@ -354,6 +355,22 @@ func (d *Daemon) open() (err error) {
 	// sessions are ended and its directory is removed.
 	d.sched.RegisterWith(d.items)
 	d.sessions.RegisterWith(d.items)
+	if err := d.wireWork(st, log); err != nil {
+		return err
+	}
+	d.sched.Mount(d.api)
+	// A workspace added again after its removal is not paused.
+	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
+	d.workspaces.Decorate(d.sched.DecorateWorkspace)
+	d.sessions.ObserveUsage(d.sched.ObserveUsage)
+	d.workspaces.SetTokensUsed(d.sched.TokensToday)
+	return nil
+}
+
+// wireWork builds, in order, the services that carry an item from its
+// plan to its end over the scheduler, and those of a person's notes and
+// take-over over them. Its error is named after the step that failed.
+func (d *Daemon) wireWork(st *store.Store, log *event.Log) error {
 	if err := d.wirePlanning(st, log); err != nil {
 		return fmt.Errorf("plans: %w", err)
 	}
@@ -373,12 +390,6 @@ func (d *Daemon) open() (err error) {
 	if err := d.wireTakeOver(st, log); err != nil {
 		return fmt.Errorf("takeover: %w", err)
 	}
-	d.sched.Mount(d.api)
-	// A workspace added again after its removal is not paused.
-	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
-	d.workspaces.Decorate(d.sched.DecorateWorkspace)
-	d.sessions.ObserveUsage(d.sched.ObserveUsage)
-	d.workspaces.SetTokensUsed(d.sched.TokensToday)
 	return nil
 }
 
@@ -542,7 +553,7 @@ func (d *Daemon) wireNotes(st *store.Store, log *event.Log) {
 func (d *Daemon) wireTakeOver(st *store.Store, log *event.Log) error {
 	d.takeover = takeover.New(takeover.Config{
 		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Changes: d.changes, Versions: d.impl, Hub: d.hub,
-		Holder: d.sched, Clock: d.clock(),
+		Holder: d.sched, Clock: d.clock(), Logger: d.stderr,
 	})
 	d.takeover.RegisterMarker()
 	if err := d.takeover.RegisterCondition(d.land); err != nil {
@@ -622,6 +633,16 @@ func (d *Daemon) recoverSessions(ctx context.Context) {
 func (d *Daemon) recoverTakeOvers(ctx context.Context) {
 	if err := d.takeover.Recover(ctx); err != nil {
 		fmt.Fprintf(d.stderr, "takeover: %v\n", err)
+	}
+}
+
+// recoverNotes hands to their implementer, before the scheduler starts,
+// the notes a daemon that stopped, or a hand-over that failed, left with
+// no session to carry them; a failure is reported and the daemon goes on,
+// since the item's next update and the next start try again.
+func (d *Daemon) recoverNotes(ctx context.Context) {
+	if err := d.notes.Recover(ctx); err != nil {
+		fmt.Fprintf(d.stderr, "notes: %v\n", err)
 	}
 }
 
@@ -865,9 +886,6 @@ func (d *Daemon) Land() *land.Service { return d.land }
 
 // Notes is the service that keeps the notes a person gives an item.
 func (d *Daemon) Notes() *note.Service { return d.notes }
-
-// TakeOver is the service that hands an item to the person.
-func (d *Daemon) TakeOver() *takeover.Service { return d.takeover }
 
 // Notifier runs the notification command, which other packages call with
 // their events.
