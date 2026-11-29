@@ -63,19 +63,28 @@ func refused(number int64, from, to string) error {
 // not one of the eleven included, is ErrTransition. Either changes
 // nothing.
 func (s *Service) Transition(ctx context.Context, number int64, to, reason string) (Item, error) {
-	return s.transition(ctx, number, "", to, reason)
+	return s.transition(ctx, number, "", to, reason, nil)
 }
 
 // TransitionFrom is Transition for an item that is in the state from: an
 // item in another state is ErrTransition and changes nothing, so that a
 // caller that read the item moves it only from the state it read.
 func (s *Service) TransitionFrom(ctx context.Context, number int64, from, to, reason string) (Item, error) {
-	return s.transition(ctx, number, from, to, reason)
+	return s.transition(ctx, number, from, to, reason, nil)
+}
+
+// TransitionWith is TransitionFrom with within called in the move's
+// transaction, once the move is known to be allowed and before it is
+// made: what within writes is kept with the move or not at all, and an
+// error of within is returned and changes nothing. within must not call
+// the event log's Append or Tx; the OnChange hooks run after the commit.
+func (s *Service) TransitionWith(ctx context.Context, number int64, from, to, reason string, within func(tx *event.Tx) error) (Item, error) {
+	return s.transition(ctx, number, from, to, reason, within)
 }
 
 // transition is Transition from the state from, from any state for an
-// empty one.
-func (s *Service) transition(ctx context.Context, number int64, from, to, reason string) (Item, error) {
+// empty one, with within, when not nil, run in its transaction.
+func (s *Service) transition(ctx context.Context, number int64, from, to, reason string, within func(tx *event.Tx) error) (Item, error) {
 	var before, after Item
 	err := s.log.Tx(ctx, func(tx *event.Tx) error {
 		var err error
@@ -87,6 +96,11 @@ func (s *Service) transition(ctx context.Context, number int64, from, to, reason
 		}
 		if !slices.Contains(transitions[before.State], to) {
 			return refused(number, before.State, to)
+		}
+		if within != nil {
+			if err := within(tx); err != nil {
+				return err
+			}
 		}
 		// The update applies to the state the move starts from only, so
 		// that of two moves of one item one goes through even if they were

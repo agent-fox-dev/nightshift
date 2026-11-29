@@ -380,32 +380,45 @@ func (i *Inbox) Answer(ctx context.Context, id int64, a Answer) (Decision, error
 // closed is ErrNotOpen, one that does not exist ErrNotFound, an empty
 // reason ErrInvalid; each changes nothing.
 func (i *Inbox) Close(ctx context.Context, id int64, reason string) (Decision, error) {
+	var d Decision
+	err := i.log.Tx(ctx, func(tx *event.Tx) error {
+		var err error
+		d, err = i.CloseTx(tx, id, reason)
+		return err
+	})
+	if err != nil {
+		return Decision{}, err
+	}
+	return d, nil
+}
+
+// CloseTx is Close in the caller's transaction tx, so that the close is
+// kept only with what the caller changes beside it.
+func (i *Inbox) CloseTx(tx *event.Tx, id int64, reason string) (Decision, error) {
 	if reason == "" {
 		return Decision{}, invalid("decision %d: the reason for closing it is empty", id)
 	}
-	var d Decision
-	err := i.log.Tx(ctx, func(tx *event.Tx) error {
-		cur, err := decision(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		if cur.State != StateOpen {
-			return &failure{is: ErrNotOpen, message: fmt.Sprintf("decision %d is %s, not open", id, cur.State)}
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE decisions SET state = 'closed', closed_reason = ? WHERE id = ? AND state = 'open'`, reason, id); err != nil {
-			return err
-		}
-		if d, err = decision(ctx, tx, id); err != nil {
-			return err
-		}
-		if _, err := i.AppendTx(tx, d.Thread, Entry{Kind: "decision_closed", Text: d.Kind + ": closed: " + reason}); err != nil {
-			return err
-		}
-		ev := eventOf(d)
-		ev.Reason = reason
-		return tx.Append("decision.closed", ev)
-	})
+	ctx := tx.Context()
+	cur, err := decision(ctx, tx, id)
 	if err != nil {
+		return Decision{}, err
+	}
+	if cur.State != StateOpen {
+		return Decision{}, &failure{is: ErrNotOpen, message: fmt.Sprintf("decision %d is %s, not open", id, cur.State)}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE decisions SET state = 'closed', closed_reason = ? WHERE id = ? AND state = 'open'`, reason, id); err != nil {
+		return Decision{}, err
+	}
+	d, err := decision(ctx, tx, id)
+	if err != nil {
+		return Decision{}, err
+	}
+	if _, err := i.AppendTx(tx, d.Thread, Entry{Kind: "decision_closed", Text: d.Kind + ": closed: " + reason}); err != nil {
+		return Decision{}, err
+	}
+	ev := eventOf(d)
+	ev.Reason = reason
+	if err := tx.Append("decision.closed", ev); err != nil {
 		return Decision{}, err
 	}
 	return d, nil

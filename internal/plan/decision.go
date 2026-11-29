@@ -405,7 +405,7 @@ func (s *Service) carryOut(ctx context.Context, it item.Item, p Plan) error {
 		if err := s.prepare(ctx, it.Number); err != nil {
 			return err
 		}
-		return s.sendBack(ctx, it, p.Answer.Comment, true)
+		return s.sendBack(ctx, it, p.Answer.Comment, true, nil)
 	case OptionAbandon:
 		// An abandoned item needs nothing restored: no prepare function.
 		if _, err := s.items.Abandon(ctx, it.Number, reasonAbandoned); err != nil {
@@ -464,7 +464,13 @@ func (s *Service) approved(ctx context.Context, it item.Item, text, reason strin
 // out: the plan holds no answer, no decision and no further evidence, and
 // is re-opened no longer, after change, when not nil, altered it.
 func (s *Service) settled(ctx context.Context, it item.Item, change func(p *Plan) error) error {
-	_, err := s.update(ctx, it, func(_ *event.Tx, p *Plan) error {
+	_, err := s.update(ctx, it, settling(change))
+	return err
+}
+
+// settling is the change of settled, for update or updateTx.
+func settling(change func(p *Plan) error) func(_ *event.Tx, p *Plan) error {
+	return func(_ *event.Tx, p *Plan) error {
 		if change != nil {
 			if err := change(p); err != nil {
 				return err
@@ -473,8 +479,7 @@ func (s *Service) settled(ctx context.Context, it item.Item, change func(p *Plan
 		p.settleDecision()
 		p.Evidence, p.Reopened = nil, false
 		return nil
-	})
-	return err
+	}
 }
 
 // Revise sends the plan of the item n, which is in awaiting_approval, back
@@ -485,9 +490,9 @@ func (s *Service) settled(ctx context.Context, it item.Item, change func(p *Plan
 // its next session is the revision. It is what another part of nightshift
 // calls to the end the answer revise has.
 //
-// The decision is closed before the plan changes: a daemon that stops in
-// between leaves a plan that asks the person again, not a decision whose
-// answer nothing takes. An item in another state is ErrNotAwaiting, a
+// The decisions are closed, the plan changed and the item moved in one
+// transaction: a send back that fails or a daemon that stops in it leaves
+// the decisions open and the plan as it was. An item in another state is ErrNotAwaiting, a
 // blank comment ErrInvalid, an unknown number the item service's error,
 // and a plan whose decision the person has answered, the answer not
 // carried out yet, ErrAnswered; each changes nothing. The decisions are
@@ -534,24 +539,26 @@ func (s *Service) ReviseWith(ctx context.Context, n int64, comment, reason strin
 	if err != nil {
 		return err
 	}
-	for _, d := range open {
-		if d.Kind != DecisionKind {
-			continue
+	return s.sendBack(ctx, it, comment, false, func(tx *event.Tx) error {
+		for _, d := range open {
+			if d.Kind != DecisionKind {
+				continue
+			}
+			// The plan the decision asks about is the plan no longer.
+			_, err := s.inbox.CloseTx(tx, d.ID, reason)
+			switch {
+			case errors.Is(err, inbox.ErrNotOpen):
+				// The person answered it in between.
+				return answered(n)
+			case err != nil && !errors.Is(err, inbox.ErrNotFound):
+				return err
+			}
 		}
-		// The plan the decision asks about is the plan no longer.
-		_, err := s.inbox.Close(ctx, d.ID, reason)
-		switch {
-		case errors.Is(err, inbox.ErrNotOpen):
-			// The person answered it in between.
-			return answered(n)
-		case err != nil && !errors.Is(err, inbox.ErrNotFound):
-			return err
+		if s.sentBack != nil {
+			s.sentBack(n)
 		}
-	}
-	if s.sentBack != nil {
-		s.sentBack(n)
-	}
-	return s.sendBack(ctx, it, comment, false)
+		return nil
+	})
 }
 
 // answered is ErrAnswered for the item n.
@@ -561,22 +568,27 @@ func answered(n int64) error {
 
 // sendBack makes comment a pending finding of the person for the plan of
 // it and moves the item to planning for its revision, the rounds counted
-// from zero and what the reviews before found dropped. carrying says
-// that it carries the plan's stored answer out; otherwise a stored answer
-// is ErrAnswered, and nothing changes.
-func (s *Service) sendBack(ctx context.Context, it item.Item, comment string, carrying bool) error {
-	err := s.settled(ctx, it, func(p *Plan) error {
-		if p.Answer != nil && !carrying {
-			return answered(it.Number)
+// from zero and what the reviews before found dropped, in one transaction
+// with what first, when not nil, writes before the plan changes. carrying
+// says that it carries the plan's stored answer out; otherwise a stored
+// answer is ErrAnswered. An error changes nothing.
+func (s *Service) sendBack(ctx context.Context, it item.Item, comment string, carrying bool, first func(tx *event.Tx) error) error {
+	_, err := s.items.TransitionWith(ctx, it.Number, "", item.StatePlanning, reasonSentBack, func(tx *event.Tx) error {
+		if first != nil {
+			if err := first(tx); err != nil {
+				return err
+			}
 		}
-		p.PersonFindings++
-		p.Pending = append(p.Pending, Finding{ID: fmt.Sprintf("p%d", p.PersonFindings), Source: SourcePerson, Text: comment})
-		p.Findings, p.History, p.Round, p.Phase = nil, nil, 0, PhaseRevise
-		return nil
-	})
-	if err != nil {
+		_, err := updateTx(tx.Context(), tx, it, settling(func(p *Plan) error {
+			if p.Answer != nil && !carrying {
+				return answered(it.Number)
+			}
+			p.PersonFindings++
+			p.Pending = append(p.Pending, Finding{ID: fmt.Sprintf("p%d", p.PersonFindings), Source: SourcePerson, Text: comment})
+			p.Findings, p.History, p.Round, p.Phase = nil, nil, 0, PhaseRevise
+			return nil
+		}))
 		return err
-	}
-	_, err = s.items.Transition(ctx, it.Number, item.StatePlanning, reasonSentBack)
+	})
 	return err
 }
