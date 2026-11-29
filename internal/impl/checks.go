@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 )
 
@@ -76,7 +78,8 @@ func (s *Service) follower(name string) Follower {
 // once the hub took it, it is written to the item's thread and what
 // follows its verdict is done. A report the hub did not take is kept, the
 // error returned, and the report sent again at the item's next step, before
-// anything else. A report that says what the one stored for the version
+// anything else; one the hub refuses for good is kept too, and taken to
+// the person instead of returned (refusal). A report that says what the one stored for the version
 // and the name says is that one: it is not sent twice.
 func (s *Service) ReportCheck(ctx context.Context, n int64, name, status, summary string) error {
 	return s.reportCheck(ctx, n, 0, 0, name, status, summary)
@@ -138,7 +141,8 @@ func (s *Service) SendReports(ctx context.Context, n int64) (int, error) {
 // reporting sends the check reports of the item n the hub has not taken,
 // in the order they were stored, and does what follows the verdict of each
 // one the hub took. It stops at the first the hub does not take, which
-// stays as it is. A report of a change the item no longer has is
+// stays as it is: one the hub may take later is the error, and one it
+// refuses for good is taken to the person (refusal). A report of a change the item no longer has is
 // forgotten: its fork was replaced, and the verdicts of the new change are
 // its own.
 func (s *Service) reporting(ctx context.Context, n int64) error {
@@ -165,7 +169,9 @@ func (s *Service) reporting(ctx context.Context, n int64) error {
 		}
 		if !p.taken {
 			if err := s.hub.ReportCheck(ctx, rec.Workspace, p.Change, p.Name, p.Status, p.Version, p.Summary); err != nil {
-				return err
+				// The report stays stored either way: the answer retry
+				// sends it again.
+				return s.refusal(ctx, n, err)
 			}
 			if err := s.reportTaken(ctx, n, it.Thread, p.Report); err != nil {
 				return err
@@ -181,6 +187,45 @@ func (s *Service) reporting(ctx context.Context, n int64) error {
 		}
 	}
 	return nil
+}
+
+// refused reports whether err is an answer of the hub that asking again
+// does not change: a 4xx other than the ones for a token that is not
+// accepted (401, 403), a request that took too long (408) and too many
+// requests (429).
+func refused(err error) bool {
+	var he *hub.Error
+	if !errors.As(err, &he) || he.Status < 400 || he.Status >= 500 {
+		return false
+	}
+	switch he.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return false
+	}
+	return true
+}
+
+// refusal is what a step of the item n does with the error err of a call
+// to the hub it makes at every pass. An answer that asking again does not
+// change is taken to the person once, as a session_failed decision with
+// the error as its one failure, and the step ends without an error: no
+// step of an item with an open decision is called, so the call is made
+// again only on the answer retry. Where a session_failed decision of the
+// item is open already, the person is asked by it. Any other error is
+// returned, and the call made again at the item's next step (ADR 07).
+func (s *Service) refusal(ctx context.Context, n int64, err error) error {
+	if !refused(err) {
+		return err
+	}
+	open, oerr := s.inbox.OpenDecisions(ctx, n)
+	if oerr != nil {
+		return oerr
+	}
+	if slices.ContainsFunc(open, func(d inbox.Decision) bool { return d.Kind == sched.KindSessionFailed }) {
+		return nil
+	}
+	_, oerr = s.sessions.OpenSessionFailed(ctx, n, StepName, []sched.Failure{{Reason: "the hub refused it: " + err.Error()}})
+	return oerr
 }
 
 // gateReported is what follows the gate's verdict on a version of the

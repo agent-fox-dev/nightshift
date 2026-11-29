@@ -559,7 +559,11 @@ the report, sends it for the change's current version, writes the `check`
 entry once the hub took it, and then calls the follower registered for the
 check's name (`OnReported`); a report the hub did not take stays stored
 and is sent first at the item's next step, so gate and reviewer each run
-once per version. `ReportCheckOn(ctx, item, change, version, …)` does the
+once per version. A report the hub refuses with a 4xx other than `401`,
+`403`, `408` and `429`, as a draft change it refuses to set open, is not
+tried at every step: the step opens a `session_failed` decision with the
+hub's error and returns nil, and the call is made again on the answer
+`retry` (ADR 07). `ReportCheckOn(ctx, item, change, version, …)` does the
 same for a named version and refuses with `impl.ErrStale`, storing and
 sending nothing, when that is not the change's current version any more.
 After `nightshift-gate` `passed` the count of failed
