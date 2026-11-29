@@ -257,22 +257,22 @@ func TestReject_RecordsTheRejectionAndSendsTheCommentBackAsABindingFinding(t *te
 
 func TestAbandon_EndsTheItemAtTheDecision(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{land.KindApproval, "conflict"} {
+	for _, r := range []struct {
+		kind string
+		ask  func(f *fixture, t *testing.T) (int64, inbox.Decision)
+	}{
+		{kind: land.KindApproval, ask: (*fixture).askApproval},
+		{kind: land.KindConflict, ask: (*fixture).askConflict},
+	} {
+		kind := r.kind
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			f := newFixture(t)
-			n, d := f.askApproval(t)
+			n, d := r.ask(f, t)
 			seen := f.countAbandons(n)
-			// The kind conflict is declared with its decision; the handler
-			// of its abandon is the one of approval.
-			handler := f.svc.AbandonHandler()
-			if kind == land.KindApproval {
-				handler = f.impl.handler(t, kind, land.OptionAbandon)
-			} else {
-				d = inbox.Decision{Kind: kind, State: inbox.StateAnswered, Thread: d.Thread, Item: n}
-			}
-			d.Answer = &inbox.Answer{Option: land.OptionAbandon}
+			handler := f.impl.handler(t, kind, land.OptionAbandon)
+			d.State, d.Answer = inbox.StateAnswered, &inbox.Answer{Option: land.OptionAbandon}
 			mark := len(f.hub.Requests())
 
 			if err := handler(ctx, d); err != nil {
@@ -463,22 +463,31 @@ func TestVerdict_FailsTheAnswerWhileTheHubDoesNotTakeIt(t *testing.T) {
 
 func TestApprovalAnswers_WaitForTheResumeOfAPausedItem(t *testing.T) {
 	t.Parallel()
-	for _, r := range []struct{ option, comment string }{
-		{option: land.OptionApprove},
-		{option: land.OptionReject, comment: "Keep the old port"},
-		{option: land.OptionAbandon},
+	for _, r := range []struct {
+		name            string
+		ask             func(f *fixture, t *testing.T) (int64, inbox.Decision)
+		option, comment string
+		// want is what the resume carried out: [verdicts, reworks,
+		// abandons].
+		want [3]int
+	}{
+		{name: "approve", ask: (*fixture).askApproval, option: land.OptionApprove, want: [3]int{1, 0, 0}},
+		{name: "reject", ask: (*fixture).askApproval, option: land.OptionReject, comment: "Keep the old port", want: [3]int{1, 1, 0}},
+		{name: "abandon", ask: (*fixture).askApproval, option: land.OptionAbandon, want: [3]int{0, 0, 1}},
+		{name: "conflict retry", ask: (*fixture).askConflict, option: land.OptionRetry, want: [3]int{0, 1, 0}},
 	} {
-		t.Run(r.option, func(t *testing.T) {
+		t.Run(r.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			f := newFixtureKeepingAnswers(t)
-			n, d := f.askApproval(t)
+			n, d := r.ask(f, t)
 			number := f.change(t, n)
 			seen := f.countAbandons(n)
 			// carried is what came of the answer: the verdicts the hub
-			// holds, the reworks and the abandons.
+			// holds, the reworks and the abandons, since it was asked.
+			asked := len(f.impl.reworks())
 			carried := func() [3]int {
-				return [3]int{len(f.hub.Approvals("demo", number)), len(f.impl.reworks()), int(seen.calls.Load())}
+				return [3]int{len(f.hub.Approvals("demo", number)), len(f.impl.reworks()) - asked, int(seen.calls.Load())}
 			}
 
 			f.sessions.Pause(n)
@@ -501,11 +510,7 @@ func TestApprovalAnswers_WaitForTheResumeOfAPausedItem(t *testing.T) {
 			if err := f.sessions.Resume(ctx, f.get(t, n)); err != nil {
 				t.Fatalf("Resume: %v", err)
 			}
-			want := map[string][3]int{
-				land.OptionApprove: {1, 0, 0},
-				land.OptionReject:  {1, 1, 0},
-				land.OptionAbandon: {0, 0, 1},
-			}[r.option]
+			want := r.want
 			if got := carried(); got != want {
 				t.Errorf("after the resume [verdicts, reworks, abandons] = %v, want %v", got, want)
 			}

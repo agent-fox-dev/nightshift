@@ -23,7 +23,3 @@ func (s *Service) PolicyHandler(option string) inbox.Handler {
 func (s *Service) SetApprovedVersion(ctx context.Context, n int64, version int) error {
 	return s.updateItem(ctx, n, `approved_version = ?`, version)
 }
-
-// AbandonHandler is the service's handler of the answer abandon, which
-// the decisions of the kinds approval and conflict share.
-func (s *Service) AbandonHandler() inbox.Handler { return s.abandon }

@@ -646,6 +646,12 @@ func TestStep_ContinuesALandingAfterARestart(t *testing.T) {
 	if got := f.landing(t, conflicting).Conflicts; got != 2 {
 		t.Errorf("after a second conflict Landing.Conflicts = %d, want 2", got)
 	}
+	if open := f.conflictsOf(t, conflicting); len(open) != 1 {
+		t.Errorf("after a second conflict the open conflict decisions are %+v, want one", open)
+	}
+	if got := len(f.impl.reworks()); got != 0 {
+		t.Errorf("the second conflict started a rework of the new services: %d, want none", got)
+	}
 
 	f.hub.SetLanded("demo", f.change(t, unanswered), landedSHA)
 	f.step(t, unanswered)

@@ -58,6 +58,11 @@ func init() {
 			owner TEXT NOT NULL DEFAULT '',
 			reworked INTEGER NOT NULL DEFAULT 0
 		)`,
+		// Per item: the version of the conflict stored last, and the
+		// conflict decision whose answer retry was carried out last, 0
+		// for none.
+		`ALTER TABLE land_items ADD COLUMN conflict_version INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE land_items ADD COLUMN retried_decision INTEGER NOT NULL DEFAULT 0`,
 	)
 }
 
@@ -66,9 +71,10 @@ func init() {
 // version of a land request sent and not yet answered (0 for none), the
 // commit its change landed as, the failed lands in a row with their
 // reasons and the time before which no land is asked again, the
-// conflicts in a row with the last report, the version the person
-// approved, whether it is a repair, and the time before which the hub is
-// not asked for it after an error.
+// conflicts in a row with the last report and the version it was for,
+// the conflict decision whose answer retry was carried out last, the
+// version the person approved, whether it is a repair, and the time
+// before which the hub is not asked for it after an error.
 type Record struct {
 	Item            int64
 	ReleaseVersion  int
@@ -80,6 +86,8 @@ type Record struct {
 	NextLand        time.Time
 	Conflicts       int
 	LastConflict    *hub.ConflictReport
+	ConflictVersion int
+	RetriedDecision int64
 	ApprovedVersion int
 	Repair          bool
 	HubWaitUntil    time.Time
@@ -92,9 +100,11 @@ func (s *Service) Landing(ctx context.Context, n int64) (Record, error) {
 	var reasons, nextLand, conflict, hubWait string
 	var repair int
 	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT release_version, release_status, land_sent, landed_sha,
-		failed_lands, failure_reasons, next_land_at, conflicts, last_conflict, approved_version, repair, hub_wait_until
+		failed_lands, failure_reasons, next_land_at, conflicts, last_conflict, conflict_version, retried_decision,
+		approved_version, repair, hub_wait_until
 		FROM land_items WHERE item = ?`, n).Scan(&rec.ReleaseVersion, &rec.Release, &rec.LandSent, &rec.LandedSHA,
-		&rec.FailedLands, &reasons, &nextLand, &rec.Conflicts, &conflict, &rec.ApprovedVersion, &repair, &hubWait)
+		&rec.FailedLands, &reasons, &nextLand, &rec.Conflicts, &conflict, &rec.ConflictVersion, &rec.RetriedDecision,
+		&rec.ApprovedVersion, &repair, &hubWait)
 	if errors.Is(err, sql.ErrNoRows) {
 		return rec, nil
 	}

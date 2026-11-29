@@ -229,14 +229,11 @@ func (s *Service) handle(ctx context.Context, it item.Item, rec change.Record, v
 		_, err := s.cfg.Impl.OpenBlocked(ctx, n, blockingRequirements(out.Requirements))
 		return err
 	case out.Kind == KindConflict:
-		report, err := json.Marshal(out.Conflict)
-		if err != nil {
-			return err
+		var report hub.ConflictReport
+		if out.Conflict != nil {
+			report = *out.Conflict
 		}
-		if err := s.updateItem(ctx, n, `land_sent = 0, conflicts = conflicts + 1, last_conflict = ?`, string(report)); err != nil {
-			return err
-		}
-		return s.entry(ctx, it, fmt.Sprintf("land of version %d: conflict in %d files", v, len(out.Conflict.Files)))
+		return s.conflicted(ctx, it, rec, v, report)
 	}
 	// Every other answer needs time or a person: failed, pending on
 	// something else than an approval, blocked by the change itself, or

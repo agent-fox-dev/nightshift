@@ -49,7 +49,10 @@ func (s *Service) RegisterDecisions() error {
 	// through the implementation's, which keeps a paused item's answers.
 	s.cfg.Inbox.OnAnswer(KindPolicy, OptionAdopt, s.adopt)
 	s.cfg.Inbox.OnAnswer(KindPolicy, OptionRecheck, s.recheck)
-	return s.registerApproval()
+	if err := s.registerApproval(); err != nil {
+		return err
+	}
+	return s.registerConflict()
 }
 
 // holdForPolicy holds the workspace slug, whose policy doc does not
