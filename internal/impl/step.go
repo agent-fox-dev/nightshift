@@ -98,7 +98,7 @@ func (s *Service) next(ctx context.Context, it item.Item) (bool, error) {
 	// nothing left for a session to do.
 	if ch.State == hub.ChangeDraft {
 		if ch, err = s.hub.SetChangeState(ctx, rec.Workspace, rec.Change, hub.ChangeOpen); err != nil {
-			return false, err
+			return false, s.refusal(ctx, n, err)
 		}
 	}
 	if v, err := s.version(ctx, n, ch.Number, ch.Version); err != nil {

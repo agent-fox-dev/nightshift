@@ -469,3 +469,33 @@ func TestHandleResult_MakesALinkedDefectOfEachOpenItem(t *testing.T) {
 		})
 	}
 }
+
+func TestStep_TakesARefusalToSetTheChangeOpenToThePersonOnce(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	it := f.planned(t)
+	rec := f.drafted(t, it.Number, implemented(t, greeting.finished()))
+	f.move(t, it.Number, item.StateImplementing)
+	f.hub.SetError(hubtest.RouteSetChange, &hubtest.ErrorAnswer{Status: http.StatusBadRequest, Name: "validation_error", Message: "intent is empty"})
+
+	// The scheduler calls no step of an item with an open decision; a step
+	// called all the same sends nothing.
+	for range 3 {
+		f.step(t, it.Number)
+	}
+
+	if sent := f.hub.Sent(http.MethodPatch, fmt.Sprintf("/changes/%d", rec.Change)); len(sent) != 1 {
+		t.Errorf("the hub was asked %d times to set the change open, want once: its answer will not change", len(sent))
+	}
+	failures, opened := f.sessions.recorded()
+	if len(failures) != 0 || len(opened) != 1 || len(opened[0].reasons) != 1 || !strings.Contains(opened[0].reasons[0], "400 validation_error") {
+		t.Fatalf("the scheduler was given the failures %+v and the decisions %+v, want one decision whose reason names 400 validation_error",
+			failures, opened)
+	}
+	if open := f.decisions(t, it.Number); len(open) != 1 || open[0].Kind != sched.KindSessionFailed {
+		t.Errorf("the item's open decisions are %+v, want one session_failed", open)
+	}
+	if asked := f.sessions.asked(); len(asked) != 0 {
+		t.Errorf("%d sessions were asked for, want none while the change is a draft", len(asked))
+	}
+}

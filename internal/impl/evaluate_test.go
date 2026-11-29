@@ -1013,3 +1013,68 @@ func resolved(t *testing.T, path string) string {
 	}
 	return out
 }
+
+func TestReport_TheHubRefusesIsTakenToThePersonOnce(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		answer *hubtest.ErrorAnswer
+		reason string
+	}{
+		{name: "a summary the hub does not take", reason: "400 validation_error",
+			answer: &hubtest.ErrorAnswer{Status: http.StatusBadRequest, Name: "validation_error", Message: "summary is not valid"}},
+		{name: "a change that was closed", reason: "404 not_found",
+			answer: &hubtest.ErrorAnswer{Status: http.StatusNotFound, Name: "not_found", Message: "no such change"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.gating()
+			f.speca.Print(t, gatetest.Pass(gatePass))
+			it, rec := f.working(t, true)
+			f.hub.SetError(hubtest.RouteReportCheck, tc.answer)
+
+			// The scheduler calls no step of an item with an open decision;
+			// a step called all the same sends nothing.
+			for range 3 {
+				f.step(t, it.Number)
+			}
+
+			if sent := f.hub.Sent(http.MethodPut, "/checks/nightshift-gate"); len(sent) != 1 {
+				t.Errorf("the report was sent %d times, want once: the hub's answer will not change", len(sent))
+			}
+			failures, opened := f.sessions.recorded()
+			if len(failures) != 0 || len(opened) != 1 || len(opened[0].reasons) != 1 || !strings.Contains(opened[0].reasons[0], tc.reason) ||
+				!strings.Contains(opened[0].reasons[0], "nightshift-gate") {
+				t.Fatalf("the scheduler was given the failures %+v and the decisions %+v, want one decision whose reason names nightshift-gate and %s",
+					failures, opened, tc.reason)
+			}
+			open := f.decisions(t, it.Number)
+			if len(open) != 1 || open[0].Kind != sched.KindSessionFailed {
+				t.Fatalf("the item's open decisions are %+v, want one session_failed", open)
+			}
+			if state := f.get(t, it.Number).State; state != item.StateImplementing {
+				t.Errorf("the item is %s while the hub holds no verdict, want implementing", state)
+			}
+
+			// The person had the hub's refusal seen to and asks for the step
+			// again: the stored verdict is sent, and no gate runs for it.
+			f.hub.SetError(hubtest.RouteReportCheck, nil)
+			if _, err := f.inbox.Answer(context.Background(), open[0].ID, inbox.Answer{Option: "retry"}); err != nil {
+				t.Fatalf("answering the decision: %v", err)
+			}
+			f.step(t, it.Number)
+
+			if got, want := f.check(t, rec, "nightshift-gate"), (hubtest.Check{Name: "nightshift-gate", Status: "passed", Version: 2, Summary: gatePass}); got != want {
+				t.Errorf("the hub holds the check %+v, want the stored verdict %+v", got, want)
+			}
+			if got := len(f.speca.Runs(t)); got != 1 {
+				t.Errorf("speca ran %d times, want once", got)
+			}
+			if state := f.get(t, it.Number).State; state != item.StateReviewing {
+				t.Errorf("the item is %s once the hub took the report, want reviewing", state)
+			}
+		})
+	}
+}

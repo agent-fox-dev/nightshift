@@ -94,7 +94,7 @@ func (s *Service) start(ctx context.Context, it item.Item) error {
 		}
 		if ch.State == hub.ChangeDraft {
 			if ch, err = s.hub.SetChangeState(ctx, rec.Workspace, rec.Change, hub.ChangeOpen); err != nil {
-				return err
+				return s.refusal(ctx, it.Number, err)
 			}
 		}
 		version = ch.Version

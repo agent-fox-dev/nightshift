@@ -80,6 +80,19 @@ the code is not read as drift from the package.
 - **The step of an implementing item sets a draft change open** before it
   decides anything from it: a change the accept function opened and could
   not set open would otherwise stay a draft up to landing.
+- **A refusal of the hub that asking again does not change is taken to
+  the person once.** The package names the cases in which a check report
+  is kept and sent again (the hub unreachable, the token not accepted, a
+  5xx) and says nothing of a 4xx. A check report, or the setting open of a
+  draft change, that the hub answers with a 4xx other than `401`, `403`,
+  `408` and `429` opens a `session_failed` decision with the hub's error
+  as its one failure (`impl.Service.refusal`), unless one is open for the
+  item, and the step returns nil. The report stays stored and the change a
+  draft: no step of an item with an open decision is called, so the call
+  is made again only on the answer `retry`, and `abandon` ends the item.
+  `ReportCheck` returns nil for such a report, though the hub does not
+  hold it; what follows its verdict is still done only once the hub took
+  it.
 - **A reviewer's objection with a finding without a text is refused**
   (`finding has no text`), beside the one that names no place: `Rework`
   takes no such finding, so the objection could never be sent back.
@@ -151,10 +164,12 @@ the code is not read as drift from the package.
   `TestGate_SendsAFailedVersionBackAndCountsTheFailuresInARow`,
   `TestGate_ReadsTheOverlapsOfAVersionAtALaterStepWhenTheHubFailedAfterItsGate`,
   `TestAnswer_KeptForAPausedItemIsCarriedOutThoughItsResumeDidNot`,
-  `TestReportCheckOn_RefusesAVersionThatIsNotTheCurrentOneAnyMore` and
-  `TestEvaluation_OpensOneBlockedDecisionForAVersionOnABlockedPath`
+  `TestReportCheckOn_RefusesAVersionThatIsNotTheCurrentOneAnyMore`,
+  `TestEvaluation_OpensOneBlockedDecisionForAVersionOnABlockedPath` and
+  `TestReport_TheHubRefusesIsTakenToThePersonOnce`
   (`internal/impl/evaluate_test.go`);
-  `TestStep_SetsOpenTheDraftChangeOfAnImplementingItem`
+  `TestStep_SetsOpenTheDraftChangeOfAnImplementingItem` and
+  `TestStep_TakesARefusalToSetTheChangeOpenToThePersonOnce`
   (`internal/impl/start_test.go`);
   `TestStep_DoesWhatAnImplementingItemNeedsNext`,
   `TestStep_LinksTheOpenItemsOfASessionAcceptedBeforeTheDaemonStopped`
