@@ -250,46 +250,36 @@ func TestAppend_DropsASubscriberThatStopsReading(t *testing.T) {
 		t.Fatalf("Subscribe: %v", err)
 	}
 	defer stalled.Close()
-	const total = 300
+	const total = event.Buffer + 44
 
-	received := make(chan int, 1)
-	go func() {
-		n := 0
-		for range reading.C {
-			if n++; n == total {
-				break
-			}
-		}
-		received <- n
-	}()
+	// The stalled subscriber reads nothing until every append has returned,
+	// so an append that waited for it would never return. The reading
+	// subscriber takes each event before the next append, so it never falls
+	// behind, however slow the machine.
 	for i := range total {
-		start := time.Now()
-		appendEvent(t, l, "test.flood")
-		if took := time.Since(start); took >= 100*time.Millisecond {
-			t.Errorf("Append %d took %v, want under 100ms", i+1, took)
+		want := appendEvent(t, l, "test.flood").Seq
+		ev, ok := <-reading.C
+		if !ok {
+			t.Fatalf("the reading subscriber was dropped at event %d", i+1)
+		}
+		if ev.Seq != want {
+			t.Fatalf("the reading subscriber received seq %d, want %d", ev.Seq, want)
+		}
+		select {
+		case <-stalled.Done():
+			if i+1 <= event.Buffer {
+				t.Fatalf("the stalled subscriber was dropped at event %d, want at %d", i+1, event.Buffer+1)
+			}
+		default:
+			if i+1 > event.Buffer {
+				t.Fatalf("the stalled subscriber is still open after event %d, want dropped at %d", i+1, event.Buffer+1)
+			}
 		}
 	}
 
-	select {
-	case n := <-received:
-		if n != total {
-			t.Errorf("the reading subscriber received %d events, want %d", n, total)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("the reading subscriber did not receive %d events", total)
-	}
 	waiting := 0
-	for closed := false; !closed; {
-		select {
-		case _, ok := <-stalled.C:
-			if ok {
-				waiting++
-			} else {
-				closed = true
-			}
-		case <-time.After(time.Second):
-			t.Fatalf("the stalled subscriber's channel is still open after %d events", waiting)
-		}
+	for range stalled.C {
+		waiting++
 	}
 	if waiting != event.Buffer {
 		t.Errorf("the stalled subscriber held %d events before it was closed, want %d", waiting, event.Buffer)
