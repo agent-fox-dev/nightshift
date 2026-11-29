@@ -121,7 +121,11 @@ func (s *Service) restoreLock(n int64) func() {
 // RestoreFork replaces the fork of the item n when the hub no longer has
 // it: a fork expires while its item waits on the person. An item without
 // a fork, one that is done or abandoned, and one whose fork the hub still
-// has are left as they are, with nothing written.
+// has are left as they are, with nothing written. The hub answers 404 for
+// a fork it removed and for one the worker may not read, alike; a fork
+// never opens more than its parent, and the worker owns the forks it
+// created, so a 404 is taken for a removal only while the worker can read
+// the parent, and the parent's error is returned otherwise.
 //
 // For an expired fork the item gets a new one, and its change, which the
 // hub abandoned with the fork, continues as a new change with the earlier
@@ -163,6 +167,9 @@ func (s *Service) RestoreFork(ctx context.Context, n int64) error {
 		if _, err := s.hub.Workspace(ctx, rec.Fork); !removed(err) {
 			return err
 		}
+		if _, err := s.hub.Workspace(ctx, rec.Workspace); err != nil {
+			return err
+		}
 		r = restore{fork: rec.Fork, change: rec.Change}
 		if rec.Change != 0 {
 			ch, err := s.hub.Change(ctx, rec.Workspace, rec.Change, hub.IncludeVersions)
@@ -182,7 +189,8 @@ func (s *Service) RestoreFork(ctx context.Context, n int64) error {
 }
 
 // removed reports whether err is the hub's answer for a workspace it does
-// not hold, which is what it answers for a fork it removed.
+// not hold, which is what it answers for a fork it removed, and for a
+// workspace the caller may not read.
 func removed(err error) bool {
 	var he *hub.Error
 	return errors.As(err, &he) && he.Status == http.StatusNotFound
@@ -268,6 +276,13 @@ func (s *Service) restore(ctx context.Context, n int64, r restore) error {
 	return s.endRestore(ctx, n)
 }
 
+// absent reports whether err is the hub's answer for a ref the workspace
+// does not have.
+func absent(err error) bool {
+	var he *hub.Error
+	return errors.As(err, &he) && he.Status == http.StatusNotFound && he.Named("ref_not_found")
+}
+
 // exists reports whether err is the hub's answer for a branch that is
 // there already.
 func exists(err error) bool {
@@ -277,8 +292,14 @@ func exists(err error) bool {
 
 // commitPlan commits the package text kept for the item n to the item's
 // branch on its new fork, which rec names, on top of the fork's default
-// branch: every file that was kept, as it was kept (ADR 06).
+// branch: every file that was kept, as it was kept (ADR 06). The branch
+// is on the new fork only through that commit, so a branch that is there
+// is a commit a call the daemon did not live to record made; the hub
+// would refuse a second one.
 func (s *Service) commitPlan(ctx context.Context, n int64, rec change.Record) error {
+	if _, err := s.hub.Ref(ctx, rec.Fork, rec.Branch); err == nil || !absent(err) {
+		return err
+	}
 	kept, err := s.plans.Kept(ctx, n)
 	if err != nil {
 		return fmt.Errorf("item %d: the plan to restore its fork with: %w", n, err)

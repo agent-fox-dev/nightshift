@@ -148,6 +148,7 @@ func (r *Repository) AddCommit(t testing.TB, files map[string]string, message st
 	if err != nil {
 		t.Fatalf("hubtest: adding a commit: %v", err)
 	}
+	r.hub.moved(r.slug, "push")
 	return sha
 }
 
@@ -160,6 +161,7 @@ func (r *Repository) AddCommitTo(t testing.TB, branch string, files map[string]s
 	if err != nil {
 		t.Fatalf("hubtest: adding a commit to %s: %v", branch, err)
 	}
+	r.hub.moved(r.slug, "push")
 	return sha
 }
 
@@ -274,6 +276,9 @@ func (h *Hub) gitEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	repo.backend.ServeHTTP(&noting{ResponseWriter: w, hub: h, r: r}, r)
+	if push && r.Method == http.MethodPost {
+		h.moved(repo.slug, "push")
+	}
 }
 
 // Push is one git push the hub received.

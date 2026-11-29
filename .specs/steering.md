@@ -157,8 +157,9 @@ grepping for declarations.
       push options; `AddCommitTo` and `BranchHead` on a `*Repository`.
     - **forks, refs and changes**: `POST /api/v1/workspaces/{slug}/forks`
       (the name's format, `409 conflict`, the caller as the fork's owner,
-      the fork's repository a copy of its parent's with a git endpoint of
-      its own), `GET …/scm/refs/{name}` (`404 ref_not_found`), `POST
+      who, like the parent's owner and as in Parley, reads it only while
+      they can read the parent, the fork's repository a copy of its
+      parent's with a git endpoint of its own), `GET …/scm/refs/{name}` (`404 ref_not_found`), `POST
       …/changes` (drafts, `400 source_not_found`, `409 change_exists` with
       `details`) and `POST …/changes/{number}/abandon` (`409
       change_closed`), each scriptable with `SetError(RouteCreateFork |
@@ -182,7 +183,8 @@ grepping for declarations.
       error; `Evaluations(slug)` gives the paths of each request.
     - **a change's versions, checks and diff**: `GET` and `PATCH
       …/changes/{number}` (a version for every head of the source branch,
-      counted when the change is read; `base_sha`, `paths` and `landing`
+      recorded by the push, the commit or the test's `AddCommitTo` that
+      moves it, and by a read for a branch moved in the repository itself; `base_sha`, `paths` and `landing`
       with the requirements the stored policy selects, `block` among
       them; `include=versions,overlaps`), `PUT …/checks/{name}` (one
       result per version and name) and `GET …/diff?format=patch`, each
@@ -192,8 +194,10 @@ grepping for declarations.
       target repository under `refs/parley/changes/<number>/<version>`.
     - **files, refs and commits**: `GET …/scm/file` and `…/scm/tree` (100
       entries a page) at any revision, `POST …/scm/refs` (`409
-      ref_exists`) and `POST …/scm/commits`, with `RouteFile`, `RouteTree`,
-      `RouteCreateRef` and `RouteCommit`.
+      ref_exists`) and `POST …/scm/commits` (`expected_head_sha` for a
+      branch that exists, `409 ref_moved`; `400 empty_commit` unless
+      `allow_empty`), with `RouteFile`, `RouteTree`, `RouteCreateRef` and
+      `RouteCommit`.
     - **a fork's lifetime**: `PATCH /api/v1/workspaces/{fork}` with `ttl`
       (`RouteSetWorkspace`, `Workspace.TTL`), and `ExpireFork(t, slug)`,
       which removes a fork as the hub's expiry does: the fork answers

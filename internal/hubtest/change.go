@@ -158,11 +158,12 @@ func (h *Hub) workspaceAs(w http.ResponseWriter, r *http.Request, scopes ...stri
 	h.mu.Lock()
 	ws, known := h.workspaces[r.PathValue("slug")]
 	var copied Workspace
+	access := ""
 	if known {
-		copied = cloneWorkspace(*ws)
+		copied, access = cloneWorkspace(*ws), h.accessOf(*ws, caller.UserID)
 	}
 	h.mu.Unlock()
-	if !known || (caller.UserID != copied.Owner && copied.Access[caller.UserID] == "") {
+	if !known || access == "" {
 		h.fail(w, r, http.StatusNotFound, "not_found", "no such workspace")
 		return Token{}, Workspace{}, false
 	}
@@ -461,11 +462,43 @@ const versionTime = "2026-11-28T00:00:00Z"
 
 // countVersions gives the change number of the workspace slug a new
 // version when its source branch has another head than its newest
-// version, while it is a draft or open. A push reaches the hub's
-// repositories without passing a handler, and so does a commit a test
-// adds, so the versions are counted when the change is read. It starts no
-// git command.
+// version, while it is a draft or open. Parley records a version in the
+// write that moves the branch, which moved does here; a change is counted
+// again when it is read, for a branch a test moved in the repository
+// itself, as Parley catches up with a branch that moved while it was
+// stopped. It starts no git command.
 func (h *Hub) countVersions(slug string, number int64) {
+	h.recordVersion(slug, number, "push")
+}
+
+// moved records a version, of the kind kind, of every draft or open
+// change whose source branch is a branch of the workspace source that
+// moved: Parley records every head the source branch has, so two pushes
+// between two reads of a change are two versions.
+func (h *Hub) moved(source, kind string) {
+	type held struct {
+		target string
+		number int64
+	}
+	var changes []held
+	h.mu.Lock()
+	for target, cs := range h.changes {
+		for _, c := range cs {
+			if c.Source.WorkspaceSlug == source && (c.State == "draft" || c.State == "open") {
+				changes = append(changes, held{target, c.Number})
+			}
+		}
+	}
+	h.mu.Unlock()
+	for _, c := range changes {
+		h.recordVersion(c.target, c.number, kind)
+	}
+}
+
+// recordVersion gives the change number of the workspace slug a version
+// of the kind kind when its source branch has another head than its
+// newest version, while it is a draft or open.
+func (h *Hub) recordVersion(slug string, number int64, kind string) {
 	h.mu.Lock()
 	c := h.changeOf(slug, number)
 	if c == nil || (c.State != "draft" && c.State != "open") {
@@ -481,7 +514,7 @@ func (h *Hub) countVersions(slug string, number int64) {
 	if head == "" || head == d.versions[len(d.versions)-1].HeadSHA {
 		return
 	}
-	d.versions = append(d.versions, ChangeVersion{Number: len(d.versions) + 1, HeadSHA: head, Kind: "push", CreatedAt: versionTime})
+	d.versions = append(d.versions, ChangeVersion{Number: len(d.versions) + 1, HeadSHA: head, Kind: kind, CreatedAt: versionTime})
 	c.Version, c.HeadSHA = len(d.versions), head
 }
 
