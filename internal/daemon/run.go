@@ -35,6 +35,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/publish"
 	"github.com/agent-fox-dev/nightshift/internal/review"
+	"github.com/agent-fox-dev/nightshift/internal/rule"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
@@ -93,6 +94,9 @@ type Env struct {
 	// PassInterval is how often the scheduler runs a pass when nothing
 	// woke one; zero means sched.DefaultInterval.
 	PassInterval time.Duration
+	// RuleInterval is how often the rules are passed over when nothing
+	// woke a pass; zero means rule.DefaultInterval.
+	RuleInterval time.Duration
 	// Wire, when set, is called at each start once every package is wired,
 	// before the inbox carries out the answers a stopped daemon left and
 	// before the API serves, so that a test registers what a later package
@@ -216,6 +220,7 @@ func Run(args []string, env Env) int {
 	d.startForkPass()
 	d.startLandPass()
 	d.startSyncTries(context.Background())
+	d.startRules()
 	d.stopSessionsAtShutdown()
 	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
@@ -390,7 +395,22 @@ func (d *Daemon) wireWork(st *store.Store, log *event.Log) error {
 	if err := d.wireTakeOver(st, log); err != nil {
 		return fmt.Errorf("takeover: %w", err)
 	}
+	if err := d.wireRules(st, log); err != nil {
+		return fmt.Errorf("rules: %w", err)
+	}
 	return nil
+}
+
+// wireRules builds the service that writes a recorded answer into its
+// workspace's repository as a rule, through sessions of no item the
+// scheduler runs, and declares the rule decision. It is there with or
+// without the steps: a recorded answer is kept whatever runs the items.
+func (d *Daemon) wireRules(st *store.Store, log *event.Log) error {
+	d.rules = rule.New(rule.Config{
+		Store: st, Log: log, Inbox: d.inbox, Hub: d.hub, Sessions: d.sched, Scopes: d.sessions,
+		Interval: d.env.RuleInterval, Clock: d.clock(), Logger: d.stderr,
+	})
+	return d.rules.RegisterDecision()
 }
 
 // wirePlanning builds the services that give an item its fork, its change
@@ -681,6 +701,13 @@ func (d *Daemon) stopSessionsAtShutdown() {
 	})
 }
 
+// startRules runs the passes over the rules, which store the rules of the
+// answers a stopped daemon left and follow the event log from the newest
+// event of the daemon's start, until the shutdown step "rules" stops them,
+// before the step "sessions": a rule's session waiting for its start
+// returns, and one that runs ends as interrupted, which counts nothing.
+func (d *Daemon) startRules() { d.runUntilShutdown("rules", d.rules.Run) }
+
 // startScheduler runs the scheduler's passes, which the API's listener is
 // open for, until the shutdown step "scheduler" stops them; the steps
 // still running are ended and waited for, before the notifier and the
@@ -815,6 +842,7 @@ type Daemon struct {
 	takeover   *takeover.Service
 	health     *health.Service
 	publish    *publish.Service
+	rules      *rule.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer

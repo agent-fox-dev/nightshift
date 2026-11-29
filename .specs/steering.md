@@ -193,11 +193,14 @@ grepping for declarations.
       `Check`, `Checks` and `SetDiff`. A version's head stays in the
       target repository under `refs/parley/changes/<number>/<version>`.
     - **files, refs and commits**: `GET …/scm/file` and `…/scm/tree` (100
-      entries a page) at any revision, `POST …/scm/refs` (`409
+      entries a page) at any revision, `GET …/scm/diff` (`base`, `head`,
+      `mode` `merge_base` or `direct`: the files with their status,
+      counts and patch, no renames; `404 ref_not_found` for a revision
+      the repository lacks), `POST …/scm/refs` (`409
       ref_exists`) and `POST …/scm/commits` (`expected_head_sha` for a
       branch that exists, `409 ref_moved`; `400 empty_commit` unless
-      `allow_empty`), with `RouteFile`, `RouteTree`, `RouteCreateRef` and
-      `RouteCommit`.
+      `allow_empty`), with `RouteFile`, `RouteTree`, `RouteDiff`,
+      `RouteCreateRef` and `RouteCommit`.
     - **a fork's lifetime**: `PATCH /api/v1/workspaces/{fork}` with `ttl`
       (`RouteSetWorkspace`, `Workspace.TTL`), and `ExpireFork(t, slug)`,
       which removes a fork as the hub's expiry does: the fork answers

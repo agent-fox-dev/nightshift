@@ -526,9 +526,16 @@ func (i *Inbox) SetUrgent(ctx context.Context, id int64, urgent bool) error {
 }
 
 // OpenDecisions returns the open decisions in the thread of the work item
-// item, oldest first.
+// item that hold it, oldest first: those of a detached kind are left out.
 func (i *Inbox) OpenDecisions(ctx context.Context, item int64) ([]Decision, error) {
-	return decisions(ctx, i.db, `d.state = 'open' AND t.kind = 'item' AND t.item = ? ORDER BY d.opened_at, d.id`, item)
+	where, args := `d.state = 'open' AND t.kind = 'item' AND t.item = ?`, []any{item}
+	if kinds := i.detached(); len(kinds) > 0 {
+		where += ` AND d.kind NOT IN (?` + strings.Repeat(", ?", len(kinds)-1) + `)`
+		for _, k := range kinds {
+			args = append(args, k)
+		}
+	}
+	return decisions(ctx, i.db, where+` ORDER BY d.opened_at, d.id`, args...)
 }
 
 // openDecisionsOf returns the open decisions of each of the threads ids,

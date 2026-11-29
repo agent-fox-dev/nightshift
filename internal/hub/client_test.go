@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -939,5 +940,49 @@ func TestClient_ReadsTheDiffOfAVersionOfAChange(t *testing.T) {
 	var he *hub.Error
 	if _, _, err := c.ChangeDiff(ctx, "demo", ch.Number, 9); !errors.As(err, &he) || he.Status != http.StatusNotFound {
 		t.Errorf("ChangeDiff of a version the change does not have = %v, want 404", err)
+	}
+}
+
+func TestClient_ReadsTheFilesABranchChangesAgainstItsMergeBase(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	repo := h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+	repo.AddCommitTo(t, "rule", map[string]string{
+		"docs/adr/01-x.md": "# x\n",
+		"README.md":        "# demo\n\nThe fake hub's repository.\nOne line more.\n",
+	}, "Write the rule")
+	// What main gained since the branch left it is not the branch's.
+	repo.AddCommit(t, map[string]string{"later.go": "package main\n"}, "Later")
+
+	diff, err := c.Diff(ctx, "demo", "main", "rule")
+	if err != nil {
+		t.Fatalf("Diff: %v", err)
+	}
+	var got []string
+	for _, f := range diff.Files {
+		got = append(got, fmt.Sprintf("%s %s +%d -%d", f.Path, f.Status, f.Insertions, f.Deletions))
+	}
+	want := []string{"README.md modified +1 -0", "docs/adr/01-x.md added +1 -0"}
+	if !slices.Equal(got, want) {
+		t.Errorf("Diff files = %q, want %q", got, want)
+	}
+	if len(diff.Files) == 2 && (!strings.HasPrefix(diff.Files[1].Patch, "@@") || !strings.Contains(diff.Files[1].Patch, "\n+# x")) {
+		t.Errorf("the patch of the added file = %q, want its hunk adding # x", diff.Files[1].Patch)
+	}
+	if diff.HeadSHA != repo.BranchHead(t, "rule") || diff.MergeBaseSHA == "" || diff.MergeBaseSHA == diff.BaseSHA {
+		t.Errorf("Diff heads = base %s, head %s, merge base %s; want the branch's head and the commit it left main at",
+			diff.BaseSHA, diff.HeadSHA, diff.MergeBaseSHA)
+	}
+	if q, _ := url.ParseQuery(h.LastSent(t, http.MethodGet, "/scm/diff").Query); q.Get("mode") != "merge_base" ||
+		q.Get("base") != "main" || q.Get("head") != "rule" {
+		t.Errorf("the diff was asked with %q, want base main, head rule and the mode merge_base", q.Encode())
+	}
+
+	var he *hub.Error
+	if _, err := c.Diff(ctx, "demo", "main", "nosuch"); !errors.As(err, &he) || he.Status != http.StatusNotFound || !he.Named("ref_not_found") {
+		t.Errorf("Diff of a branch the workspace lacks = %v, want 404 ref_not_found", err)
 	}
 }

@@ -54,7 +54,7 @@ func reviewTools() []string {
 // helper's review mode over it as the session user.
 func (r *run) review(ctx context.Context) (outcome, reason string) {
 	s := r.s
-	dir := filepath.Join(s.itemDir(r.spec.Item), "review", r.id)
+	dir := filepath.Join(r.dir(), "review", r.id)
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), endTimeout)
 		defer cancel()

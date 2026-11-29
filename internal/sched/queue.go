@@ -37,11 +37,14 @@ var ErrNotStarted = errors.New("the session was not started")
 // scheduler was stopped.
 var ErrStopped = errors.New("the scheduler has stopped")
 
-// The ranks of the start order, first to last.
+// The ranks of the start order, first to last. A session of a scope,
+// which belongs to no item, comes after the ready items' in the order it
+// was asked.
 const (
 	rankRepair = iota
 	rankWorking
 	rankReady
+	rankScope
 	rankOther
 )
 
@@ -76,6 +79,8 @@ func (r *request) before(o *request) bool {
 // place sets r's rank and key from its class and its item it.
 func (r *request) place(it item.Item, known bool) {
 	switch {
+	case r.scoped():
+		r.rank, r.key = rankScope, r.asked
 	case r.Class == ClassRepair:
 		r.rank, r.key = rankRepair, r.asked
 	case !known:
@@ -89,13 +94,20 @@ func (r *request) place(it item.Item, known bool) {
 	}
 }
 
+// scoped reports whether r is a session of a scope, which belongs to no
+// item.
+func (r *request) scoped() bool { return r.Scope.Key != "" }
+
 // startCheck asks whether r may start now. A non-empty wait holds it with
 // that reason; a non-nil fail ends it with that error instead.
 type startCheck func(ctx context.Context, r *request, it item.Item) (wait string, fail error)
 
 // RunSession asks for the session req, waits for its turn, runs it and
 // returns how it ended; a failed or completed session counts for its
-// item's step. A request whose ctx ends before it started returns ctx's
+// item's step. A session of a scope, which belongs to no item, waits only
+// for a place, the hub, its workspace's pause flag and daily limit; no
+// start guard is asked about it, it counts no failure and opens no
+// decision, and its tokens count toward its workspace's day. A request whose ctx ends before it started returns ctx's
 // error and takes no place. An implementer or reviewer session of an item
 // at its limit of sessions is not started: RunSession returns
 // ErrNotStarted, and a session_limit decision asks the person. A request
@@ -109,9 +121,12 @@ func (s *Scheduler) RunSession(ctx context.Context, req Request) (session.RunRes
 	if err := s.refused(req.Item); err != nil {
 		return session.RunResult{}, err
 	}
-	reserved, err := s.checkSessionLimit(ctx, req.Spec)
-	if err != nil {
-		return session.RunResult{}, err
+	reserved := false
+	if req.Scope.Key == "" {
+		var err error
+		if reserved, err = s.checkSessionLimit(ctx, req.Spec); err != nil {
+			return session.RunResult{}, err
+		}
 	}
 	// The request's turn at its item's limit is given back once its
 	// session is counted in the history, or will never be.
@@ -179,7 +194,9 @@ func (s *Scheduler) RunSession(ctx context.Context, req Request) (session.RunRes
 	if err != nil {
 		return res, err
 	}
-	s.count(req.Spec, res)
+	if req.Scope.Key == "" {
+		s.count(req.Spec, res)
+	}
 	return res, nil
 }
 
@@ -229,13 +246,16 @@ func (s *Scheduler) startRequests(ctx context.Context, items map[int64]item.Item
 		return 1
 	})
 	free := s.c.MaxParallel - s.running
-	checks := s.checks()
+	checks, scopeChecks := s.checks(), s.scopeChecks()
 	s.mu.Unlock()
 
 	for _, r := range waiting {
 		var it item.Item
 		wait, fail := ReasonHub, error(nil)
-		if available {
+		switch {
+		case available && r.scoped():
+			it, wait, fail = s.checkScope(ctx, r, scopeChecks)
+		case available:
 			it, wait, fail = s.check(ctx, r, checks)
 		}
 		if ctx.Err() != nil {
@@ -292,6 +312,25 @@ func (s *Scheduler) check(ctx context.Context, r *request, checks []startCheck) 
 		}
 	}
 	return it, wait, fail
+}
+
+// checkScope asks checks about the scoped request r, in order, up to the
+// first that holds or refuses it, with an item of no number in the
+// scope's workspace in the stead of the item it does not have.
+func (s *Scheduler) checkScope(ctx context.Context, r *request, checks []startCheck) (it item.Item, wait string, fail error) {
+	it = item.Item{Workspace: r.Scope.Workspace}
+	for _, check := range checks {
+		if wait, fail = check(ctx, r, it); wait != "" || fail != nil {
+			break
+		}
+	}
+	return it, wait, fail
+}
+
+// scopeChecks are the start checks of a session of a scope: its
+// workspace's pause flag and daily limit.
+func (s *Scheduler) scopeChecks() []startCheck {
+	return []startCheck{s.pausedCheck, s.dailyLimitCheck}
 }
 
 // checks are the start checks a request passes before it takes a place,

@@ -124,3 +124,40 @@ func (c *Client) Commit(ctx context.Context, slug, branch, baseRef, message stri
 	}
 	return nil
 }
+
+// DiffFile is one file a diff of two revisions changes.
+type DiffFile struct {
+	Path    string `json:"path"`
+	OldPath string `json:"old_path"`
+	// Status is added, modified, deleted, renamed, copied or
+	// type_changed.
+	Status     string `json:"status"`
+	Insertions int    `json:"insertions"`
+	Deletions  int    `json:"deletions"`
+	Binary     bool   `json:"binary"`
+	// Patch is the file's hunks.
+	Patch string `json:"patch"`
+}
+
+// Diff is what the hub answers for the diff of two revisions.
+type Diff struct {
+	BaseSHA      string     `json:"base_sha"`
+	HeadSHA      string     `json:"head_sha"`
+	MergeBaseSHA string     `json:"merge_base_sha"`
+	Files        []DiffFile `json:"files"`
+	Truncated    bool       `json:"truncated"`
+}
+
+// Diff reads the files the revision head of the workspace slug changes
+// against its merge base with the revision base, each with its patch,
+// with the worker credential: what a branch adds to the branch it left,
+// whatever the latter gained since. A revision the workspace lacks answers
+// 404 ref_not_found.
+func (c *Client) Diff(ctx context.Context, slug, base, head string) (Diff, error) {
+	query := url.Values{"base": {base}, "head": {head}, "mode": {"merge_base"}}
+	var d Diff
+	if err := c.call(ctx, http.MethodGet, workspacePath(slug)+"/scm/diff?"+query.Encode(), &d); err != nil {
+		return Diff{}, fmt.Errorf("reading the diff of %s against %s of %s: %w", head, base, slug, err)
+	}
+	return d, nil
+}

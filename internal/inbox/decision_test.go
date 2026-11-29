@@ -554,3 +554,45 @@ func TestOpen_GoesOnWhenTheNotifyCommandFails(t *testing.T) {
 		t.Errorf("the log holds %q, want %q", got, want)
 	}
 }
+
+func TestOpenDecisions_LeavesOutTheDecisionsOfADetachedKind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.declareTest(t)
+	if err := f.inbox.RegisterKind(inbox.Kind{Name: "aside", Detached: true, Options: []inbox.Option{{Key: "ok", Does: "takes it"}}}); err != nil {
+		t.Fatal(err)
+	}
+	th := f.itemThread(t, 7)
+	held := f.open(t, th.ID, "Go on?")
+	aside, err := f.inbox.Open(ctx, inbox.OpenRequest{Kind: "aside", Thread: th.ID, Question: "Keep this?", Recommended: "ok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	open, err := f.inbox.OpenDecisions(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 1 || open[0].ID != held.ID {
+		t.Errorf("OpenDecisions(7) = %+v, want only decision %d of the kind that holds the item", open, held.ID)
+	}
+	if k, ok := f.inbox.Kind("aside"); !ok || !k.Detached {
+		t.Errorf("Kind(aside) = %+v, %v; want it declared detached", k, ok)
+	}
+	// The detached decision is still the person's to answer.
+	page, err := f.inbox.Decisions(ctx, inbox.DecisionQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []int64
+	for _, d := range page.Decisions {
+		listed = append(listed, d.ID)
+	}
+	if !slices.Equal(listed, []int64{held.ID, aside.ID}) {
+		t.Errorf("Decisions = %v, want both open decisions %v", listed, []int64{held.ID, aside.ID})
+	}
+	if d := f.decision(t, aside.ID); d.State != inbox.StateOpen || d.Kind != "aside" {
+		t.Errorf("Decision(%d) = %+v, want the open decision", aside.ID, d)
+	}
+}

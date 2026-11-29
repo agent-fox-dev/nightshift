@@ -20,6 +20,7 @@ const (
 	RouteTree      = "GET /api/v1/workspaces/{slug}/scm/tree"
 	RouteCreateRef = "POST /api/v1/workspaces/{slug}/scm/refs"
 	RouteCommit    = "POST /api/v1/workspaces/{slug}/scm/commits"
+	RouteDiff      = "GET /api/v1/workspaces/{slug}/scm/diff"
 )
 
 // commitID is the form of a full commit id.
@@ -300,4 +301,128 @@ func unchanged(gitDir, sha string, files map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// diffStatus is the status Parley names for each status letter of git.
+var diffStatus = map[string]string{"A": "added", "M": "modified", "D": "deleted", "T": "type_changed"}
+
+// getDiff answers the files the revision head changes against base, as
+// Parley does: against the merge base of the two (mode merge_base, the
+// default) or against base itself (mode direct), each with its status, its
+// counts and its patch, the hunks of git's diff with three lines of
+// context. A revision the repository lacks is 404 ref_not_found. Renames
+// are not detected: a moved file is a deletion and an addition.
+func (h *Hub) getDiff(w http.ResponseWriter, r *http.Request) {
+	_, ws, ok := h.workspaceAs(w, r, "git:read", "git:write")
+	if !ok || h.scripted(w, r, RouteDiff) {
+		return
+	}
+	query := r.URL.Query()
+	base, head, mode := query.Get("base"), query.Get("head"), query.Get("mode")
+	switch {
+	case base == "" || head == "":
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "base and head are required")
+		return
+	case mode != "" && mode != "merge_base" && mode != "direct":
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "mode must be merge_base or direct")
+		return
+	}
+	repo := h.Repository(ws.OrgSlug, ws.Slug)
+	if repo == nil {
+		h.fail(w, r, http.StatusNotFound, "ref_not_found", "the workspace has no repository")
+		return
+	}
+	dir := repo.Dir()
+	resolve := func(rev string) (string, bool) {
+		if strings.HasPrefix(rev, "-") || strings.ContainsAny(rev, ": ") {
+			return "", false
+		}
+		sha, err := gitBytes(dir, "rev-parse", "-q", "--verify", rev+"^{commit}")
+		return strings.TrimSpace(string(sha)), err == nil
+	}
+	baseSHA, okBase := resolve(base)
+	headSHA, okHead := resolve(head)
+	if !okBase || !okHead {
+		missing := base
+		if okBase {
+			missing = head
+		}
+		h.fail(w, r, http.StatusNotFound, "ref_not_found", "no such revision: "+missing)
+		return
+	}
+	from := baseSHA
+	if mode != "direct" {
+		out, err := gitBytes(dir, "merge-base", baseSHA, headSHA)
+		if err != nil {
+			h.fail(w, r, http.StatusUnprocessableEntity, "no_merge_base", "the revisions have no common ancestor")
+			return
+		}
+		from = strings.TrimSpace(string(out))
+	}
+	files, err := diffFiles(dir, from, headSHA)
+	if err != nil {
+		h.fail(w, r, http.StatusInternalServerError, "internal", "reading the diff: "+err.Error())
+		return
+	}
+	insertions, deletions := 0, 0
+	for _, f := range files {
+		insertions += f["insertions"].(int)
+		deletions += f["deletions"].(int)
+	}
+	h.answer(w, r, http.StatusOK, "", map[string]any{
+		"base_sha": baseSHA, "head_sha": headSHA, "merge_base_sha": from, "files": files,
+		"stats": map[string]any{"files": len(files), "insertions": insertions, "deletions": deletions}, "truncated": false,
+	})
+}
+
+// diffFiles is the file changes of the repository in dir from the commit
+// from to the commit to, in the order of their paths.
+func diffFiles(dir, from, to string) ([]map[string]any, error) {
+	statuses, err := gitBytes(dir, "diff", "--no-renames", "--name-status", "-z", from, to)
+	if err != nil {
+		return nil, err
+	}
+	counts, err := gitBytes(dir, "diff", "--no-renames", "--numstat", "-z", from, to)
+	if err != nil {
+		return nil, err
+	}
+	type count struct {
+		insertions, deletions int
+		binary                bool
+	}
+	byPath := map[string]count{}
+	for _, record := range strings.Split(strings.TrimSuffix(string(counts), "\x00"), "\x00") {
+		fields := strings.SplitN(record, "\t", 3)
+		if len(fields) != 3 {
+			continue
+		}
+		ins, errIns := strconv.Atoi(fields[0])
+		del, errDel := strconv.Atoi(fields[1])
+		byPath[fields[2]] = count{insertions: ins, deletions: del, binary: errIns != nil || errDel != nil}
+	}
+	files := []map[string]any{}
+	parts := strings.Split(strings.TrimSuffix(string(statuses), "\x00"), "\x00")
+	for i := 0; i+1 < len(parts); i += 2 {
+		letter, name := parts[i], parts[i+1]
+		patch, err := gitBytes(dir, "diff", "--no-renames", from, to, "--", name)
+		if err != nil {
+			return nil, err
+		}
+		hunks := string(patch)
+		if at := strings.Index(hunks, "\n@@"); at >= 0 {
+			hunks = hunks[at+1:]
+		} else {
+			hunks = ""
+		}
+		c := byPath[name]
+		status := diffStatus[letter[:1]]
+		if status == "" {
+			status = "modified"
+		}
+		files = append(files, map[string]any{
+			"path": name, "old_path": name, "status": status, "insertions": c.insertions, "deletions": c.deletions,
+			"binary": c.binary, "patch": hunks,
+		})
+	}
+	return files, nil
 }

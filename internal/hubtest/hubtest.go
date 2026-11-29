@@ -227,6 +227,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteTree, h.getTree)
 	mux.HandleFunc(RouteCreateRef, h.createRef)
 	mux.HandleFunc(RouteCommit, h.createCommit)
+	mux.HandleFunc(RouteDiff, h.getDiff)
 	mux.HandleFunc(RouteSetWorkspace, h.setWorkspace)
 	mux.HandleFunc(RoutePush, h.pushBranch)
 	mux.HandleFunc("/git/", h.gitEndpoint)

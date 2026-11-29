@@ -20,13 +20,14 @@ import (
 // shutdown had no time to send go out with them.
 func (s *Service) Recover(ctx context.Context) error {
 	type left struct {
-		id, workspace, role, model, step string
-		item, started                    int64
-		tokenID                          *string
-		u                                Usage
+		id, workspace, role, model, step, scope string
+		item, started, thread                   int64
+		tokenID                                 *string
+		u                                       Usage
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, item, workspace, role, model, step, hub_token_id, started_at,
-		input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens FROM sessions WHERE status = 'running' ORDER BY started_at, rowid`)
+		input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, thread, scope
+		FROM sessions WHERE status = 'running' ORDER BY started_at, rowid`)
 	if err != nil {
 		return fmt.Errorf("the running sessions: %w", err)
 	}
@@ -34,7 +35,7 @@ func (s *Service) Recover(ctx context.Context) error {
 	for rows.Next() {
 		var l left
 		if err := rows.Scan(&l.id, &l.item, &l.workspace, &l.role, &l.model, &l.step, &l.tokenID, &l.started,
-			&l.u.InputTokens, &l.u.OutputTokens, &l.u.CacheCreationTokens, &l.u.CacheReadTokens); err != nil {
+			&l.u.InputTokens, &l.u.OutputTokens, &l.u.CacheCreationTokens, &l.u.CacheReadTokens, &l.thread, &l.scope); err != nil {
 			rows.Close()
 			return fmt.Errorf("the running sessions: %w", err)
 		}
@@ -54,9 +55,13 @@ func (s *Service) Recover(ctx context.Context) error {
 		if l.tokenID != nil && *l.tokenID != "" {
 			reports = append(reports, report{Kind: "revoke", TokenID: *l.tokenID})
 		}
-		thread := int64(0)
-		if it, err := s.d.Items.Get(ctx, l.item); err == nil {
-			thread = it.Thread
+		// A scope's session keeps its thread; an item's is the item's.
+		thread := l.thread
+		if l.scope == "" {
+			thread = 0
+			if it, err := s.d.Items.Get(ctx, l.item); err == nil {
+				thread = it.Thread
+			}
 		}
 		err := s.d.Log.Tx(ctx, func(tx *event.Tx) error {
 			res, err := tx.ExecContext(tx.Context(), `UPDATE sessions SET status = 'interrupted', reason = ?, ended_at = ?

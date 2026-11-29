@@ -677,3 +677,136 @@ func TestStop_FailsTheRequestsAndEndsTheSessions(t *testing.T) {
 		t.Errorf("sessions started for the items %v, want none but the one before the stop", got)
 	}
 }
+
+func TestRunSession_RunsAScopedRequestOnTheTermsOfItsWorkspace(t *testing.T) {
+	t.Parallel()
+	// Each row runs with one place for a session, the daily limits lim and
+	// an implementing item of demo whose session holds the place.
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T, ctx context.Context, f *fixture, lim *limits)
+	}{
+		{"it starts after the request of a ready item", func(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
+			f.clock.Set(at(1))
+			f.askScope(t, ctx, "demo", "rule-1")
+			ready := f.in(t, "ready")
+			f.clock.Set(at(2))
+			f.ask(t, ctx, ready.Number, sched.ClassItem)
+			f.runner.endSession(t, 0)
+			f.passUntil(t, "the second session starts", func() bool { return len(f.runner.started()) == 2 })
+			f.runner.endSession(t, 1)
+			f.passUntil(t, "the third session starts", func() bool { return len(f.runner.started()) == 3 })
+			if got := f.runner.startedAs()[1:]; !slices.Equal(got, []string{fmt.Sprintf("item %d", ready.Number), "scope rule-1"}) {
+				t.Errorf("the sessions started for %q, want the ready item's before the scope's", got)
+			}
+		}},
+		{"two scoped requests start in the order asked", func(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
+			f.clock.Set(at(1))
+			f.askScope(t, ctx, "demo", "rule-2")
+			f.clock.Set(at(2))
+			f.askScope(t, ctx, "demo", "rule-1")
+			f.runner.endSession(t, 0)
+			f.passUntil(t, "the second session starts", func() bool { return len(f.runner.started()) == 2 })
+			f.runner.endSession(t, 1)
+			f.passUntil(t, "the third session starts", func() bool { return len(f.runner.started()) == 3 })
+			if got := f.runner.startedAs()[1:]; !slices.Equal(got, []string{"scope rule-2", "scope rule-1"}) {
+				t.Errorf("the sessions started for %q, want the scope asked first first", got)
+			}
+		}},
+		{"the pause of its workspace holds it until the resume", func(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
+			if _, err := f.sched.PauseWorkspace(ctx, "demo"); err != nil {
+				t.Fatal(err)
+			}
+			f.askScope(t, ctx, "demo", "rule-1")
+			f.held(t, ctx)
+			if _, err := f.sched.ResumeWorkspace(ctx, "demo"); err != nil {
+				t.Fatal(err)
+			}
+			f.passUntil(t, "the scope's session starts after the resume", func() bool { return slices.Contains(f.runner.startedAs(), "scope rule-1") })
+		}},
+		{"its workspace's daily limit holds it", func(t *testing.T, ctx context.Context, f *fixture, lim *limits) {
+			lim.set("demo", 1000)
+			f.observe("demo", 1000)
+			f.askScope(t, ctx, "demo", "rule-1")
+			f.held(t, ctx)
+			lim.set("demo", 2000)
+			f.passUntil(t, "the scope's session starts below the limit", func() bool { return slices.Contains(f.runner.startedAs(), "scope rule-1") })
+		}},
+		{"a hub that is not available holds it", func(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
+			f.hub.unavailable.Store(true)
+			f.askScope(t, ctx, "demo", "rule-1")
+			f.held(t, ctx)
+			f.hub.unavailable.Store(false)
+			f.passUntil(t, "the scope's session starts once the hub is back", func() bool { return slices.Contains(f.runner.startedAs(), "scope rule-1") })
+		}},
+		{"no start guard is asked about it", func(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
+			f.sched.RegisterGuard("dependency", func(context.Context, item.Item) (bool, string, error) {
+				return false, "refuses every item", nil
+			})
+			f.askScope(t, ctx, "demo", "rule-1")
+			f.runner.endSession(t, 0)
+			f.passUntil(t, "the scope's session starts", func() bool { return slices.Contains(f.runner.startedAs(), "scope rule-1") })
+		}},
+		{"its failures are not counted", func(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
+			f.runner.mu.Lock()
+			f.runner.script = []session.RunResult{{Outcome: session.Failed, Reason: "stalled"}, {Outcome: session.Failed, Reason: "stalled"}}
+			f.runner.mu.Unlock()
+			f.runner.endSession(t, 0)
+			for range 2 {
+				if err := f.returns(t, "the scope's session returns", f.askScope(t, ctx, "demo", "rule-1")); err != nil {
+					t.Fatalf("RunSession: %v", err)
+				}
+			}
+			if got := f.sched.Failures(0, "rule"); got != 0 {
+				t.Errorf("the scheduler counts %d failures of the scope's step, want none", got)
+			}
+			page, err := f.inbox.Decisions(ctx, inbox.DecisionQuery{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Decisions) != 0 {
+				t.Errorf("open decisions = %+v, want none", page.Decisions)
+			}
+		}},
+		{"its tokens count toward its workspace's day", func(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
+			f.runner.observe = f.sched.ObserveUsage
+			before := f.sched.TokensToday("demo")
+			f.runner.mu.Lock()
+			f.runner.script = []session.RunResult{{Outcome: session.Completed, Tokens: 500}}
+			f.runner.mu.Unlock()
+			f.runner.endSession(t, 0)
+			if err := f.returns(t, "the scope's session returns", f.askScope(t, ctx, "demo", "rule-1")); err != nil {
+				t.Fatalf("RunSession: %v", err)
+			}
+			if got := f.sched.TokensToday("demo") - before; got != 500 {
+				t.Errorf("TokensToday(demo) grew by %d, want the scope's 500", got)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			lim := &limits{}
+			f := newFixture(t, 1, func(c *sched.Config) { c.Workspaces = lim })
+			busy := f.in(t, "implementing")
+			f.ask(t, ctx, busy.Number, sched.ClassItem)
+			f.passUntil(t, "the busy item's session starts", func() bool { return len(f.runner.started()) == 1 })
+			tc.run(t, ctx, f, lim)
+		})
+	}
+}
+
+// held ends the session that holds the one place, runs passes and checks
+// that no other session started.
+func (f *fixture) held(t *testing.T, ctx context.Context) {
+	t.Helper()
+	f.runner.endSession(t, 0)
+	waitFor(t, "the busy item's session ends", func() bool { return f.runner.idle() })
+	for range 3 {
+		f.sched.Pass(ctx)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got := f.runner.startedAs(); len(got) != 1 {
+		t.Fatalf("the sessions started for %q, want the scope's held", got)
+	}
+}

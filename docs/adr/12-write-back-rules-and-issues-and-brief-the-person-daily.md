@@ -1,0 +1,64 @@
+# 12. Write back rules and issues and brief the person daily
+
+## Status
+
+Accepted, 2026-11-29, with the rules written from recorded answers.
+
+## Context
+
+A decision the person answers with `record` is written into its
+workspace's repository as a rule (`internal/rule`): a planner session that
+belongs to no item writes it on a fork of its own, the change it pushed is
+checked against the rule's target and proposed to the person with a
+decision of the kind `rule`, and the approved change lands, is verified
+and is pushed to origin like any other. The rule is no work item, so two
+things the code offers for items had to be made to fit it: the push to
+origin, which `internal/publish` asks only for an item or an answered
+`origin` decision, and the decisions of an item's thread, all of which
+held the item until now. In both the code does something the package said
+otherwise or left open. This record names them, so that the code is not
+read as drift from the package.
+
+## Decision
+
+1. **`publish.Service.PushTip` pushes only a verified head.** ADR 10 holds
+   that the push publishes only a head the health command passed on: the
+   hub pushes the head of the default branch, whatever it is, and an item
+   that landed after the rule would otherwise reach origin unverified.
+   So `PushTip(ctx, slug)` takes publish's lock of the workspace and,
+   besides the package's refusals (`workspace red`, `workspace held`,
+   `tip pending`, `hub unavailable`), refuses without a request to the hub
+   while an item of the workspace is `verifying` (`item verifying`) and
+   when the hub's head of the default branch is not a commit
+   `Health.Verified` knows (`head <sha> not verified`). It never runs the
+   health command itself, opens no decision, changes no state, writes no
+   entry, counts no failed push and tries nothing again; a push the hub
+   answers with an error returns that error, and only `pushed` and
+   `up_to_date` return true (`internal/publish/push.go`,
+   `TestPushTip_PushesTheDefaultBranchOnceAndOnlyAVerifiedHeadOfAWorkspaceThatMayPublish`).
+
+2. **A decision of a detached kind holds nothing of its item.** The rule
+   decision is opened in the thread of the decision it came from, which
+   can be an item's, and says it blocks nothing. But
+   `inbox.OpenDecisions(ctx, item)` is what the item's `WaitingOn` is read
+   from, which the scheduler holds an item's sessions on, and what an
+   abandon, a note that withdraws a landing and a give-back close as
+   "every open decision of the item". So `inbox.Kind` has the member
+   `Detached`, and `OpenDecisions` leaves out the decisions of a kind
+   declared detached; the kind `rule` is (`internal/inbox/registry.go`,
+   `internal/inbox/decision.go`,
+   `TestOpenDecisions_LeavesOutTheDecisionsOfADetachedKind`). The person's
+   lists, `Decisions` (`GET /api/v1/decisions`), `Decision` and a thread's
+   open decisions, show such a decision as any other.
+
+## Consequences
+
+- A rule whose commit landed while another item of its workspace is being
+  verified, or behind a head no health command passed on yet, is not
+  pushed by `PushTip`: its push waits for the next `PublishStep` of an
+  item, which pushes the same branch once its head is verified.
+- No item waits on a rule decision, and no change of an item's state
+  closes one: a rule decision is answered or left open by the person
+  alone.
+- A kind declared detached is the kind's own business; a package that
+  declares one says why its decisions hold nothing of the item.

@@ -161,6 +161,9 @@ func (r *fakeRunner) Run(ctx context.Context, spec session.Spec) (session.RunRes
 		r.script = r.script[1:]
 	}
 	observe, ws := r.observe, r.workspaces[spec.Item]
+	if spec.Scope.Key != "" {
+		ws = spec.Scope.Workspace
+	}
 	r.mu.Unlock()
 	var res session.RunResult
 	if scripted != nil && scripted.Outcome != "" {
@@ -238,6 +241,21 @@ func (r *fakeRunner) started() []int64 {
 	out := make([]int64, len(r.sessions))
 	for i, s := range r.sessions {
 		out[i] = s.spec.Item
+	}
+	return out
+}
+
+// startedAs is what each session the runner was called for belongs to,
+// in order: "item <n>", or "scope <key>" for a session of a scope.
+func (r *fakeRunner) startedAs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, len(r.sessions))
+	for i, s := range r.sessions {
+		out[i] = fmt.Sprintf("item %d", s.spec.Item)
+		if s.spec.Scope.Key != "" {
+			out[i] = "scope " + s.spec.Scope.Key
+		}
 	}
 	return out
 }
@@ -489,6 +507,22 @@ func (f *fixture) ask(t *testing.T, ctx context.Context, n int64, class sched.Cl
 		errc <- err
 	}()
 	waitFor(t, fmt.Sprintf("the request of item %d is queued", n), func() bool { return f.sched.Queued() == queued+1 })
+	return errc
+}
+
+// askScope asks for a planner session of the scope key of the workspace
+// slug, which belongs to no item, as ask does for an item's.
+func (f *fixture) askScope(t *testing.T, ctx context.Context, slug, key string) <-chan error {
+	t.Helper()
+	queued := f.sched.Queued()
+	errc := make(chan error, 1)
+	go func() {
+		_, err := f.sched.RunSession(ctx, sched.Request{Spec: session.Spec{
+			Role: session.RolePlanner, Step: "rule", Scope: session.Scope{Workspace: slug, Thread: 1, Key: key},
+		}})
+		errc <- err
+	}()
+	waitFor(t, fmt.Sprintf("the request of the scope %s is queued", key), func() bool { return f.sched.Queued() == queued+1 })
 	return errc
 }
 
