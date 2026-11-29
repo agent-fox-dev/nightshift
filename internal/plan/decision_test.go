@@ -617,8 +617,9 @@ func TestRevise_LeavesNoOpenDecisionWhoseAnswerNothingTakes(t *testing.T) {
 	t.Parallel()
 	for _, r := range []struct {
 		name string
-		// stop is where the daemon stops, as the trigger's event and
-		// condition, empty for a run without a stop.
+		// on and when are where the daemon stops or the store fails, as
+		// the trigger's event and condition, empty for a run without
+		// either.
 		on, when string
 		// unrecorded is whether the plan does not record its open
 		// decision, as after a stop right after the decision was opened.
@@ -628,6 +629,8 @@ func TestRevise_LeavesNoOpenDecisionWhoseAnswerNothingTakes(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "the daemon stops when it closes the decision", on: "UPDATE OF state ON decisions", when: "NEW.state = 'closed'", wantErr: true},
+		{name: "the store refuses the plan's change after the close", on: "UPDATE OF phase ON plans", when: "NEW.phase = 'revise'", wantErr: true},
+		{name: "the store refuses the item's move to planning after the close", on: "UPDATE OF state ON items", when: "NEW.state = 'planning'", wantErr: true},
 		{name: "a decision the plan did not record", unrecorded: true},
 	} {
 		t.Run(r.name, func(t *testing.T) {

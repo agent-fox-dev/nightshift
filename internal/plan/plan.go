@@ -317,7 +317,8 @@ type Service struct {
 	awaiting map[int64]*sync.Mutex
 
 	// sentBack is called by ReviseWith for the item once its plan
-	// decisions are closed and before its plan changes; nil but in tests.
+	// decisions are closed and before its plan changes, in the same
+	// transaction; nil but in tests.
 	sentBack func(n int64)
 }
 
@@ -400,15 +401,25 @@ func (s *Service) update(ctx context.Context, it item.Item, change func(tx *even
 	var p Plan
 	err := s.log.Tx(ctx, func(tx *event.Tx) error {
 		var err error
-		if p, err = read(ctx, tx, it.Number); err != nil {
-			return err
-		}
-		if err := change(tx, &p); err != nil {
-			return err
-		}
-		return write(ctx, tx, it.Workspace, p)
+		p, err = updateTx(ctx, tx, it, change)
+		return err
 	})
 	if err != nil {
+		return Plan{}, err
+	}
+	return p, nil
+}
+
+// updateTx is update in the caller's transaction tx.
+func updateTx(ctx context.Context, tx *event.Tx, it item.Item, change func(tx *event.Tx, p *Plan) error) (Plan, error) {
+	p, err := read(ctx, tx, it.Number)
+	if err != nil {
+		return Plan{}, err
+	}
+	if err := change(tx, &p); err != nil {
+		return Plan{}, err
+	}
+	if err := write(ctx, tx, it.Workspace, p); err != nil {
 		return Plan{}, err
 	}
 	return p, nil

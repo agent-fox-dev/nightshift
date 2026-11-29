@@ -541,12 +541,13 @@ at the daemon's start.
 | `500` | `internal` | the hand-over failed otherwise |
 
 A refused note is not kept and writes no `note` entry; the same request
-sent again once the cause is gone is accepted. What the hand-over did
-before it failed stays: for a `landing` item whose rework fails, the
+sent again once the cause is gone is accepted. What the hub did before
+the hand-over failed stays: for a `landing` item whose rework fails, the
 landing stays withdrawn (`nightshift-release` reported `failed`) and its
-decisions stay open; for an item in `awaiting_approval` whose send-back
-fails after the planning closed its `plan` decision, that decision stays
-closed and the planning asks again. Any other refusal changes nothing.
+decisions stay open. For an item in `awaiting_approval` the close of its
+`plan` decision, the plan's change and the move to `planning` are kept
+together or not at all, so a send-back that fails leaves the decision
+open and gives the planner nothing. Any other refusal changes nothing.
 
 ### `POST /api/v1/items/{number}/take-over`
 
