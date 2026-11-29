@@ -119,9 +119,6 @@ func (s *Service) Objections(ctx context.Context, n int64) (int, error) {
 // SetReviewDecision notes the decision the review of the version of the
 // change of the item n opened, so that the review opens no second one.
 func (s *Service) SetReviewDecision(ctx context.Context, n, change int64, version int, decision int64) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE impl_versions SET review_decision = ? WHERE item = ? AND change_number = ? AND version = ?`,
-			decision, n, change, version)
-		return err
-	})
+	return s.exec(ctx, `UPDATE impl_versions SET review_decision = ? WHERE item = ? AND change_number = ? AND version = ?`,
+		decision, n, change, version)
 }

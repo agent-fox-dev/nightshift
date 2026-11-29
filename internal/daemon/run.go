@@ -243,8 +243,8 @@ func Run(args []string, env Env) int {
 	})
 	loops, stopLoops := context.WithCancel(context.Background())
 	var background sync.WaitGroup
-	background.Go(func() { d.pruneLoop(loops, orDefault(env.PruneInterval, pruneInterval)) })
-	background.Go(func() { d.streamPruneLoop(loops, streamPruneInterval) })
+	background.Go(func() { every(loops, orDefault(env.PruneInterval, pruneInterval), d.prune) })
+	background.Go(func() { every(loops, streamPruneInterval, d.pruneStreams) })
 	background.Go(func() { d.hub.Monitor().Run(loops) })
 
 	streams, stopStreams := context.WithCancel(context.Background())
@@ -870,8 +870,8 @@ func (d *Daemon) pruneStreams(ctx context.Context) {
 	}
 }
 
-// streamPruneLoop prunes the streams every interval until ctx is done.
-func (d *Daemon) streamPruneLoop(ctx context.Context, interval time.Duration) {
+// every calls fn every interval until ctx is done.
+func every(ctx context.Context, interval time.Duration, fn func(context.Context)) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -879,21 +879,7 @@ func (d *Daemon) streamPruneLoop(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			d.pruneStreams(ctx)
-		}
-	}
-}
-
-// pruneLoop prunes the event log every interval until ctx is done.
-func (d *Daemon) pruneLoop(ctx context.Context, interval time.Duration) {
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			d.prune(ctx)
+			fn(ctx)
 		}
 	}
 }

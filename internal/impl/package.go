@@ -12,7 +12,6 @@ import (
 
 	"github.com/agent-fox-dev/spec/afspec"
 
-	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
@@ -129,11 +128,8 @@ func (s *Service) UsePackageOf(ctx context.Context, n, of int64) error {
 	if err != nil {
 		return err
 	}
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO impl_items (item, used_package) VALUES (?, ?)
-			ON CONFLICT (item) DO UPDATE SET used_package = excluded.used_package`, n, dir)
-		return err
-	})
+	return s.exec(ctx, `INSERT INTO impl_items (item, used_package) VALUES (?, ?)
+		ON CONFLICT (item) DO UPDATE SET used_package = excluded.used_package`, n, dir)
 }
 
 // usedPackage is the directory of the package of another item the item n

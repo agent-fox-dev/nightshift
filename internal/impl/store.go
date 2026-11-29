@@ -154,6 +154,15 @@ type stored struct {
 	startVersion int
 }
 
+// exec runs the statement query with args in a transaction of the event
+// log, which serialises the service's writes with the log's appends.
+func (s *Service) exec(ctx context.Context, query string, args ...any) error {
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, query, args...)
+		return err
+	})
+}
+
 // read is what the store holds of the item n, the zero value for an item
 // nothing was stored of.
 func (s *Service) read(ctx context.Context, n int64) (stored, error) {
@@ -187,23 +196,17 @@ func (s *Service) storeDependencies(ctx context.Context, n int64, dir string, de
 	if err != nil {
 		return err
 	}
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO impl_items (item, package_dir, dependencies) VALUES (?, ?, ?)
-			ON CONFLICT (item) DO UPDATE SET package_dir = excluded.package_dir, dependencies = excluded.dependencies`, n, dir, string(text))
-		return err
-	})
+	return s.exec(ctx, `INSERT INTO impl_items (item, package_dir, dependencies) VALUES (?, ?, ?)
+		ON CONFLICT (item) DO UPDATE SET package_dir = excluded.package_dir, dependencies = excluded.dependencies`, n, dir, string(text))
 }
 
 // storeStart stores, before a session of the item n is asked for, the
 // directory of its package and the change and version the item had: what
 // the session did is told from the version the change has after it.
 func (s *Service) storeStart(ctx context.Context, n int64, dir string, change int64, version int) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO impl_items (item, package_dir, start_change, start_version) VALUES (?, ?, ?, ?)
-			ON CONFLICT (item) DO UPDATE SET package_dir = excluded.package_dir, start_change = excluded.start_change,
-				start_version = excluded.start_version`, n, dir, change, version)
-		return err
-	})
+	return s.exec(ctx, `INSERT INTO impl_items (item, package_dir, start_change, start_version) VALUES (?, ?, ?, ?)
+		ON CONFLICT (item) DO UPDATE SET package_dir = excluded.package_dir, start_change = excluded.start_change,
+			start_version = excluded.start_version`, n, dir, change, version)
 }
 
 // keepResult keeps, in tx, the result document of a session of the item n
@@ -232,10 +235,7 @@ func (s *Service) keptResult(ctx context.Context, n int64) (json.RawMessage, boo
 // forgetResult forgets the result document kept for the item n: what
 // follows its session's accept was done.
 func (s *Service) forgetResult(ctx context.Context, n int64) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE impl_items SET accepted_result = NULL WHERE item = ?`, n)
-		return err
-	})
+	return s.exec(ctx, `UPDATE impl_items SET accepted_result = NULL WHERE item = ?`, n)
 }
 
 // SetClass sets the class the sessions of the item n are asked for with
@@ -243,11 +243,8 @@ func (s *Service) forgetResult(ctx context.Context, n int64) error {
 // class was set for is asked for with the zero class, by which the
 // scheduler places it by its state.
 func (s *Service) SetClass(ctx context.Context, n int64, class sched.Class) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO impl_items (item, class) VALUES (?, ?)
-			ON CONFLICT (item) DO UPDATE SET class = excluded.class`, n, class)
-		return err
-	})
+	return s.exec(ctx, `INSERT INTO impl_items (item, class) VALUES (?, ?)
+		ON CONFLICT (item) DO UPDATE SET class = excluded.class`, n, class)
 }
 
 // Class is the class set for the sessions of the item n, the zero class
@@ -305,11 +302,8 @@ func (s *Service) setEvaluated(ctx context.Context, n, change int64, version int
 // setBlocked notes the decision the blocked paths of the version of the
 // change of the item n opened, so that the version opens no second one.
 func (s *Service) setBlocked(ctx context.Context, n, change int64, version int, head string, decision int64) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO impl_versions (item, change_number, version, head, blocked_decision) VALUES (?, ?, ?, ?, ?)
-			ON CONFLICT (item, change_number, version) DO UPDATE SET blocked_decision = excluded.blocked_decision`, n, change, version, head, decision)
-		return err
-	})
+	return s.exec(ctx, `INSERT INTO impl_versions (item, change_number, version, head, blocked_decision) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (item, change_number, version) DO UPDATE SET blocked_decision = excluded.blocked_decision`, n, change, version, head, decision)
 }
 
 // storeGate stores, in tx, the gate's verdict on the version of the
@@ -326,11 +320,8 @@ func storeGate(ctx context.Context, tx *event.Tx, n, change int64, version int, 
 // setOverlapsRead notes that the changes the gated version of the change
 // of the item n overlaps were read from the hub.
 func (s *Service) setOverlapsRead(ctx context.Context, n, change int64, version int) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE impl_versions SET overlaps_read = 1 WHERE item = ? AND change_number = ? AND version = ?`,
-			n, change, version)
-		return err
-	})
+	return s.exec(ctx, `UPDATE impl_versions SET overlaps_read = 1 WHERE item = ? AND change_number = ? AND version = ?`,
+		n, change, version)
 }
 
 // storeReport stores, in tx, the report r of the item n as one the hub
@@ -396,20 +387,14 @@ func (s *Service) reportTaken(ctx context.Context, n, thread int64, r Report) er
 // reportFollowed notes that what follows the verdict of the report r of
 // the item n is done: the report is settled.
 func (s *Service) reportFollowed(ctx context.Context, n int64, r Report) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE impl_checks SET followed = 1 WHERE item = ? AND change_number = ? AND version = ? AND name = ?`,
-			n, r.Change, r.Version, r.Name)
-		return err
-	})
+	return s.exec(ctx, `UPDATE impl_checks SET followed = 1 WHERE item = ? AND change_number = ? AND version = ? AND name = ?`,
+		n, r.Change, r.Version, r.Name)
 }
 
 // dropReport forgets the report r of the item n.
 func (s *Service) dropReport(ctx context.Context, n int64, r Report) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM impl_checks WHERE item = ? AND change_number = ? AND version = ? AND name = ?`,
-			n, r.Change, r.Version, r.Name)
-		return err
-	})
+	return s.exec(ctx, `DELETE FROM impl_checks WHERE item = ? AND change_number = ? AND version = ? AND name = ?`,
+		n, r.Change, r.Version, r.Name)
 }
 
 // unsettled is how many check reports of the item n the hub has not
@@ -458,21 +443,15 @@ func (s *Service) countFailedGate(ctx context.Context, n, change int64, version 
 // of the change of the item n, while it is the one counted last: count
 // gates had failed in a row before it, the last for the reason before.
 func (s *Service) uncountFailedGate(ctx context.Context, n, change int64, version, count int, before string) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE impl_items SET failed_gates = ?, gate_failure = ?, counted_change = 0, counted_version = 0
-			WHERE item = ? AND counted_change = ? AND counted_version = ?`, count, before, n, change, version)
-		return err
-	})
+	return s.exec(ctx, `UPDATE impl_items SET failed_gates = ?, gate_failure = ?, counted_change = 0, counted_version = 0
+		WHERE item = ? AND counted_change = ? AND counted_version = ?`, count, before, n, change, version)
 }
 
 // setFailedGates stores how many gates of the item n failed in a row, and
 // the reason of the last of them.
 func (s *Service) setFailedGates(ctx context.Context, n int64, count int, reason string) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO impl_items (item, failed_gates, gate_failure) VALUES (?, ?, ?)
-			ON CONFLICT (item) DO UPDATE SET failed_gates = excluded.failed_gates, gate_failure = excluded.gate_failure`, n, count, reason)
-		return err
-	})
+	return s.exec(ctx, `INSERT INTO impl_items (item, failed_gates, gate_failure) VALUES (?, ?, ?)
+		ON CONFLICT (item) DO UPDATE SET failed_gates = excluded.failed_gates, gate_failure = excluded.gate_failure`, n, count, reason)
 }
 
 // evaluatedOutside stores, in one transaction, the files outside of the
@@ -552,10 +531,7 @@ func (s *Service) noteOverlap(ctx context.Context, n, thread int64, workspace st
 // hold keeps the answer of the decision of the item n to be carried out
 // when the item is resumed; an answer that is kept is not kept twice.
 func (s *Service) hold(ctx context.Context, n, decision int64) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO impl_held_answers (item, decision) VALUES (?, ?) ON CONFLICT (decision) DO NOTHING`, n, decision)
-		return err
-	})
+	return s.exec(ctx, `INSERT INTO impl_held_answers (item, decision) VALUES (?, ?) ON CONFLICT (decision) DO NOTHING`, n, decision)
 }
 
 // held is the decisions of the item n whose answers are kept, in the
@@ -582,10 +558,7 @@ func (s *Service) held(ctx context.Context, n int64) ([]int64, error) {
 
 // release forgets the kept answer of the decision: it was carried out.
 func (s *Service) release(ctx context.Context, decision int64) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM impl_held_answers WHERE decision = ?`, decision)
-		return err
-	})
+	return s.exec(ctx, `DELETE FROM impl_held_answers WHERE decision = ?`, decision)
 }
 
 // restore is the restore of an item's expired fork as far as it got: the
@@ -619,27 +592,18 @@ func (s *Service) readRestore(ctx context.Context, n int64) (restore, bool, erro
 // beginRestore stores what the restore r of the fork of the item n
 // starts from, before anything is created.
 func (s *Service) beginRestore(ctx context.Context, n int64, r restore) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO impl_restores (item, fork, change_number, title, intent, head) VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT (item) DO NOTHING`, n, r.fork, r.change, r.title, r.intent, r.head)
-		return err
-	})
+	return s.exec(ctx, `INSERT INTO impl_restores (item, fork, change_number, title, intent, head) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (item) DO NOTHING`, n, r.fork, r.change, r.title, r.intent, r.head)
 }
 
 // setRestoreStep records step as the last step finished of the restore of
 // the fork of the item n.
 func (s *Service) setRestoreStep(ctx context.Context, n int64, step string) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE impl_restores SET step = ? WHERE item = ?`, step, n)
-		return err
-	})
+	return s.exec(ctx, `UPDATE impl_restores SET step = ? WHERE item = ?`, step, n)
 }
 
 // endRestore forgets the restore of the fork of the item n: it is
 // finished.
 func (s *Service) endRestore(ctx context.Context, n int64) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM impl_restores WHERE item = ?`, n)
-		return err
-	})
+	return s.exec(ctx, `DELETE FROM impl_restores WHERE item = ?`, n)
 }
