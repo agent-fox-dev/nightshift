@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -294,7 +293,7 @@ func (s *Service) Create(ctx context.Context, n NewItem) (Item, error) {
 	} else if err != nil {
 		return Item{}, err
 	}
-	return s.insert(ctx, record{workspace: n.Workspace, kind: kind, title: titleOf(n.Text), planApproval: !n.NoPlanApproval,
+	return s.insert(ctx, record{workspace: n.Workspace, kind: kind, title: TitleOf(n.Text), planApproval: !n.NoPlanApproval,
 		source: Source{Type: SourceText, Text: n.Text}})
 }
 
@@ -311,7 +310,7 @@ func (s *Service) CreateLinked(ctx context.Context, parent int64, kind, text str
 	if err := validText(text); err != nil {
 		return Item{}, err
 	}
-	return s.insert(ctx, record{kind: kind, title: titleOf(text), planApproval: true, parent: parent,
+	return s.insert(ctx, record{kind: kind, title: TitleOf(text), planApproval: true, parent: parent,
 		source: Source{Type: SourceItem, Item: parent, Text: text}})
 }
 
@@ -334,10 +333,11 @@ func validText(text string) error {
 	return nil
 }
 
-// titleOf is the title of an item made from text: its first line that is
-// not blank, cut to 80 code points. The first line alone could be empty,
-// and a thread needs a title.
-func titleOf(text string) string {
+// TitleOf is the title of an item made from text: its first line that is
+// not blank, cut to 80 code points, and untitled when every line is
+// blank. The first line alone could be empty, and a thread needs a title
+// (ADR 02).
+func TitleOf(text string) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		if strings.TrimSpace(line) == "" {
@@ -374,16 +374,13 @@ type itemEvent struct {
 }
 
 func eventOf(it Item) itemEvent {
-	return itemEvent{Item: it.Number, Workspace: it.Workspace, State: it.State, Thread: threadPath(it.Thread)}
+	return itemEvent{Item: it.Number, Workspace: it.Workspace, State: it.State, Thread: inbox.ThreadPath(it.Thread)}
 }
 
 // AppendUpdated appends to tx the event item.updated of it, for a package
 // that changes what is reported of an item without a transition, such as
 // its markers.
 func AppendUpdated(tx *event.Tx, it Item) error { return tx.Append("item.updated", eventOf(it)) }
-
-// threadPath is the API's path of the thread id.
-func threadPath(id int64) string { return "/api/v1/threads/" + strconv.FormatInt(id, 10) }
 
 // insert stores rec as a new item with the next number, its thread and the
 // entry created, the parent's entry linked_item for a child, and the

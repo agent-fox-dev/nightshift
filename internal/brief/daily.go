@@ -3,7 +3,6 @@ package brief
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
@@ -121,7 +120,7 @@ func (s *Service) Check(ctx context.Context) error {
 		return fmt.Errorf("the brief of %s: %w", day, err)
 	}
 	if written != nil && s.c.Notifier != nil {
-		s.c.Notifier.Notify(notify.Event{Event: "brief", Time: written.Time, Thread: "/api/v1/threads/" + strconv.FormatInt(thread.ID, 10)})
+		s.c.Notifier.Notify(notify.Event{Event: "brief", Time: written.Time, Thread: inbox.ThreadPath(thread.ID)})
 	}
 	return nil
 }

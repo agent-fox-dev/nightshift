@@ -160,7 +160,7 @@ type decisionEvent struct {
 }
 
 func eventOf(d Decision) decisionEvent {
-	ev := decisionEvent{Decision: d.ID, Kind: d.Kind, Thread: threadPath(d.Thread)}
+	ev := decisionEvent{Decision: d.ID, Kind: d.Kind, Thread: ThreadPath(d.Thread)}
 	if d.Workspace != "" {
 		ev.Workspace = &d.Workspace
 	}
@@ -170,8 +170,8 @@ func eventOf(d Decision) decisionEvent {
 	return ev
 }
 
-// threadPath is the API's path of the thread id.
-func threadPath(id int64) string { return "/api/v1/threads/" + strconv.FormatInt(id, 10) }
+// ThreadPath is the API's path of the thread id.
+func ThreadPath(id int64) string { return "/api/v1/threads/" + strconv.FormatInt(id, 10) }
 
 const decisionColumns = `d.id, d.kind, d.state, d.thread_id, COALESCE(t.workspace, ''),
 	CASE WHEN t.kind = 'item' THEN t.item ELSE 0 END, d.question, d.evidence, d.options, d.blocks,

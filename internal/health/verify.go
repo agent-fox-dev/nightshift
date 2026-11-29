@@ -250,7 +250,7 @@ func (s *Service) announce(ctx context.Context, inc Incident, it item.Item) erro
 	}
 	if s.cfg.Notifier != nil {
 		s.cfg.Notifier.Notify(notify.Event{Event: EventWorkspaceRed, Time: s.cfg.Now(), Workspace: inc.Workspace, Item: inc.Item,
-			Thread: threadPath(it.Thread)})
+			Thread: inbox.ThreadPath(it.Thread)})
 	}
 	_, err = db.ExecContext(ctx, `UPDATE health_incidents SET notified = 1 WHERE id = ?`, inc.ID)
 	return err
@@ -320,9 +320,6 @@ func (s *Service) now() string { return s.cfg.Now().UTC().Format(time.RFC3339Nan
 func (s *Service) lock(ctx context.Context, slug string) (func(), error) {
 	return s.locks.Lock(ctx, slug)
 }
-
-// threadPath is the API path of the thread id.
-func threadPath(id int64) string { return "/api/v1/threads/" + strconv.FormatInt(id, 10) }
 
 // Verified reports whether the health command passed on commit of the
 // workspace slug: the commit an item in verifying was verified on, the

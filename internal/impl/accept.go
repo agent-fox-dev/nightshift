@@ -3,12 +3,12 @@ package impl
 import (
 	"context"
 	"errors"
-	"regexp"
 	"strings"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 )
 
@@ -27,20 +27,6 @@ var (
 // notLoading is what the reason of a session starts with whose package
 // could not be read from the hub or does not load.
 const notLoading = "package does not load: "
-
-// intentSection is the section Intent of a PRD up to its next section, as
-// afspec reads it for the package's intent hash.
-var intentSection = regexp.MustCompile(`(?m)^## Intent\s*\n([\s\S]*?)(?:^## |\z)`)
-
-// intentOf is the text of the section Intent of the PRD prd without its
-// heading and the blank lines around it, empty for a PRD without one.
-func intentOf(prd string) string {
-	m := intentSection.FindStringSubmatch(prd)
-	if m == nil {
-		return ""
-	}
-	return strings.TrimSpace(m[1])
-}
 
 // firstLine is the first line of the text of err.
 func firstLine(err error) string {
@@ -157,7 +143,7 @@ func (s *Service) openChange(ctx context.Context, rec change.Record, dir, sessio
 	default:
 		return change.Record{}, unloadable(err)
 	}
-	opened, err := s.changes.OpenDraft(ctx, rec.Item, it.Title, intentOf(string(prd)), sessionID)
+	opened, err := s.changes.OpenDraft(ctx, rec.Item, it.Title, plan.IntentOf(string(prd)), sessionID)
 	if errors.As(err, &he) && (he.Named("source_not_found") || he.Named("nothing_to_land")) {
 		return change.Record{}, errNoNewVersion
 	}

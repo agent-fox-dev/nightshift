@@ -218,9 +218,9 @@ func (s *Service) discard(ctx context.Context, n int64) error {
 // afspec reads it for the package's intent hash.
 var intentSection = regexp.MustCompile(`(?m)^## Intent\s*\n([\s\S]*?)(?:^## |\z)`)
 
-// intentOf is the text of the section Intent of the PRD prd without its
+// IntentOf is the text of the section Intent of the PRD prd without its
 // heading and the blank lines around it, empty for a PRD without one.
-func intentOf(prd string) string {
+func IntentOf(prd string) string {
 	m := intentSection.FindStringSubmatch(prd)
 	if m == nil {
 		return ""

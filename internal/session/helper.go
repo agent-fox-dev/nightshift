@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/agentkit-go/core"
+	"github.com/agent-fox-dev/nightshift/internal/command"
 )
 
 // HelperArg is the first argument that starts nightshiftd as the helper.
@@ -402,8 +403,5 @@ func exitCode(state *os.ProcessState) int {
 	if state == nil {
 		return startFailed
 	}
-	if ws, ok := state.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return 128 + int(ws.Signal())
-	}
-	return state.ExitCode()
+	return command.ExitCode(state)
 }

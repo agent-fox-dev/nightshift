@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"sync"
 	"time"
 
@@ -257,7 +256,7 @@ func (s *Service) hold(ctx context.Context, slug string, n, thread int64, questi
 	}
 	if !found && s.cfg.Notifier != nil {
 		s.cfg.Notifier.Notify(notify.Event{Event: land.EventWorkspaceHeld, Time: s.cfg.Now(), Workspace: slug, Item: n,
-			Thread: threadPath(thread)})
+			Thread: inbox.ThreadPath(thread)})
 	}
 	return nil
 }
@@ -360,9 +359,6 @@ func (s *Service) setDecision(ctx context.Context, slug string, id int64) error 
 func (s *Service) lock(ctx context.Context, slug string) (func(), error) {
 	return s.locks.Lock(ctx, slug)
 }
-
-// threadPath is the API path of the thread id.
-func threadPath(id int64) string { return "/api/v1/threads/" + strconv.FormatInt(id, 10) }
 
 // zeroTime is the time of a next try that may be asked at once.
 var zeroTime time.Time

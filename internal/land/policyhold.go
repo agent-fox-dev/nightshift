@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/agent-fox-dev/nightshift/internal/hub"
@@ -140,7 +139,7 @@ func (s *Service) hold(ctx context.Context, slug string, doc policy.Document, na
 		}
 	}
 	if tell && s.cfg.Notifier != nil {
-		s.cfg.Notifier.Notify(notify.Event{Event: EventWorkspaceHeld, Time: s.cfg.Now(), Workspace: slug, Thread: threadPath(th.ID)})
+		s.cfg.Notifier.Notify(notify.Event{Event: EventWorkspaceHeld, Time: s.cfg.Now(), Workspace: slug, Thread: inbox.ThreadPath(th.ID)})
 	}
 	return nil
 }
@@ -293,6 +292,3 @@ func describe(req policy.Requirement) string {
 	}
 	return fmt.Sprintf("checks: %s; fresh_checks: %t", checks, req.FreshChecks)
 }
-
-// threadPath is the API path of the thread id.
-func threadPath(id int64) string { return "/api/v1/threads/" + strconv.FormatInt(id, 10) }

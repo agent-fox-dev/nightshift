@@ -10,10 +10,6 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 )
 
-// titleLength is how many code points of its text's first line an item
-// has as its title.
-const titleLength = 80
-
 // openItem is one thing an implementation left open, as a session's
 // result document lists it. A member may be a text or a list of texts.
 type openItem struct {
@@ -71,17 +67,6 @@ func cutRunes(text string, n int) string {
 	return text
 }
 
-// titleLine is the title an item made of text gets: its first line that
-// is not blank, cut as the item service cuts it.
-func titleLine(text string) string {
-	for line := range strings.SplitSeq(text, "\n") {
-		if line = strings.TrimSuffix(line, "\r"); strings.TrimSpace(line) != "" {
-			return cutRunes(line, titleLength)
-		}
-	}
-	return ""
-}
-
 // errOpenItems is the error of a result document whose open items cannot
 // be read, which no later reading of it changes.
 var errOpenItems = errors.New("reading the open items of its session's result")
@@ -120,8 +105,11 @@ func (s *Service) HandleResult(ctx context.Context, n int64, result json.RawMess
 	}
 	for _, o := range doc.OpenItems {
 		text := o.text()
-		title := titleLine(text)
-		if title == "" || titles[title] {
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		title := item.TitleOf(text)
+		if titles[title] {
 			continue
 		}
 		if _, err := s.items.CreateLinked(ctx, n, item.KindDefect, text); err != nil {

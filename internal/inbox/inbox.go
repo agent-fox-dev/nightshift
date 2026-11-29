@@ -219,7 +219,7 @@ func (i *Inbox) notifyDecision(event string, d Decision, at time.Time) {
 		keys = append(keys, o.Key)
 	}
 	i.notifier.Notify(notify.Event{
-		Event: event, Time: at, Workspace: d.Workspace, Item: d.Item, Thread: threadPath(d.Thread),
+		Event: event, Time: at, Workspace: d.Workspace, Item: d.Item, Thread: ThreadPath(d.Thread),
 		Decision: &notify.DecisionRef{ID: d.ID, Kind: d.Kind, Question: d.Question, Options: keys},
 	})
 }
