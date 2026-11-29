@@ -71,12 +71,20 @@ func (s *Scheduler) settle(ctx context.Context, id int64) error {
 }
 
 // pendingAnswers gives, for the item n or with 0 for every item, the
-// first decision of the item whose answer is not carried out yet: one the
-// scheduler opened that is answered and not settled, or one whose answer
-// is held for a paused item. Such an item is held: neither its step nor a
-// session of it starts on what the answer is about to change.
+// first decision of the item whose answer is not carried out yet: one
+// whose answer is held for a paused item, one the scheduler opened that
+// is answered and not settled, or one of any other kind whose handler the
+// inbox has not run to its end. Such an item is held: neither its step
+// nor a session of it starts on what the answer is about to change.
 func (s *Scheduler) pendingAnswers(ctx context.Context, n int64) (map[int64]int64, error) {
 	pending := map[int64]int64{}
+	// Read before the scheduler's own records, so that an answer the
+	// inbox carries out in between is found settled there, or still
+	// unsettled here.
+	answered, err := s.c.Inbox.NotCarriedOut(ctx, n)
+	if err != nil {
+		return nil, err
+	}
 	var unsettled [][2]int64
 	for _, query := range []string{
 		`SELECT decision, item, 1 FROM sched_held_answers WHERE (? = 0 OR item = ?) ORDER BY seq`,
@@ -120,6 +128,22 @@ func (s *Scheduler) pendingAnswers(ctx context.Context, n int64) (map[int64]int6
 			if _, ok := pending[number]; !ok {
 				pending[number] = id
 			}
+		}
+	}
+	for _, d := range answered {
+		if _, ok := pending[d.Item]; ok {
+			continue
+		}
+		// The scheduler's own answers are settled once their effect is
+		// carried out, which is before the inbox records it: one settled
+		// holds nothing.
+		var settled bool
+		err := s.db.QueryRowContext(ctx, `SELECT carried_out FROM sched_decisions WHERE decision = ?`, d.ID).Scan(&settled)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if !settled {
+			pending[d.Item] = d.ID
 		}
 	}
 	return pending, nil
