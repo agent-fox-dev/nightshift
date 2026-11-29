@@ -12,6 +12,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 )
 
@@ -60,8 +61,8 @@ func TestNoteRoute_HandsTheNoteToThePackageThatRunsTheItemsNextSession(t *testin
 					t.Errorf("the implementer was given %v and the planner %v, want the implementer %v alone", reworks, adds, want)
 				}
 			}
-			if revised != 0 || f.lander.withdrawn.Load() != 0 {
-				t.Errorf("the plan was revised %d times and the landing withdrawn %d, want neither", revised, f.lander.withdrawn.Load())
+			if len(revised) != 0 || f.lander.withdrawn.Load() != 0 {
+				t.Errorf("the plan was revised %v and the landing withdrawn %d times, want neither", revised, f.lander.withdrawn.Load())
 			}
 			if got := f.lastEntry(t, it.Thread); got != "note "+text {
 				t.Errorf("the thread's last entry is %q, want the note", got)
@@ -188,7 +189,7 @@ func TestNoteRoute_RefusesANoteToAnItemThatHasLanded(t *testing.T) {
 				t.Errorf("the refusal wrote %d entries and %d events, want none", got-entries, f.log.Newest()-before)
 			}
 			adds, revised := f.planner.calls()
-			if len(adds) != 0 || revised != 0 || len(f.implementer.calls()) != 0 || f.lander.withdrawn.Load() != 0 {
+			if len(adds) != 0 || len(revised) != 0 || len(f.implementer.calls()) != 0 || f.lander.withdrawn.Load() != 0 {
 				t.Error("the refused note was handed to a stub")
 			}
 		})
@@ -197,41 +198,168 @@ func TestNoteRoute_RefusesANoteToAnItemThatHasLanded(t *testing.T) {
 
 func TestNoteRoute_KeepsNothingOfANoteWhoseHandOverFailed(t *testing.T) {
 	t.Parallel()
+	const withdrawn = "checks: 500 boom\nmore"
 	tests := []struct {
-		name      string
-		hubDown   bool
-		status    int
-		errorType string
+		name  string
+		state string
+		// refuse makes the stub that fails answer err.
+		refuse  func(f *fixture, err error)
+		err     string
+		hubDown bool
+		status  int
+		// errorType and message are the refusal; an empty message is any.
+		errorType, message string
+		// id is the id of the note sent again: a note stored and removed
+		// took one.
+		id float64
 	}{
-		{"with the hub", false, 500, "internal"},
-		{"without the hub", true, 503, "hub_unavailable"},
+		{name: "implementing, Rework fails", state: item.StateImplementing, refuse: refuseRework, err: "the store is gone",
+			status: 500, errorType: "internal", id: 2},
+		{name: "implementing, Rework fails without the hub", state: item.StateImplementing, refuse: refuseRework,
+			err: "the store is gone", hubDown: true, status: 503, errorType: "hub_unavailable", id: 2},
+		{name: "planning, AddFinding fails", state: item.StatePlanning, refuse: refusePlanner, err: "the store is gone",
+			status: 500, errorType: "internal", id: 2},
+		{name: "awaiting_approval, Revise fails", state: item.StateAwaitingApproval, refuse: refusePlanner,
+			err: "prepare restore: no fork", status: 500, errorType: "internal", id: 2},
+		{name: "awaiting_approval, Revise fails without the hub", state: item.StateAwaitingApproval, refuse: refusePlanner,
+			err: "prepare restore: no fork", hubDown: true, status: 503, errorType: "hub_unavailable", id: 2},
+		{name: "landing, Withdraw fails without the hub", state: item.StateLanding, refuse: refuseWithdraw, err: withdrawn,
+			hubDown: true, status: 503, errorType: "hub_unavailable", id: 1},
+		{name: "landing, Withdraw fails", state: item.StateLanding, refuse: refuseWithdraw, err: withdrawn,
+			status: 502, errorType: "hub_error", message: "checks: 500 boom", id: 1},
+		{name: "landing, Rework fails", state: item.StateLanding, refuse: refuseRework, err: "the store is gone",
+			status: 500, errorType: "internal", id: 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			ctx := context.Background()
 			f := newFixture(t)
-			it := f.in(t, item.StateImplementing)
+			it := f.in(t, tt.state)
+			d := f.openDecision(t, it.Thread)
 			entries := len(f.entries(t, it.Thread))
-			f.implementer.refuse = errors.New("the store is gone")
+			tt.refuse(f, errors.New(tt.err))
 			f.hub.down.Store(tt.hubDown)
 
 			r := f.post(t, notesOf(it.Number), `{"text":"x"}`)
 
-			if r.status != tt.status || r.body["error_type"] != tt.errorType {
-				t.Fatalf("POST answered %d %s, want %d %s", r.status, r.raw, tt.status, tt.errorType)
+			if r.status != tt.status || r.body["error_type"] != tt.errorType || (tt.message != "" && r.body["message"] != tt.message) {
+				t.Fatalf("POST answered %d %s, want %d %s %q", r.status, r.raw, tt.status, tt.errorType, tt.message)
 			}
 			if got := f.notes(t, it.Number); len(got) != 0 {
 				t.Errorf("the item has the notes %+v, want none", got)
 			}
+			if got := f.pending(t, it.Number); len(got) != 0 {
+				t.Errorf("Pending answers %q, want no note", got)
+			}
 			if got := len(f.entries(t, it.Thread)); got != entries {
 				t.Errorf("the failed note wrote %d entries, want none", got-entries)
 			}
+			if got, err := f.inbox.Decision(ctx, d.ID); err != nil || got.State != inbox.StateOpen {
+				t.Errorf("the decision is %s (%v), want it still open", got.State, err)
+			}
 
-			f.implementer.refuse = nil
+			tt.refuse(f, nil)
 			f.hub.down.Store(false)
-			if r := f.post(t, notesOf(it.Number), `{"text":"y"}`); r.status != 201 || r.body["id"] != float64(2) {
-				t.Errorf("the next note answered %d %s, want 201 with the id 2, never given before", r.status, r.raw)
+			if r := f.post(t, notesOf(it.Number), `{"text":"y"}`); r.status != 201 || r.body["id"] != tt.id {
+				t.Errorf("the note sent again answered %d %s, want 201 with the id %v, never given before", r.status, r.raw, tt.id)
 			}
 		})
+	}
+}
+
+// refuseRework, refusePlanner and refuseWithdraw make the implementer's
+// Rework, the planner's AddFinding and ReviseWith, or the lander's
+// Withdraw answer err.
+func refuseRework(f *fixture, err error)   { f.implementer.refuse = err }
+func refusePlanner(f *fixture, err error)  { f.planner.refuse = err }
+func refuseWithdraw(f *fixture, err error) { f.lander.refuse = err }
+
+func TestNoteRoute_SendsBackThePlanOfAnItemAwaitingApprovalWithTheNote(t *testing.T) {
+	t.Parallel()
+	const text = "Use the existing config key"
+	ctx := context.Background()
+	f := newFixture(t)
+	it := f.in(t, item.StateAwaitingApproval)
+	asked := f.openKind(t, it.Thread, "plan")
+	other := f.openDecision(t, it.Thread)
+
+	r := f.post(t, notesOf(it.Number), `{"text":"Use the existing config key"}`)
+
+	if r.status != 201 || r.body["text"] != text {
+		t.Fatalf("POST answered %d %s, want 201 with the note", r.status, r.raw)
+	}
+	adds, revised := f.planner.calls()
+	if want := []revision{{it.Number, text, "superseded by a note"}}; !reflect.DeepEqual(revised, want) || len(adds) != 0 {
+		t.Errorf("the planner was asked to revise %v and to add %v, want the revision %v alone", revised, adds, want)
+	}
+	if got, err := f.inbox.Decision(ctx, asked.ID); err != nil || got.State != inbox.StateClosed || got.ClosedReason != "superseded by a note" {
+		t.Errorf("the plan decision is %s closed as %q (%v), want it closed as superseded by a note", got.State, got.ClosedReason, err)
+	}
+	if got, err := f.inbox.Decision(ctx, other.ID); err != nil || got.State != inbox.StateOpen {
+		t.Errorf("the decision of another kind is %s (%v), want it still open", got.State, err)
+	}
+	entries := f.entries(t, it.Thread)
+	if n := len(entries); n < 2 || entries[n-2].Kind != "decision_closed" || entries[n-1].Kind != "note" || entries[n-1].Text != text {
+		t.Errorf("the thread ends with %+v, want decision_closed and then the note", entries[max(0, n-2):])
+	}
+}
+
+func TestNoteRoute_WithdrawsTheLandingBeforeTheNoteStartsARework(t *testing.T) {
+	t.Parallel()
+	const text = "Keep the old log line"
+	ctx := context.Background()
+	f := newFixture(t)
+	it := f.in(t, item.StateLanding)
+	decisions := []inbox.Decision{f.openKind(t, it.Thread, "approval"), f.openDecision(t, it.Thread)}
+
+	r := f.post(t, notesOf(it.Number), `{"text":"Keep the old log line"}`)
+
+	if r.status != 201 || r.body["id"] != float64(1) || r.body["text"] != text {
+		t.Fatalf("POST answered %d %s, want 201 with the note 1", r.status, r.raw)
+	}
+	want := []string{
+		fmt.Sprintf(`Withdraw(%d, "note from the owner") with 0 stored`, it.Number),
+		fmt.Sprintf(`Rework(%d, [note-1 person %q]) with 1 stored`, it.Number, text),
+	}
+	if got := f.trace.calls(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the calls were\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, d := range decisions {
+		if got, err := f.inbox.Decision(ctx, d.ID); err != nil || got.State != inbox.StateClosed || got.ClosedReason != "superseded by a note" {
+			t.Errorf("the %s decision is %s closed as %q (%v), want it closed as superseded by a note", d.Kind, got.State, got.ClosedReason, err)
+		}
+	}
+	if got := f.lastEntry(t, it.Thread); got != "note "+text {
+		t.Errorf("the thread's last entry is %q, want the note", got)
+	}
+}
+
+func TestNoteRoute_RefusesANoteToALandingItemWhoseChangeLanded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	it := f.in(t, item.StateLanding)
+	d := f.openKind(t, it.Thread, "approval")
+	entries := len(f.entries(t, it.Thread))
+	f.lander.refuse = fmt.Errorf("item %d landed as abc123: %w", it.Number, land.ErrLanded)
+
+	r := f.post(t, notesOf(it.Number), `{"text":"x"}`)
+
+	want := map[string]any{"error_type": "conflict", "message": fmt.Sprintf("item %d has landed; create a new item", it.Number)}
+	if r.status != 409 || !reflect.DeepEqual(r.body, want) {
+		t.Fatalf("POST answered %d %s, want 409 with %v", r.status, r.raw, want)
+	}
+	if got := f.notes(t, it.Number); len(got) != 0 {
+		t.Errorf("the item has the notes %+v, want none", got)
+	}
+	if got := len(f.entries(t, it.Thread)); got != entries {
+		t.Errorf("the refusal wrote %d entries, want none", got-entries)
+	}
+	if got, err := f.inbox.Decision(ctx, d.ID); err != nil || got.State != inbox.StateOpen {
+		t.Errorf("the decision is %s (%v), want it still open", got.State, err)
+	}
+	if got := f.implementer.calls(); len(got) != 0 {
+		t.Errorf("the implementer was given %v, want nothing", got)
 	}
 }

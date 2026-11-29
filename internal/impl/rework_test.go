@@ -84,9 +84,16 @@ func (f *fixture) history(t *testing.T, n int64) []impl.Answered {
 // findingsOf is the findings file of the request req, as the JSON it is.
 func findingsOf(t *testing.T, req sched.Request) []map[string]any {
 	t.Helper()
+	return inputOf(t, req, "findings")
+}
+
+// inputOf is the input name of the request req, a JSON array, as the JSON
+// it is.
+func inputOf(t *testing.T, req sched.Request, name string) []map[string]any {
+	t.Helper()
 	var out []map[string]any
-	if err := json.Unmarshal([]byte(req.Inputs["findings"]), &out); err != nil {
-		t.Fatalf("the input findings of the request is %q, want a JSON array: %v", req.Inputs["findings"], err)
+	if err := json.Unmarshal([]byte(req.Inputs[name]), &out); err != nil {
+		t.Fatalf("the input %s of the request is %q, want a JSON array: %v", name, req.Inputs[name], err)
 	}
 	return out
 }
@@ -295,34 +302,43 @@ func TestRework_RefusesWhatItCannotStore(t *testing.T) {
 
 func TestStep_StartsAReworkWithTheFindingsWaiting(t *testing.T) {
 	t.Parallel()
+	gateFinding := impl.Finding{Source: "gate", Text: "tests fail", Output: "FAIL x"}
+	personFinding := impl.Finding{Source: "person", Text: "keep the log line"}
+	reviewFinding := impl.Finding{Source: "review", Text: "no test", File: "greet.go", Line: 4, Criterion: "REQ-1.1"}
 	cases := []struct {
 		name string
 		// finished is whether the package at the change's head has every
 		// task done.
 		finished bool
-		prompt   string
-		// findings is the findings file the session is given; nil is a
-		// request without inputs.
+		// waiting is the findings stored before the step.
+		waiting []impl.Finding
+		prompt  string
+		// input names the one input the session is given, empty for none,
+		// and findings is what it holds.
+		input    string
 		findings []map[string]any
 	}{
-		{name: "a package with every task done", finished: true,
-			prompt: "/af-impl .specs/12_greeting --unattended --rework {input:findings} --result {result}",
+		{name: "a package with every task done", finished: true, waiting: []impl.Finding{gateFinding, personFinding, reviewFinding},
+			prompt: "/af-impl .specs/12_greeting --unattended --rework {input:findings} --result {result}", input: "findings",
 			findings: []map[string]any{
 				{"id": "f1", "source": "gate", "text": "tests fail", "output": "FAIL x"},
 				{"id": "f2", "source": "person", "text": "keep the log line", "binding": true},
 				{"id": "f3", "source": "review", "text": "no test", "file": "greet.go", "line": float64(4), "criterion": "REQ-1.1"},
 			}},
-		{name: "a package with a task to do", prompt: "/af-impl .specs/12_greeting --unattended --no-merge --result {result}"},
+		{name: "a package with a task to do", waiting: []impl.Finding{gateFinding, reviewFinding},
+			prompt: "/af-impl .specs/12_greeting --unattended --no-merge --result {result}"},
+		{name: "a package with a task to do and a finding of the person", waiting: []impl.Finding{gateFinding, personFinding, reviewFinding},
+			prompt: "/af-impl .specs/12_greeting --unattended --no-merge --result {result}\n" +
+				"Findings of the person, each of which must be followed: {input:notes}", input: "notes",
+			findings: []map[string]any{{"id": "f2", "source": "person", "text": "keep the log line", "binding": true}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			it, rec := f.working(t, tc.finished)
-			f.rework(t, it.Number,
-				impl.Finding{Source: "gate", Text: "tests fail", Output: "FAIL x"},
-				impl.Finding{Source: "person", Text: "keep the log line"},
-				impl.Finding{Source: "review", Text: "no test", File: "greet.go", Line: 4, Criterion: "REQ-1.1"})
+			f.rework(t, it.Number, tc.waiting...)
+			before := ids(f.waiting(t, it.Number))
 
 			f.step(t, it.Number)
 
@@ -339,17 +355,60 @@ func TestStep_StartsAReworkWithTheFindingsWaiting(t *testing.T) {
 				t.Errorf("the step asked for %+v, want an implementer session of the step implement on %s at %s with the prompt %q",
 					req.Spec, rec.Fork, rec.Branch, tc.prompt)
 			}
-			if tc.findings == nil {
+			if tc.input == "" {
 				if len(req.Inputs) != 0 {
 					t.Errorf("the request has the inputs %v, want none", req.Inputs)
 				}
-			} else if got := findingsOf(t, req); len(req.Inputs) != 1 || !reflect.DeepEqual(got, tc.findings) {
-				t.Errorf("the request's findings are\n%v, want\n%v", got, tc.findings)
+			} else if got := inputOf(t, req, tc.input); len(req.Inputs) != 1 || !reflect.DeepEqual(got, tc.findings) {
+				t.Errorf("the request's inputs are %v, want the input %s alone with\n%v", req.Inputs, tc.input, tc.findings)
 			}
-			if got := ids(f.waiting(t, it.Number)); !reflect.DeepEqual(got, []string{"f1", "f2", "f3"}) {
-				t.Errorf("the findings waiting after a session that did not complete are %q, want f1, f2, f3", got)
+			if got := ids(f.waiting(t, it.Number)); !reflect.DeepEqual(got, before) {
+				t.Errorf("the findings waiting after a session that did not complete are %q, want %q", got, before)
 			}
 		})
+	}
+}
+
+func TestStep_TakesThePersonsFindingsGivenWithTheFirstImplementationOutOfTheWaitingOnes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	it, rec := f.working(t, false)
+	f.rework(t, it.Number, impl.Finding{Source: "gate", Text: "tests fail"}, impl.Finding{Source: "person", Text: "keep the log line"})
+	f.sessions.Then(func(sched.Request) (session.RunResult, error) {
+		f.push(t, rec, "hello")
+		// A finding stored while the session runs was not given to it.
+		if err := f.svc.Rework(ctx, it.Number, []impl.Finding{{Source: "person", Text: "greet by name"}}); err != nil {
+			return session.RunResult{}, err
+		}
+		return session.RunResult{ID: "s-1", Outcome: session.Completed, ResultFile: []byte(`{"outcome": "complete"}`)}, nil
+	})
+
+	f.step(t, it.Number)
+
+	if answers := f.sessions.Accepted(); len(answers) != 1 || answers[0] != nil {
+		t.Fatalf("the accept function answered %v, want nil once", answers)
+	}
+	wantHistory := []impl.Answered{{Finding: impl.Finding{ID: "f2", Source: "person", Text: "keep the log line", Binding: true},
+		Reply: impl.Reply{Text: "given with the first implementation"}}}
+	if got := f.history(t, it.Number); !reflect.DeepEqual(got, wantHistory) {
+		t.Errorf("the history is %+v, want %+v", got, wantHistory)
+	}
+	// The findings of another source and the one stored meanwhile start
+	// the rework that follows.
+	if got := ids(f.waiting(t, it.Number)); !reflect.DeepEqual(got, []string{"f1", "f3"}) {
+		t.Errorf("the findings waiting are %q, want f1 and f3", got)
+	}
+	asked := f.sessions.Asked()
+	if len(asked) != 2 {
+		t.Fatalf("%d sessions were asked for, want the first implementation and a rework", len(asked))
+	}
+	var given []any
+	for _, f := range findingsOf(t, asked[1]) {
+		given = append(given, f["id"])
+	}
+	if !reflect.DeepEqual(given, []any{"f1", "f3"}) {
+		t.Errorf("the rework was given the findings %q, want f1 and f3", given)
 	}
 }
 

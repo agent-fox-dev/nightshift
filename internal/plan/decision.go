@@ -458,8 +458,16 @@ func (s *Service) settled(ctx context.Context, it item.Item, change func(p *Plan
 // answer nothing takes. An item in another state is ErrNotAwaiting, a
 // blank comment ErrInvalid, an unknown number the item service's error,
 // and a plan whose decision the person has answered, the answer not
-// carried out yet, ErrAnswered; each changes nothing.
+// carried out yet, ErrAnswered; each changes nothing. The decisions are
+// closed as "plan sent back".
 func (s *Service) Revise(ctx context.Context, n int64, comment string) error {
+	return s.ReviseWith(ctx, n, comment, reasonSentBack)
+}
+
+// ReviseWith is Revise with reason as what the close of each open plan
+// decision says: another part of nightshift that sends the plan back says
+// why, as a note does (ADR 11).
+func (s *Service) ReviseWith(ctx context.Context, n int64, comment, reason string) error {
 	if strings.TrimSpace(comment) == "" {
 		return &failure{is: ErrInvalid, message: "a plan is sent back with a comment"}
 	}
@@ -498,7 +506,7 @@ func (s *Service) Revise(ctx context.Context, n int64, comment string) error {
 			continue
 		}
 		// The plan the decision asks about is the plan no longer.
-		_, err := s.inbox.Close(ctx, d.ID, reasonSentBack)
+		_, err := s.inbox.Close(ctx, d.ID, reason)
 		switch {
 		case errors.Is(err, inbox.ErrNotOpen):
 			// The person answered it in between.

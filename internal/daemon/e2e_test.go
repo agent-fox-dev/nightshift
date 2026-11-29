@@ -1922,7 +1922,8 @@ var planPackages = sync.OnceValues(func() (map[string]map[string]string, error) 
 // prompt names. It commits, pushes the branch checked out and writes the
 // result file the prompt names, with the outcome written and what the
 // test left for this call in @plan@/extra-<call>, such as its replies to
-// the findings. Last, it gives the reviews that follow this call the
+// the findings. Before it pushes it runs @plan@/before-<call>.sh where the
+// test left one. Last, it gives the reviews that follow this call the
 // answer the test left for them in @plan@/reviews-<call>.json.
 const plannerScript = `set -e
 plan=@plan@
@@ -1943,6 +1944,7 @@ elif [ -n "$findings" ]; then
 	cp -R "$plan/fix/$number/$revision/.specs" .
 fi
 if [ -f "$plan/extra-$n" ]; then extra="$extra$(cat "$plan/extra-$n")"; fi
+if [ -f "$plan/before-$n.sh" ]; then . "$plan/before-$n.sh"; fi
 git add -A .specs
 git commit -q -m "Plan the item"
 git push -q origin HEAD 2> "$rec/push.err"
@@ -2519,9 +2521,23 @@ func (f implFlow) reworks(t *testing.T, script string) {
 func (f implFlow) implements(t *testing.T) *runningDaemon {
 	t.Helper()
 	// The flow ends where the item is landing: nothing lands it.
+	return f.startImpl(t, true)
+}
+
+// implementsAndLands starts the flow's daemon as implements does, with
+// the steps of landing: an item that reaches landing is landed.
+func (f implFlow) implementsAndLands(t *testing.T) *runningDaemon {
+	t.Helper()
+	return f.startImpl(t, false)
+}
+
+// startImpl starts the flow's daemon, without the steps of landing where
+// noLand says so.
+func (f implFlow) startImpl(t *testing.T, noLand bool) *runningDaemon {
+	t.Helper()
 	r := startDaemon(t, f.files, daemon.Env{
 		NoPlanSteps:  true,
-		NoLandSteps:  true,
+		NoLandSteps:  noLand,
 		HelperEnv:    append(sessiontest.Env(sessiontest.PathWith(f.speca.Dir(), f.claude.Bin())), f.faux.Env()),
 		SessionGrace: 200 * time.Millisecond,
 		PassInterval: passInterval,
@@ -3452,4 +3468,153 @@ func TestDaemon_RepairsAMainBranchALandingBrokeOnceAndThenRevertsTheLanding(t *t
 	if err != nil || len(started) != 1 {
 		t.Errorf("the repair item started the implementer sessions %+v (%v) under the daily limit, want one", started, err)
 	}
+}
+
+// noteOf gives item n the note text through the client, and fails the
+// test unless the client prints the note's id id.
+func noteOf(t *testing.T, r *runningDaemon, n int64, id int, text string) {
+	t.Helper()
+	code, stdout, stderr := r.nightshift("item", "note", strconv.FormatInt(n, 10), text)
+	if want := fmt.Sprintf("note %d added to item %d\n", id, n); code != 0 || stdout != want {
+		t.Fatalf("item note exit code = %d with %q (stderr %q), want 0 with %q", code, stdout, stderr, want)
+	}
+}
+
+// waitsFor is the fake claude's script text that waits until marker
+// exists.
+func waitsFor(marker string) string {
+	return "while [ ! -e '" + marker + "' ]; do sleep 0.05; done\n"
+}
+
+// closedAs fails the test unless the decision id is closed with reason.
+func closedAs(t *testing.T, r *runningDaemon, id, reason string) {
+	t.Helper()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := r.d.Inbox().Decision(t.Context(), n); err != nil || d.State != inbox.StateClosed || d.ClosedReason != reason {
+		t.Errorf("the decision %s is %s closed as %q (%v), want it closed as %q", id, d.State, d.ClosedReason, err, reason)
+	}
+}
+
+func TestDaemon_ReworksANoteGivenWhileTheImplementerRunsAndOneThatWithdrawsALanding(t *testing.T) {
+	t.Parallel()
+	f := newImplFlow(t, "")
+	marker := filepath.Join(t.TempDir(), "go")
+	// The first session works until the test gave its note, and the
+	// version it pushes touches a path whose land waits for an approval.
+	f.leave(t, "first.sh", waitsFor(marker))
+	f.leave(t, "tree/deploy/config.yaml", "port: 8080\n")
+	f.reworks(t, `echo "// rework $k" >> api/greet.go
+printf '{"skill":"af-impl","mode":"rework","outcome":"reworked","replies":[],"open_items":[]}' > "$rec/result"`)
+	f.faux.Script(t, agrees)
+	f.hub.SetPolicy("demo", hubtest.Policy{
+		Default: hubtest.Requirement{Checks: policy.Checks, FreshChecks: true},
+		Rules: []hubtest.Rule{{Name: "nightshift-1", Paths: []string{"deploy/**"},
+			Require: hubtest.Requirement{Approvals: 1, Checks: policy.Checks, FreshChecks: true}}},
+	})
+	r := f.implementsAndLands(t)
+	n, thread, rec := f.ready(t, r)
+
+	eventually(t, r, "the implementer's first session", func() bool { return len(f.claude.Calls(t)) == 1 })
+	noteOf(t, r, n, 1, "Keep the old log line")
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	approval := waitingOn(t, r, n, land.KindApproval)
+
+	// The note reached a rework that started before the gate ran on the
+	// first session's version, which nothing gated or reviewed.
+	calls := f.claude.Calls(t)
+	if len(calls) != 2 || !strings.Contains(calls[1].Record("findings"), `"source":"person","text":"Keep the old log line"`) {
+		t.Fatalf("the implementer ran %d times, want twice, the second a rework given the note", len(calls))
+	}
+	var implementers []hubtest.Session
+	for _, s := range f.hub.Sessions() {
+		if s.Archetype == session.RoleImplementer {
+			implementers = append(implementers, s)
+		}
+	}
+	if len(implementers) != 2 || implementers[0].Status != "completed" {
+		t.Fatalf("the hub holds the implementer sessions %+v, want two, the first completed", implementers)
+	}
+	for name, want := range map[string]string{gate.CheckName: "passed: " + gateSummary, review.CheckName: "passed: reviewer agrees"} {
+		if got := checksOf(f.hub, rec.Change, name); !reflect.DeepEqual(got, map[int]string{3: want}) {
+			t.Errorf("the hub holds the results %v of the check %s, want %q on the rework's version 3 alone", got, name, want)
+		}
+	}
+	lines := threadLines(t, r, thread)
+	want := []string{
+		"note Keep the old log line",
+		"note_delivered note 1 given to session " + implementers[1].ID,
+		"state reviewing -> landing: review passed on version 3",
+	}
+	if !inOrder(lines, want) {
+		t.Errorf("thread show printed the entries\n%s\nwant them to hold, in this order,\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+
+	// A note to the landing that waits for the approval withdraws it.
+	noteOf(t, r, n, 2, "Do not touch deploy/")
+
+	if got := checksOf(f.hub, rec.Change, land.ReleaseCheck); got[3] != "failed: note from the owner" {
+		t.Errorf("the hub holds the results %v of the check %s, want failed with the note's summary on version 3", got, land.ReleaseCheck)
+	}
+	closedAs(t, r, approval, "superseded by a note")
+	eventually(t, r, "the review of the rework's version 4", func() bool {
+		return checksOf(f.hub, rec.Change, review.CheckName)[4] == "passed: reviewer agrees"
+	})
+	if got := checksOf(f.hub, rec.Change, gate.CheckName); got[4] != "passed: "+gateSummary {
+		t.Errorf("the hub holds the results %v of the check %s, want passed on version 4", got, gate.CheckName)
+	}
+	calls = f.claude.Calls(t)
+	if len(calls) != 3 || !strings.Contains(calls[2].Record("findings"), `"source":"person","text":"Do not touch deploy/"`) {
+		t.Errorf("the implementer ran %d times, want a third time, a rework given the second note", len(calls))
+	}
+	if c, _ := f.hub.Change("demo", rec.Change); c.State == "landed" {
+		t.Errorf("the hub's change is %+v, want the version that waited never landed", c)
+	}
+}
+
+func TestDaemon_GivesThePlannerTheNotesOfARunningPlanAndOfOneBeforeThePerson(t *testing.T) {
+	t.Parallel()
+	f := newPlanFlow(t, agrees)
+	marker := filepath.Join(t.TempDir(), "go")
+	if err := os.WriteFile(filepath.Join(f.dir, "before-1.sh"), []byte(waitsFor(marker)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := f.plans(t)
+	if code, _, stderr := r.nightshift("item", "new", "demo", "--text", "Add a greeting endpoint"); code != 0 {
+		t.Fatalf("item new exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+	f.planned(t, r, 1)
+
+	noteOf(t, r, 1, 1, "Use the existing router")
+	if open, err := r.d.Inbox().OpenDecisions(t.Context(), 1); err != nil || len(open) != 0 {
+		t.Errorf("item 1 has the open decisions %+v (%v) while its planner runs, want none", open, err)
+	}
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	first := planDecision(t, r, 1, "")
+
+	calls := f.claude.Calls(t)
+	if len(calls) != 2 || !strings.Contains(calls[1].Record("findings"), `"source":"person","text":"Use the existing router"`) {
+		t.Fatalf("the planner ran %d times before the plan decision, want twice, the second given the note", len(calls))
+	}
+
+	noteOf(t, r, 1, 2, "Name the route /hello")
+	closedAs(t, r, first, "superseded by a note")
+	planDecision(t, r, 1, first)
+
+	calls = f.claude.Calls(t)
+	if len(calls) != 3 || !strings.Contains(calls[2].Record("findings"), `"source":"person","text":"Name the route /hello"`) ||
+		strings.Contains(calls[2].Record("findings"), "Use the existing router") {
+		t.Errorf("the planner ran %d times, want a third time given the second note alone", len(calls))
+	}
+	itemReaches(t, r, 1, item.StateAwaitingApproval)
+	eventually(t, r, "both notes delivered", func() bool {
+		pending, err := r.d.Notes().Pending(t.Context(), 1)
+		return err == nil && len(pending) == 0
+	})
 }

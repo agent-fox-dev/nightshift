@@ -353,6 +353,29 @@ func TestRevise_SendsBackAPlanThatIsBeforeThePersonAlone(t *testing.T) {
 	}
 }
 
+func TestReviseWith_ClosesThePlanDecisionWithTheReasonGiven(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	it, _ := f.awaiting(t, pkgGreeting)
+	d := f.asked(t, it.Number)
+
+	if err := f.svc.ReviseWith(ctx, it.Number, "Use the existing router", "superseded by a note"); err != nil {
+		t.Fatalf("ReviseWith = %v, want nil", err)
+	}
+
+	if got, err := f.inbox.Decision(ctx, d.ID); err != nil || got.State != inbox.StateClosed || got.ClosedReason != "superseded by a note" {
+		t.Errorf("the decision is %s closed as %q (%v), want it closed as superseded by a note", got.State, got.ClosedReason, err)
+	}
+	if got := f.get(t, it.Number); got.State != item.StatePlanning || got.WaitingOn != nil {
+		t.Errorf("the item is %s and waits on %+v, want planning with no decision left open", got.State, got.WaitingOn)
+	}
+	want := []plan.Finding{{ID: "p1", Source: plan.SourcePerson, Text: "Use the existing router"}}
+	if p := f.stored(t, it.Number); p.Phase != plan.PhaseRevise || !reflect.DeepEqual(p.Pending, want) {
+		t.Errorf("the plan is %+v, want it in revise with the comment pending", p)
+	}
+}
+
 func TestStepAwaiting_AbandonsTheItemWithoutPreparing(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

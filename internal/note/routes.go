@@ -11,6 +11,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/api"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/plan"
 )
 
 // maxBody bounds the body of a note request; a text of MaxText code
@@ -115,10 +116,11 @@ func noteBody(w http.ResponseWriter, r *http.Request) (string, error) {
 }
 
 // writeError answers err: 400 invalid_request for a refused request, 404
-// not_found for an unknown item, 409 conflict for an item that takes no
-// note, and for a hand-over that failed 503 hub_unavailable while the hub
-// is unavailable, 500 internal otherwise. Nothing is answered to a client
-// that went away.
+// not_found for an unknown item, 409 conflict for an item that has landed
+// and for a plan whose decision the person answered (ADR 11), and for a
+// hand-over that failed 503 hub_unavailable while the hub is unavailable,
+// 502 hub_error for a landing the hub did not withdraw, 500 internal
+// otherwise. Nothing is answered to a client that went away.
 func (s *Service) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case r.Context().Err() != nil:
@@ -126,10 +128,12 @@ func (s *Service) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		api.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, item.ErrNotFound):
 		api.WriteError(w, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, ErrLanded), errors.Is(err, ErrConflict):
+	case errors.Is(err, ErrLanded), errors.Is(err, plan.ErrAnswered):
 		api.WriteError(w, http.StatusConflict, "conflict", err.Error())
 	case !s.hub.Available(hub.Worker):
 		api.WriteError(w, http.StatusServiceUnavailable, "hub_unavailable", err.Error())
+	case errors.Is(err, errHub):
+		api.WriteError(w, http.StatusBadGateway, "hub_error", err.Error())
 	default:
 		api.WriteError(w, http.StatusInternalServerError, "internal", err.Error())
 	}

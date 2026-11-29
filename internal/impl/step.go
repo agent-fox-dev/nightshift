@@ -2,6 +2,7 @@ package impl
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -152,10 +153,6 @@ func (s *Service) next(ctx context.Context, it item.Item) (bool, error) {
 	return false, nil
 }
 
-// implement asks for the implementer session that implements the package
-// in dir of the item n on the branch of its fork, which rec names, and
-// reports whether the step goes on. version is the version the item's
-// change has, 0 for an item without a change.
 // begin asks for the session of the item it that has the version of the
 // change of rec, 0 for none, to work on: an item with no change that uses
 // the package of another item, whose package is implemented already, is
@@ -178,12 +175,41 @@ func (s *Service) begin(ctx context.Context, it item.Item, rec change.Record, di
 	return s.implement(ctx, it.Number, rec, dir, version)
 }
 
+// implement asks for the implementer session that implements the package
+// in dir of the item n on the branch of its fork, which rec names, and
+// reports whether the step goes on. version is the version the item's
+// change has, 0 for an item without a change. The findings of the person
+// that wait, such as a note, are given to it beside the package in the
+// input notes, one file as a rework's findings are, which it must follow;
+// its accept takes them out of the waiting ones. The other findings wait
+// for the rework after it (ADR 11).
 func (s *Service) implement(ctx context.Context, n int64, rec change.Record, dir string, version int) (bool, error) {
-	return s.session(ctx, n, dir, rec.Change, version, session.Spec{
+	waiting, err := s.Waiting(ctx, n)
+	if err != nil {
+		return false, err
+	}
+	var notes []Finding
+	var ids []string
+	for _, f := range waiting {
+		if f.Source == SourcePerson {
+			notes = append(notes, f)
+			ids = append(ids, f.ID)
+		}
+	}
+	spec := session.Spec{
 		Item: n, Role: session.RoleImplementer, Step: StepName, Fork: rec.Fork, Branch: rec.Branch,
 		Prompt: "/af-impl " + dir + " --unattended --no-merge --result {result}",
-		Accept: func(ctx context.Context, res session.RunResult) error { return s.accept(ctx, n, res) },
-	})
+		Accept: func(ctx context.Context, res session.RunResult) error { return s.accept(ctx, n, res, ids) },
+	}
+	if len(notes) > 0 {
+		file, err := json.Marshal(notes)
+		if err != nil {
+			return false, err
+		}
+		spec.Prompt += "\nFindings of the person, each of which must be followed: {input:notes}"
+		spec.Inputs = map[string]string{"notes": string(file)}
+	}
+	return s.session(ctx, n, dir, rec.Change, version, spec)
 }
 
 // accepted does what follows the accept of an implementer session of the

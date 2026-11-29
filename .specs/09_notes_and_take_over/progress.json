@@ -3,7 +3,7 @@
   "spec_id": "09",
   "spec_name": "notes_and_take_over",
   "schema_version": 3,
-  "updated_at": "2026-11-29T14:40:32Z",
+  "updated_at": "2026-11-29T14:56:27Z",
   "tasks": [
     {
       "id": 1,
@@ -181,7 +181,165 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_ReworksANoteGivenWhileTheImplementerRunsAndOneThatWithdrawsALanding",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            },
+            {
+              "test": "./internal/impl:TestStep_StartsAReworkWithTheFindingsWaiting/a_package_with_a_task_to_do_and_a_finding_of_the_person",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            },
+            {
+              "test": "./internal/impl:TestStep_TakesThePersonsFindingsGivenWithTheFirstImplementationOutOfTheWaitingOnes",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_SendsBackThePlanOfAnItemAwaitingApprovalWithTheNote",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            },
+            {
+              "test": "./internal/plan:TestReviseWith_ClosesThePlanDecisionWithTheReasonGiven",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_GivesThePlannerTheNotesOfARunningPlanAndOfOneBeforeThePerson",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            },
+            {
+              "test": "./internal/plan:TestStepPlanning_RevisesForAFindingOfThePersonBeforePlanningEnds",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_WithdrawsTheLandingBeforeTheNoteStartsARework",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_ReworksANoteGivenWhileTheImplementerRunsAndOneThatWithdrawsALanding",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.6",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_RefusesANoteToALandingItemWhoseChangeLanded",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.7",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_KeepsNothingOfANoteWhoseHandOverFailed",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,

@@ -47,8 +47,8 @@ var (
 	// ErrLanded is a note to an item that has landed or ended: what it
 	// says goes into a new item.
 	ErrLanded = errors.New("landed")
-	// ErrConflict is a note to an item in a state that takes none yet.
-	ErrConflict = errors.New("conflict")
+	// errHub is a landing the hub could not withdraw.
+	errHub = errors.New("hub error")
 )
 
 // failure is an error of the service: its message, and one of the errors
@@ -62,10 +62,12 @@ func (e *failure) Error() string { return e.message }
 func (e *failure) Unwrap() error { return e.is }
 
 // Planner is what the service asks of the planning: to take a note as a
-// finding of the person for the plan's next revision, and how many such
-// findings no revision was given yet.
+// finding of the person for the plan's next revision, to send a plan that
+// is before the person back with a note, closing its decisions with
+// reason, and how many findings of the person no revision was given yet.
 type Planner interface {
 	AddFinding(ctx context.Context, n int64, text string) error
+	ReviseWith(ctx context.Context, n int64, comment, reason string) error
 	PendingFindings(ctx context.Context, n int64) (int, error)
 }
 
@@ -185,8 +187,10 @@ func (s *Service) lock(n int64) func() {
 // thread unread. An item in new or planning has it handed to the planner,
 // one in ready, implementing or reviewing to the implementer as the
 // finding note-<id>; a note the planner takes no finding for, as for an
-// item of kind spec, is kept for nobody until the item is ready. It ends
-// no session and closes no decision.
+// item of kind spec, is kept for nobody until the item is ready. There it
+// ends no session and closes no decision. An item in awaiting_approval
+// has its plan sent back with the note, and one in landing its landing
+// withdrawn and the note reworked, each closing decisions (effects.go).
 //
 // A text of 0 or more than MaxText code points is ErrInvalid, an unknown
 // item the item service's ErrNotFound, an item that is verifying,
@@ -204,38 +208,66 @@ func (s *Service) Add(ctx context.Context, n int64, text string) (Note, error) {
 	var to string
 	switch it.State {
 	case item.StateVerifying, item.StatePublishing, item.StateDone, item.StateAbandoned:
-		return Note{}, &failure{is: ErrLanded, message: fmt.Sprintf("item %d has landed; create a new item", n)}
+		return Note{}, landed(n)
 	case item.StateNew, item.StatePlanning:
 		to = ToPlanner
 	case item.StateReady, item.StateImplementing, item.StateReviewing:
 		to = ToImplementer
+	case item.StateAwaitingApproval:
+		return s.sendBack(ctx, it, text)
+	case item.StateLanding:
+		return s.withdraw(ctx, it, text)
 	default:
-		return Note{}, &failure{is: ErrConflict, message: fmt.Sprintf("item %d is %s and takes no note", n, it.State)}
+		return Note{}, fmt.Errorf("item %d is in the state %s, which no note is for", n, it.State)
 	}
-	nt := Note{Item: n, Text: text, Time: s.clock().UTC()}
-	if nt.ID, err = s.insert(ctx, nt); err != nil {
+	nt, err := s.store(ctx, n, text)
+	if err != nil {
 		return Note{}, err
 	}
 	handed, err := s.hand(ctx, nt, to)
 	if err != nil {
-		if _, rerr := s.db.ExecContext(context.WithoutCancel(ctx), `DELETE FROM notes WHERE id = ?`, nt.ID); rerr != nil {
-			fmt.Fprintf(s.logger, "item %d: removing note %d after its hand-over failed: %v\n", n, nt.ID, rerr)
-		}
+		s.remove(ctx, nt)
 		return Note{}, err
 	}
-	err = s.log.Tx(ctx, func(tx *event.Tx) error {
+	if err := s.keep(ctx, it, nt, handed); err != nil {
+		return Note{}, err
+	}
+	return nt, nil
+}
+
+// store stores text as a pending note of the item n, held by nobody,
+// with the clock's time, and returns it with its id.
+func (s *Service) store(ctx context.Context, n int64, text string) (Note, error) {
+	nt := Note{Item: n, Text: text, Time: s.clock().UTC()}
+	var err error
+	nt.ID, err = s.insert(ctx, nt)
+	return nt, err
+}
+
+// remove deletes the note nt, whose hand-over failed; its id is not given
+// again.
+func (s *Service) remove(ctx context.Context, nt Note) {
+	if _, err := s.db.ExecContext(context.WithoutCancel(ctx), `DELETE FROM notes WHERE id = ?`, nt.ID); err != nil {
+		fmt.Fprintf(s.logger, "item %d: removing note %d after its hand-over failed: %v\n", nt.Item, nt.ID, err)
+	}
+}
+
+// keep records that the note nt of it was handed to handed, nobody for an
+// empty one, and appends it to the item's thread, in one transaction.
+func (s *Service) keep(ctx context.Context, it item.Item, nt Note, handed string) error {
+	err := s.log.Tx(ctx, func(tx *event.Tx) error {
 		if handed != "" {
 			if _, err := tx.ExecContext(tx.Context(), `UPDATE notes SET handed_to = ? WHERE id = ?`, handed, nt.ID); err != nil {
 				return err
 			}
 		}
-		_, err := s.inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: EntryNote, Text: text})
+		_, err := s.inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: EntryNote, Text: nt.Text})
 		return err
 	})
 	if err != nil {
-		return Note{}, fmt.Errorf("item %d: keeping note %d: %w", n, nt.ID, err)
+		return fmt.Errorf("item %d: keeping note %d: %w", it.Number, nt.ID, err)
 	}
-	return nt, nil
+	return nil
 }
 
 // insert stores nt, pending and held by nobody, and returns its id.

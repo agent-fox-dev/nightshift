@@ -33,6 +33,10 @@ const (
 	SourceConflict = "conflict"
 )
 
+// givenFirst is the reply a finding of the person holds that was given
+// to the first implementation, which answers no finding.
+const givenFirst = "given with the first implementation"
+
 // sources are the sources a finding may have.
 var sources = []string{SourceGate, SourceReview, SourcePerson, SourceHealth, SourceConflict}
 

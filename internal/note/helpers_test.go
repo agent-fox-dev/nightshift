@@ -3,6 +3,7 @@ package note_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -58,12 +59,18 @@ type added struct {
 	text string
 }
 
+// revision is a call of ReviseWith.
+type revision struct {
+	n               int64
+	comment, reason string
+}
+
 // planner records what the service asks of the planning, and answers
-// AddFinding with refuse and PendingFindings with pending.
+// AddFinding and ReviseWith with refuse and PendingFindings with pending.
 type planner struct {
 	mu      sync.Mutex
 	added   []added
-	revised int
+	revised []revision
 	refuse  error
 	pending int
 }
@@ -81,18 +88,11 @@ func (p *planner) PendingFindings(context.Context, int64) (int, error) {
 	return p.pending, nil
 }
 
-func (p *planner) ReviseWith(context.Context, int64, string, string) error {
+func (p *planner) ReviseWith(_ context.Context, n int64, comment, reason string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.revised++
-	return nil
-}
-
-func (p *planner) Revise(context.Context, int64, string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.revised++
-	return nil
+	p.revised = append(p.revised, revision{n, comment, reason})
+	return p.refuse
 }
 
 func (p *planner) setPending(n int) {
@@ -101,10 +101,31 @@ func (p *planner) setPending(n int) {
 	p.pending = n
 }
 
-func (p *planner) calls() ([]added, int) {
+func (p *planner) calls() ([]added, []revision) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return slices.Clone(p.added), p.revised
+	return slices.Clone(p.added), slices.Clone(p.revised)
+}
+
+// trace is the calls of the implementer and the lander in their order,
+// each with the number of notes stored when it was made.
+type trace struct {
+	mu     sync.Mutex
+	lines  []string
+	stored func() int
+}
+
+func (tr *trace) add(format string, args ...any) {
+	line := fmt.Sprintf(format, args...) + fmt.Sprintf(" with %d stored", tr.stored())
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.lines = append(tr.lines, line)
+}
+
+func (tr *trace) calls() []string {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return slices.Clone(tr.lines)
 }
 
 // rework is a call of Rework.
@@ -120,9 +141,15 @@ type implementer struct {
 	reworks []rework
 	refuse  error
 	history map[int64][]string
+	trace   *trace
 }
 
 func (m *implementer) Rework(_ context.Context, n int64, findings []impl.Finding) error {
+	var given []string
+	for _, f := range findings {
+		given = append(given, fmt.Sprintf("%s %s %q", f.ID, f.Source, f.Text))
+	}
+	m.trace.add("Rework(%d, [%s])", n, strings.Join(given, ", "))
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reworks = append(m.reworks, rework{n, slices.Clone(findings)})
@@ -155,12 +182,18 @@ func (m *implementer) calls() []rework {
 	return slices.Clone(m.reworks)
 }
 
-// lander counts the landings the service withdraws.
-type lander struct{ withdrawn atomic.Int32 }
+// lander counts the landings the service withdraws, and answers each
+// with refuse.
+type lander struct {
+	withdrawn atomic.Int32
+	refuse    error
+	trace     *trace
+}
 
-func (l *lander) Withdraw(context.Context, int64, string) error {
+func (l *lander) Withdraw(_ context.Context, n int64, summary string) error {
 	l.withdrawn.Add(1)
-	return nil
+	l.trace.add("Withdraw(%d, %q)", n, summary)
+	return l.refuse
 }
 
 // hubState is a hub the test makes unavailable.
@@ -185,12 +218,21 @@ type fixture struct {
 	implementer *implementer
 	lander      *lander
 	hub         *hubState
+	trace       *trace
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{clock: &clock{now: t0}, path: storetest.Path(t), planner: &planner{}, implementer: &implementer{},
-		lander: &lander{}, hub: &hubState{}}
+	tr := &trace{}
+	f := &fixture{clock: &clock{now: t0}, path: storetest.Path(t), planner: &planner{}, implementer: &implementer{trace: tr},
+		lander: &lander{trace: tr}, hub: &hubState{}, trace: tr}
+	tr.stored = func() int {
+		var n int
+		if err := f.store.DB().QueryRow(`SELECT count(*) FROM notes`).Scan(&n); err != nil {
+			t.Errorf("counting the notes: %v", err)
+		}
+		return n
+	}
 	f.open(t)
 	return f
 }
@@ -227,8 +269,12 @@ func (f *fixture) open(t *testing.T) {
 			}
 			return root, nil
 		}))
-	if err := f.inbox.RegisterKind(inbox.Kind{Name: "test", Options: []inbox.Option{{Key: "yes", Does: "goes on"}}}); err != nil {
-		t.Fatal(err)
+	// The kind test stands for any kind, plan and approval for the kinds
+	// of the planning and the landing.
+	for _, kind := range []string{"test", "plan", "approval"} {
+		if err := f.inbox.RegisterKind(inbox.Kind{Name: kind, Options: []inbox.Option{{Key: "yes", Does: "goes on"}}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.svc = note.New(note.Config{
 		Store: st, Log: log, Items: f.items, Inbox: f.inbox, Hub: f.hub,
@@ -323,7 +369,13 @@ func (f *fixture) notes(t *testing.T, n int64) []note.Note {
 // openDecision opens a decision of the kind test on the thread th.
 func (f *fixture) openDecision(t *testing.T, th int64) inbox.Decision {
 	t.Helper()
-	d, err := f.inbox.Open(context.Background(), inbox.OpenRequest{Kind: "test", Thread: th, Question: "go on?", Recommended: "yes"})
+	return f.openKind(t, th, "test")
+}
+
+// openKind opens a decision of the kind kind on the thread th.
+func (f *fixture) openKind(t *testing.T, th int64, kind string) inbox.Decision {
+	t.Helper()
+	d, err := f.inbox.Open(context.Background(), inbox.OpenRequest{Kind: kind, Thread: th, Question: "go on?", Recommended: "yes"})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

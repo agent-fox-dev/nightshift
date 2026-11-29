@@ -52,15 +52,63 @@ package.
   entry is written, and its id is not given again; the route answers `503
   hub_unavailable` while the hub is unavailable to the worker token, else
   `500 internal`.
+- **A note sends a plan that is before the person back with the reason
+  `superseded by a note`.** `plan.Service.Revise` closes the open `plan`
+  decisions itself, before it changes the plan, so a close after it would
+  find none; `plan.Service.ReviseWith(ctx, n, comment, reason)` is Revise
+  with the reason its close writes, and `Revise` is `ReviseWith` with
+  `plan sent back`. The note service calls `ReviseWith` and then closes any
+  `plan` decision still open with the same reason
+  (`TestReviseWith_ClosesThePlanDecisionWithTheReasonGiven`,
+  `TestNoteRoute_SendsBackThePlanOfAnItemAwaitingApprovalWithTheNote`).
+- **A note to a plan whose decision the person answered is refused with
+  `409 conflict`**, the planning's message (`item <N>: its plan decision is
+  answered, and the answer is not carried out yet`), and nothing is stored.
+  The package counted every failure of the send back as `500 internal`;
+  this one is no failure but the person's own answer, which decides, and
+  the note is sent again once it is carried out (`internal/note/routes.go`
+  `writeError`).
+- **Planning does not end while a finding of the person waits.** A finding
+  added during the last round's revision, or after it and before the item
+  moved on, stayed pending while the plan went before the person or to
+  `ready`. Where the plan has ended with a finding of the person pending,
+  the planning's step sends it back to a revision for the pending findings
+  alone, with the verdict that ended the rounds dropped, and that revision
+  is reviewed as any other (`internal/plan/planning.go` `ended`,
+  `TestStepPlanning_RevisesForAFindingOfThePersonBeforePlanningEnds`).
+- **The first implementation is given the findings of the person that
+  wait**, a note to a `ready` item among them, in the input `notes`: one
+  JSON array as a rework's findings file holds them, named in the prompt's
+  line `Findings of the person, each of which must be followed:
+  {input:notes}`. Their ids are taken when the request is built, and the
+  session's accept moves them to the item's history with the reply `given
+  with the first implementation`, in the transaction that keeps its
+  result; a finding of another source, and one stored during the session,
+  waits for the rework after it (`internal/impl/step.go` `implement`,
+  `TestStep_TakesThePersonsFindingsGivenWithTheFirstImplementationOutOfTheWaitingOnes`).
+- **A note to a landing item withdraws the landing before anything is
+  stored**: `land.Service.Withdraw` reports `nightshift-release` failed with
+  `note from the owner`; `land.ErrLanded` refuses the note as for an item
+  that is `verifying`, and another error answers `503 hub_unavailable`
+  while the hub is unavailable, else `502 hub_error` with its first line.
+  Then the note is reworked, which moves the item to `implementing`, and
+  every open decision of the item is closed as `superseded by a note`
+  (`TestNoteRoute_WithdrawsTheLandingBeforeTheNoteStartsARework`).
 
 ## Consequences
 
 - The thread says which session a note reached, at the latest when the
   item next changes or another of its sessions ends.
-- A note to an item in `awaiting_approval` or `landing` is refused with
-  `409 conflict` until what a note starts there is built.
+- A note to an item in `awaiting_approval` closes its `plan` decision and
+  has the planner revise the plan with it, and the person is asked again;
+  a note to an item in `landing` keeps the version that waited from
+  landing and has it reworked, gated and reviewed again
+  (`TestDaemon_GivesThePlannerTheNotesOfARunningPlanAndOfOneBeforeThePerson`,
+  `TestDaemon_ReworksANoteGivenWhileTheImplementerRunsAndOneThatWithdrawsALanding`).
+- A plan whose rounds ended with a finding of the person pending is
+  revised and reviewed once more, past its number of rounds.
 - Tests: `internal/note/note_test.go`, `internal/note/routes_test.go`,
   `TestItemNote_PrintsTheNoteOrTheRefusal` and
   `TestItemNote_RefusesAWrongCommandLine` (`internal/cli/cli_test.go`),
   `TestPendingFindings_CountsThePersonsFindingsNoRevisionWasGivenYet`
-  (`internal/plan/review_test.go`).
+  (`internal/plan/review_test.go`), and the tests named above.
