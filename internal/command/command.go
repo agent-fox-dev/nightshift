@@ -85,6 +85,8 @@ type Identity func(cmd *exec.Cmd) (end func(), err error)
 type Runner struct {
 	mu       sync.Mutex
 	identity Identity
+	// timer, when set, gives the channel a command's timeout fires on.
+	timer func(time.Duration) <-chan time.Time
 	// beforeSignal, when set, is called with the group's id each time Run
 	// is about to signal a command's process group; a test watches it.
 	beforeSignal func(pgid int)
@@ -96,6 +98,17 @@ func (r *Runner) SetIdentity(id Identity) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.identity = id
+}
+
+// SetTimer makes Run wait for a command's timeout on the channel that
+// timer, given the spec's Timeout, returns at the start, in place of a timer
+// of the wall clock; nil restores that. A test sets it to time a command out
+// once the command has reached a point of its choosing, so that the result
+// does not depend on how soon a loaded machine runs the command.
+func (r *Runner) SetTimer(timer func(time.Duration) <-chan time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.timer = timer
 }
 
 // Run runs spec.Line with sh -c in spec.Dir and waits for it. A command
@@ -110,7 +123,7 @@ func (r *Runner) SetIdentity(id Identity) {
 // Result.
 func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
 	r.mu.Lock()
-	identity := r.identity
+	identity, setTimer := r.identity, r.timer
 	r.mu.Unlock()
 	if err := validate(spec, identity == nil); err != nil {
 		return Result{}, err
@@ -199,13 +212,19 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
 	exited := make(chan error, 1)
 	go func() { exited <- AwaitExit(cmd.Process.Pid) }()
 
-	timer := time.NewTimer(spec.Timeout)
-	defer timer.Stop()
+	var timeout <-chan time.Time
+	if setTimer != nil {
+		timeout = setTimer(spec.Timeout)
+	} else {
+		timer := time.NewTimer(spec.Timeout)
+		defer timer.Stop()
+		timeout = timer.C
+	}
 	var timedOut bool
 	var awaitErr, ctxErr error
 	select {
 	case awaitErr = <-exited:
-	case <-timer.C:
+	case <-timeout:
 		timedOut = true
 		r.killGroup(cmd, end)
 		awaitErr = <-exited

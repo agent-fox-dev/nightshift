@@ -175,6 +175,45 @@ func TestRun_EndsTheProcessesTheCommandStarted(t *testing.T) {
 	}
 }
 
+func TestRun_TimesOutWhenTheTimerSetFires(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var runner command.Runner
+	var asked time.Duration
+	runner.SetTimer(func(d time.Duration) <-chan time.Time {
+		asked = d
+		timeout := make(chan time.Time, 1)
+		go func() {
+			// Fire once the command has written its line, not at d.
+			for {
+				if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
+					timeout <- time.Now()
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+		return timeout
+	})
+
+	res, err := runner.Run(t.Context(), command.Spec{Dir: dir, Line: "echo started; touch ready; sleep 300", Timeout: time.Hour, TailLines: 10})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.TimedOut || !slices.Equal(res.Tail, []string{"started"}) {
+		t.Errorf("result %+v, want timed out with the tail [started]", res)
+	}
+	if asked != time.Hour {
+		t.Errorf("the timer was asked for %v, want the spec's timeout, 1h", asked)
+	}
+
+	runner.SetTimer(nil)
+	res, err = runner.Run(t.Context(), command.Spec{Dir: dir, Line: "sleep 300", Timeout: 50 * time.Millisecond, TailLines: 1})
+	if err != nil || !res.TimedOut {
+		t.Errorf("Run with the timer unset = %+v, %v; want timed out at the spec's timeout", res, err)
+	}
+}
+
 // Once the shell is reaped, its process id, which is the group's, is free
 // for another process, and a signal to the group could reach a stranger.
 func TestRun_SignalsTheGroupOnlyBeforeTheShellIsReaped(t *testing.T) {
