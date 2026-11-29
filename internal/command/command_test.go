@@ -64,6 +64,40 @@ func TestRun_KeepsTheTailOfStandardOutputAndError(t *testing.T) {
 	}
 }
 
+func TestRun_KeepsTheStartOfStandardOutputApartFromTheTail(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		line     string
+		want     string
+		wantCut  bool
+		wantTail []string
+	}{
+		{name: "standard output whole, standard error in the tail", line: "printf 'a\\nb'; echo err >&2", want: "a\nb", wantTail: []string{"err"}},
+		{name: "nothing printed", line: "exit 0", want: "", wantTail: []string{}},
+		{name: "exactly as much as is kept", line: "printf 12345678", want: "12345678", wantTail: []string{}},
+		{name: "more than is kept, read to its end", line: `head -c 2000000 /dev/zero | tr '\0' c; echo done >&2`, want: "cccccccc", wantCut: true, wantTail: []string{"done"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var runner command.Runner
+			res, err := runner.Run(t.Context(), command.Spec{
+				Dir: t.TempDir(), Line: tt.line, Timeout: 10 * time.Second, TailLines: 10, StdoutBytes: 8,
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if string(res.Stdout) != tt.want || res.StdoutCut != tt.wantCut {
+				t.Errorf("standard output %q, cut %v; want %q, %v", res.Stdout, res.StdoutCut, tt.want, tt.wantCut)
+			}
+			if !slices.Equal(res.Tail, tt.wantTail) {
+				t.Errorf("tail %q, want %q", res.Tail, tt.wantTail)
+			}
+		})
+	}
+}
+
 func TestRun_EndsTheProcessesTheCommandStarted(t *testing.T) {
 	t.Parallel()
 	const waits = "echo started; sleep 300 & echo $! > pid; wait"

@@ -232,7 +232,7 @@ func (s *Service) gating(ctx context.Context, n int64, ch hub.Change) error {
 	if err != nil {
 		return fmt.Errorf("item %d: cannot fetch %s of %s for the gate: %w", n, ch.HeadSHA, rec.Fork, err)
 	}
-	verdict, err := gate.Run(ctx, gate.Options{Runner: s.runner, Dir: clone, Package: dir, Timeout: s.timeout, StateDir: own, ReadFile: s.readFile})
+	verdict, err := gate.Run(ctx, gate.Options{Runner: s.runner, Dir: clone, Package: dir, Timeout: s.timeout, StateDir: own})
 	if err != nil {
 		return err
 	}

@@ -202,7 +202,8 @@ grepping for declarations.
   - `internal/gate/gatetest`: `WriteSpeca(t, dir)` writes a fake `speca`
     into a directory to put first on `PATH` (`Dir`, `Path`, `Runner(t)`
     for a `command.Runner` that finds it); `Print(t, outputs...)` (one per
-    run, the last repeated), `Exit` and `Sleep` script it, `Pass(summary)`,
+    run, the last repeated), `Exit`, `Sleep` and `Do` (shell commands run
+    as a gate's own are) script it, `Pass(summary)`,
     `Fail(summary, tail)` and `Envelope` build what it prints, and
     `Runs(t)` gives each run's arguments, directory, `HEAD` and state
     directory.
