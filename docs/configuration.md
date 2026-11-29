@@ -195,6 +195,12 @@ it belongs to that user.
 It belongs to no registered slug, so a start of the daemon removes it, and
 the next import clones it again.
 
+Planning reads each item's fork through a clone of the daemon's own,
+`clones_dir/<fork slug>.plan` (`clones_dir/demo--i12.plan`), never through
+the session's clone. It too is removed by a start of the daemon and cloned
+again when it is next needed, and removed for good when its item is done or
+abandoned. Planning adds no configuration key.
+
 ## The two hub tokens
 
 Both are personal access tokens of the person's Parley account

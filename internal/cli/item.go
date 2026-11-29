@@ -26,7 +26,7 @@ const maxText = 20_000
 
 func init() {
 	AddWorkspaceListColumn("items", openItems)
-	registerGroup("item", "take in work items, list, show, pause, resume and abandon them", itemCommands)
+	registerGroup("item", "take in work items, plan, list, show, pause, resume and abandon them", itemCommands)
 }
 
 // itemCommands are the commands of nightshift item, in the order its usage
@@ -43,6 +43,12 @@ var itemCommands = []subcommand{
 		synopsis: "import <slug> (--issue <N> [--no-plan-approval] | --spec <NN>)",
 		summary:  "create a work item from an issue of the forge or from a spec package",
 		setup:    setupItemImport,
+	},
+	{
+		name:     "plan",
+		synopsis: "plan <N> [--no-plan-approval]",
+		summary:  "have a work item planned that waits in new, such as a part split off another",
+		setup:    setupItemPlan,
 	},
 	{
 		name:     "list",
@@ -451,6 +457,30 @@ func setupItemAbandon(*flag.FlagSet) func(*Call, []string) int {
 			return 0
 		}
 		fmt.Fprintf(c.Stdout, "item %d abandoned\n", number)
+		return 0
+	}
+}
+
+func setupItemPlan(fs *flag.FlagSet) func(*Call, []string) int {
+	unapproved := noPlanApproval(fs)
+	return func(c *Call, args []string) int {
+		number, code := positiveID(c, args, "item number")
+		if code != 0 {
+			return code
+		}
+		body := map[string]any{}
+		if *unapproved {
+			body["no_plan_approval"] = true
+		}
+		answer, code := c.post("/api/v1/items/"+strconv.FormatInt(number, 10)+"/plan", body)
+		if code != 0 {
+			return code
+		}
+		if c.JSON {
+			c.Stdout.Write(answer)
+			return 0
+		}
+		fmt.Fprintf(c.Stdout, "planning item %d\n", number)
 		return 0
 	}
 }

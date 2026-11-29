@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -59,6 +60,10 @@ type policyState struct {
 	onPut     func()
 	failNext  *scriptedError
 	puts      []PolicyPut
+	// evaluation is what an evaluation of the policy answers, and
+	// evaluated the paths of each one asked for.
+	evaluation []Evaluated
+	evaluated  [][]string
 }
 
 type scriptedError struct {
@@ -370,4 +375,145 @@ func cloneRequirement(req Requirement) Requirement {
 	req.Approvers = slices.Clone(req.Approvers)
 	req.Checks = slices.Clone(req.Checks)
 	return req
+}
+
+// RouteEvaluatePolicy is the route that says which requirements of a
+// workspace's policy a list of paths would select; SetError scripts it.
+const RouteEvaluatePolicy = "POST /api/v1/workspaces/{slug}/policy/evaluate"
+
+// maxEvaluatedPaths is the most paths one evaluation takes.
+const maxEvaluatedPaths = 2000
+
+// Evaluated is one requirement an evaluation of a workspace's policy
+// answers: the rule it comes from, default for the default requirement,
+// how many approvals it requires and whether it blocks.
+type Evaluated struct {
+	Rule      string
+	Approvals int
+	Block     bool
+}
+
+// SetEvaluation scripts what POST …/policy/evaluate of the workspace slug
+// answers, whatever the paths: the requirements reqs, in order. A
+// workspace nothing was scripted for, or scripted with no requirement,
+// answers what its stored policy selects for the paths.
+func (h *Hub) SetEvaluation(slug string, reqs ...Evaluated) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.policyOf(slug).evaluation = slices.Clone(reqs)
+}
+
+// Evaluations is the paths of every evaluation of the policy of slug the
+// hub was asked for by a caller it let through, in order.
+func (h *Hub) Evaluations(slug string) [][]string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([][]string, 0, len(h.policyOf(slug).evaluated))
+	for _, paths := range h.policyOf(slug).evaluated {
+		out = append(out, slices.Clone(paths))
+	}
+	return out
+}
+
+// evaluatePolicy answers the requirements the workspace's policy selects
+// for 1 to 2,000 paths none of which starts with a slash, or those a test
+// scripted in their place; it writes nothing.
+func (h *Hub) evaluatePolicy(w http.ResponseWriter, r *http.Request) {
+	_, ws, ok := h.workspaceAs(w, r, "changes:read", "changes:write")
+	if !ok || h.scripted(w, r, RouteEvaluatePolicy) {
+		return
+	}
+	var body struct {
+		Paths []string `json:"paths"`
+	}
+	if !h.decode(w, r, &body) {
+		return
+	}
+	if len(body.Paths) < 1 || len(body.Paths) > maxEvaluatedPaths ||
+		slices.ContainsFunc(body.Paths, func(p string) bool { return p == "" || strings.HasPrefix(p, "/") }) {
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "paths holds 1 to 2,000 repository paths, none starting with /")
+		return
+	}
+	h.mu.Lock()
+	st := h.policyOf(ws.Slug)
+	st.evaluated = append(st.evaluated, slices.Clone(body.Paths))
+	scripted := slices.Clone(st.evaluation)
+	policy := clonePolicy(st.policy)
+	h.mu.Unlock()
+	// selected is one requirement with the paths it holds for.
+	type selected struct {
+		Evaluated
+		paths []string
+	}
+	var reqs []selected
+	for _, req := range scripted {
+		reqs = append(reqs, selected{Evaluated: req, paths: body.Paths})
+	}
+	if scripted == nil {
+		rest := slices.Clone(body.Paths)
+		for _, rule := range policy.Rules {
+			var paths []string
+			for _, p := range body.Paths {
+				if matchesAny(rule.Paths, p) && !matchesAny(rule.Exclude, p) {
+					paths = append(paths, p)
+					rest = slices.DeleteFunc(rest, func(r string) bool { return r == p })
+				}
+			}
+			if len(paths) > 0 {
+				reqs = append(reqs, selected{Evaluated{Rule: rule.Name, Approvals: rule.Require.Approvals, Block: rule.Require.Block}, paths})
+			}
+		}
+		// The default holds for the paths no rule selects.
+		if len(rest) > 0 {
+			reqs = append(reqs, selected{Evaluated{Rule: "default", Approvals: policy.Default.Approvals, Block: policy.Default.Block}, rest})
+		}
+	}
+	status := "ready"
+	requirements := make([]map[string]any, 0, len(reqs))
+	for _, req := range reqs {
+		switch {
+		case req.Block:
+			status = "blocked"
+		case req.Approvals > 0 && status == "ready":
+			status = "pending"
+		}
+		requirements = append(requirements, map[string]any{
+			"rule": req.Rule, "paths": req.paths,
+			"approvals": map[string]any{"required": req.Approvals, "counted": 0, "approvers": []string{}},
+			"checks":    []any{}, "block": req.Block, "satisfied": !req.Block && req.Approvals == 0,
+		})
+	}
+	h.answer(w, r, http.StatusOK, "", map[string]any{"policy_revision": policy.Revision, "status": status, "requirements": requirements})
+}
+
+// matchesAny reports whether one of the globs matches the repository path
+// name.
+func matchesAny(globs []string, name string) bool {
+	return slices.ContainsFunc(globs, func(glob string) bool {
+		return matchSegments(strings.Split(glob, "/"), strings.Split(name, "/"))
+	})
+}
+
+// matchSegments matches a path, by its segments, against a glob's: ** is
+// any number of segments, none included, and any other segment matches
+// one segment as path.Match has it.
+func matchSegments(glob, name []string) bool {
+	if len(glob) == 0 {
+		return len(name) == 0
+	}
+	if glob[0] == "**" {
+		for skip := 0; skip <= len(name); skip++ {
+			if matchSegments(glob[1:], name[skip:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(name) == 0 {
+		return false
+	}
+	if ok, err := path.Match(glob[0], name[0]); err != nil || !ok {
+		return false
+	}
+	return matchSegments(glob[1:], name[1:])
 }

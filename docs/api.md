@@ -437,6 +437,25 @@ workspace that is not registered, `404 not_found`.
 
 `200` with the item and the whole of its source.
 
+### `POST /api/v1/items/{number}/plan`
+
+Asks for the plan of a `defect` or a `change_request` that is `new`, with no
+body or `{"no_plan_approval"?: bool}`. `200` answers the item, still `new`:
+the scheduler's next pass moves it to `planning`. It is needed only for an
+item made from another, which is not planned by itself; for any other it
+changes nothing but the option. `no_plan_approval: true` stores that the
+item's plan needs no approval; once stored it stays, whatever a later
+request says. A second request for an item that is still `new` is `200`
+too.
+
+| Status | `error_type` | When |
+|---|---|---|
+| `400` | `invalid_request` | a number that is not a positive integer; a body that is not a JSON object (`the body must be empty or a JSON object`), holds another member (`a plan request has no member x; it has [no_plan_approval]`) or a `no_plan_approval` that is not `true` or `false` |
+| `404` | `not_found` | `item <N> not found` |
+| `409` | `conflict` | `item <N> is <state>, not new`, or for an imported spec package `item <N> is a spec package and needs no plan` |
+
+A refused request stores nothing.
+
 ### `POST /api/v1/items/{number}/abandon`
 
 Ends an item that has not landed, with no body or `{"reason"}`. The hooks
@@ -597,6 +616,41 @@ the daemon stopped in between. A handler that returns an error is called
 again every 30 seconds until it succeeds; the first failure is written to
 the thread as `decision_effect_failed` (`<kind>: <option> could not be
 carried out: <error>`).
+
+### The kind `plan`
+
+Planning ends in a decision of the kind `plan` on the item's thread, with
+the question `Approve the plan for item <N>?` and `item <N>` as what it
+blocks, while the item is `awaiting_approval`. Its options, in this order:
+
+| Option | `does` | Comment |
+|---|---|---|
+| `approve` | `activates the package and makes the item ready` | |
+| `revise` | `sends the plan back to the planner with your comment` | required |
+| `abandon` | `ends the item without landing` | |
+
+`approve` is recommended when the reviewer agreed; `revise` when it objected
+to the end, when an activation failed, and for a decision that was opened
+again. Its evidence, in this order:
+
+| `label` | What |
+|---|---|
+| `plan` | `text`: the whole package rendered as Markdown |
+| `draft change` | `url`: `<hub.endpoint>/api/v1/workspaces/<slug>/changes/<number>`; `text`: the change's ref (`demo#3`) |
+| `files the tasks expect to touch` | `text`: the distinct `touches` of the package's tasks, one to a line, or `none` |
+| `policy` | one entry for each rule the hub says those paths would select: `blocked by rule <name>`, or `likely to need your approval under rule <name>` for a rule that requires an approval; none for any other |
+| `reviewer's verdict` | `text`: `agree` or `object` |
+| `open finding` | for a plan the reviewer objected to the end, one entry for each finding of its last review: the finding, a line break and `planner's reply: <the reply>` (`no reply` without one) |
+| `split off` | one entry for each part the planner left out of the package: `item <M>: <its title>` |
+| `activation failed` | after an activation the spec tool refused: the last 50 lines of its output; after one refused because the item's branch moved since the plan was accepted: one line that names the branch's commit and the accepted one |
+
+An answer is stored and carried out when the item's step is next called, so
+an answer to the decision of a paused item takes effect at the resume.
+`approve` activates the package on the item's branch of its fork, when the
+branch is still at the commit the plan was accepted at, and moves the item
+to `ready`; `revise` moves it back to `planning` with the comment
+as a finding the planner must follow; `abandon` abandons the item, which
+abandons its change on the hub.
 
 ### `GET /api/v1/decisions`
 

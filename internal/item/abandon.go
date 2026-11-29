@@ -16,12 +16,24 @@ type abandonHook struct {
 }
 
 // OnAbandon makes fn, named name, be called with every item before it is
-// abandoned, after the hooks registered before it.
+// abandoned, after the hooks registered before it; AbandonReason of its
+// context is the abandon's reason.
 func (s *Service) OnAbandon(name string, fn func(ctx context.Context, it Item) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onAbandon = append(s.onAbandon, abandonHook{name, fn})
 }
+
+// AbandonReason is the reason of the abandon whose hook ctx was given to,
+// so that a hook can pass on why the person stopped the item; it is empty
+// for any other context.
+func AbandonReason(ctx context.Context) string {
+	reason, _ := ctx.Value(abandonReasonKey{}).(string)
+	return reason
+}
+
+// abandonReasonKey is the context key of an abandon's reason.
+type abandonReasonKey struct{}
 
 // Abandon ends the item number: it calls the OnAbandon hooks in the order
 // they were registered, writing the error of one to the item's thread as
@@ -49,8 +61,10 @@ func (s *Service) Abandon(ctx context.Context, number int64, reason string) (Ite
 	s.mu.RLock()
 	hooks := slices.Clone(s.onAbandon)
 	s.mu.RUnlock()
+	// The hooks alone are given the reason, which AbandonReason reads.
+	hookCtx := context.WithValue(ctx, abandonReasonKey{}, reason)
 	for _, h := range hooks {
-		failed := h.fn(ctx, it)
+		failed := h.fn(hookCtx, it)
 		if failed == nil {
 			continue
 		}

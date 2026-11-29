@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/api"
+	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
@@ -27,6 +28,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
+	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
@@ -89,6 +91,10 @@ type Env struct {
 	// before the API serves, so that a test registers what a later package
 	// would, such as a decision kind and its handlers.
 	Wire func(*Daemon)
+	// NoPlanSteps starts the daemon without the steps that plan an item:
+	// a new item stays new until something else moves it, so that a test
+	// walks its items through their states by hand.
+	NoPlanSteps bool
 
 	// Stdin is what the session helper reads its command from; nil means
 	// the process's standard input.
@@ -119,14 +125,8 @@ type Env struct {
 // error. Once serving, it runs until SIGTERM or SIGINT, reloading its hub
 // tokens on SIGHUP, and rides out an outage of the hub.
 func Run(args []string, env Env) int {
-	// The helper reads its command from its standard input and takes no
-	// flags: sudo starts it with this argument alone.
-	if len(args) > 0 && args[0] == session.HelperArg {
-		stdin := env.Stdin
-		if stdin == nil {
-			stdin = os.Stdin
-		}
-		return session.HelperMain(stdin, env.Stdout, env.Stderr, env.HelperOptions...)
+	if code, ran := runMode(args, env); ran {
+		return code
 	}
 	fs := flag.NewFlagSet("nightshiftd", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
@@ -214,6 +214,31 @@ func Run(args []string, env Env) int {
 	return 0
 }
 
+// runMode runs the program as what its first argument makes of it in
+// place of the daemon, and reports whether it did, with the exit code.
+// Neither mode takes a flag, reads the configuration or opens anything of
+// the daemon's.
+func runMode(args []string, env Env) (code int, ran bool) {
+	if len(args) == 0 {
+		return 0, false
+	}
+	switch args[0] {
+	case session.HelperArg:
+		// The helper reads its command from its standard input: sudo starts
+		// it with this argument alone.
+		stdin := env.Stdin
+		if stdin == nil {
+			stdin = os.Stdin
+		}
+		return session.HelperMain(stdin, env.Stdout, env.Stderr, env.HelperOptions...), true
+	case plan.ActivateArg:
+		// The activation of a package runs in a clone, as the user the
+		// clone belongs to, started by the daemon through its runner.
+		return plan.ActivateMain(args[1:], env.Stderr), true
+	}
+	return 0, false
+}
+
 // open opens the store, ensures the client token and listens, in that
 // order, then builds the API with the routes of the packages built on the
 // store. Its error is the line Run prints, named after the step that
@@ -288,12 +313,49 @@ func (d *Daemon) open() error {
 	// sessions are ended and its directory is removed.
 	d.sched.RegisterWith(d.items)
 	d.sessions.RegisterWith(d.items)
+	if err := d.wirePlanning(st, log); err != nil {
+		st.Close()
+		return fmt.Errorf("plans: %w", err)
+	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
 	d.workspaces.Decorate(d.sched.DecorateWorkspace)
 	d.sessions.ObserveUsage(d.sched.ObserveUsage)
 	d.workspaces.SetTokensUsed(d.sched.TokensToday)
+	return nil
+}
+
+// wirePlanning builds the services that give an item its fork, its change
+// and its plan, over the item, session and scheduler services, and
+// registers their hooks, the plan route, the plan decision and the steps
+// that plan an item.
+func (d *Daemon) wirePlanning(st *store.Store, log *event.Log) error {
+	// After the session service's hook: an abandoned item's sessions are
+	// ended before its change is abandoned, so that none pushes to a change
+	// the hub has closed.
+	d.changes = change.New(st, log, d.hub, d.items, d.inbox)
+	d.changes.RegisterWith(d.items)
+	// After the change service, whose forks a plan's package number is read
+	// through. The steps are what plans an item by itself; the route and
+	// the service are there without them.
+	d.plans = plan.New(plan.Config{
+		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Changes: d.changes, Hub: d.hub,
+		Sessions: d.sched, Runner: d.runner, ClonesDir: d.cfg.ClonesDir,
+	})
+	d.plans.Mount(d.api)
+	// An item that ended keeps no package text and no clone of its fork.
+	d.plans.RegisterWith(d.items)
+	// The plan decision and its handlers are there with or without the
+	// steps: an answer a stopped daemon left is stored at every start.
+	if err := d.plans.RegisterDecision(); err != nil {
+		return err
+	}
+	if !d.env.NoPlanSteps {
+		d.sched.RegisterStep(item.StateNew, d.plans.StepNew)
+		d.sched.RegisterStep(item.StatePlanning, d.plans.StepPlanning)
+		d.sched.RegisterStep(item.StateAwaitingApproval, d.plans.StepAwaiting)
+	}
 	return nil
 }
 
@@ -451,6 +513,8 @@ type Daemon struct {
 	items      *item.Service
 	sessions   *session.Service
 	sched      *sched.Scheduler
+	changes    *change.Service
+	plans      *plan.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
@@ -497,6 +561,14 @@ func (d *Daemon) Sessions() *session.Service { return d.sessions }
 // the packages that drive the items register their steps and start
 // guards with it.
 func (d *Daemon) Scheduler() *sched.Scheduler { return d.sched }
+
+// Changes holds each item's task fork and change on the hub; the packages
+// that plan, implement and land an item create and read them through it.
+func (d *Daemon) Changes() *change.Service { return d.changes }
+
+// Plans holds each item's plan: its package number, its package and what
+// its reviews and the person said of it.
+func (d *Daemon) Plans() *plan.Service { return d.plans }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

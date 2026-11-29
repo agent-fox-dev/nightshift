@@ -31,6 +31,8 @@ exit code. That is how the tests run both programs in-process.
 | `internal/workspace` | the registered workspaces: registration through its five checks, settings, state, removal, protection of paths, the health run, and their API routes |
 | `internal/inbox` | the threads with their entries and unread marks, the decisions with the registry of their kinds, the dispatch of answers to their handlers, the reminders, the hub watch, and their API routes |
 | `internal/item` | the work items: creation from a text, an issue or a spec package, the transition table, abandoning, linked items, their ties to the workspaces, and their API routes; it imports `internal/inbox`, never the reverse |
+| `internal/change` | an item's task fork and its change on the hub: `EnsureFork`, `Head`, `OpenDraft`, `Abandon` (the abandon hook `change`), `Get` and `Forget` |
+| `internal/plan` | planning: the steps of `new`, `planning` and `awaiting_approval`, the package number, the planner's and the reviewer's sessions, the acceptance of a package from the fork, the kept package text, the decision kind `plan`, the activation and the `activate-package` mode; it imports `internal/change`, never the reverse |
 | `internal/session` | the agent sessions: the start checks `roles` and `sessions`, the helper mode and `UserRunner` that run every command as the session user, `Service` (a session's hub record and token, its clone, `claude -p` or the review, its stream, its bounds, its end reports), recovery at start, the log route and the `sessions` status source |
 | `internal/session/sessiontest` | test helper: the helper re-executed from a test binary, a fake `claude`, a scripted reviewer's provider (`Faux`) |
 | `internal/sched` | the scheduler: the items' steps, the queue of sessions in their start order under the limits, the failures in a row, the decisions `session_failed` and `session_limit`, the daily count, pausing and its routes |
@@ -262,6 +264,181 @@ unreachable for 15 minutes it writes `hub unreachable since <time>` to
 every workspace's thread and notifies `hub_unreachable`, once per outage;
 each newly refused token is written the same way, without a notification.
 
+## Planning
+
+A `defect` or a `change_request` is carried by a spec package that a
+planner session writes, a reviewer reads and the person approves.
+`internal/plan` drives it with three step functions registered with the
+scheduler; each does one thing per call and returns, and the scheduler
+calls it again. Everything a plan holds is one row of the store, written in
+one transaction with the thread entry that belongs to it, so a daemon that
+stops between two calls goes on from the stored phase: no second fork,
+change, package number, split part or decision is made.
+
+**`new`** (`StepNew`). An imported package (`spec`) moves to `ready`
+(`imported package`). A `defect` or `change_request` moves to `planning`
+(`planning started`), whether or not the hub is reachable, unless it was
+made from another item (source type `item`): that one stays `new` until
+`POST /api/v1/items/{number}/plan` asks for its plan.
+
+**`planning`** (`StepPlanning`). While the hub is not available to the
+worker token it does nothing. Otherwise it ensures the item's fork, gives
+the item its package number and acts on the plan's phase:
+
+| Phase | What the step does |
+|---|---|
+| `draft` | takes a package the item's branch already holds under its number, or asks for the planner: role `planner`, step name `plan`, the branch `item-<N>`, the input `text` (the item's text; for an issue `# <title>`, the body, and each comment under `## Comment by <author>`), the prompt `/af-spec {input:text} --unattended --number <NN> --no-activate --result {result}`, with ` --defect` for a defect |
+| `review` | asks for the reviewer: role `reviewer`, step name `plan_review`, the accepted head as the commit; its prompt holds the item's text, the package's directory, the verdict object and every finding since the rounds were last counted from zero, with its id, its text and the planner's reply or `no reply` |
+| `revise` | takes a draft of the package that the branch holds beyond the accepted head and that differs from the kept text, as the result of a revision that was not stored, with no reply; otherwise asks for the planner again with the input `findings` and the prompt `/af-spec <package directory> --unattended --findings {input:findings} --no-activate --result {result}` |
+| `ended` | moves the item to `awaiting_approval` (`plan ready for approval`) when its plan needs an approval or the reviewer objected to the end; otherwise activates the package, writes `plan approved at creation: <change URL>` and moves it to `ready` (`plan approved at creation`) with no decision |
+
+A session that failed, was interrupted or was not started leaves the plan
+as it was; the scheduler counts the failure for the step name, and asks the
+person after the second in a row. A review that completed without a
+verdict the plan can act on (none, one that is neither `agree` nor
+`object`, or an objection that names no finding) is a review that did not
+complete: no round is counted, the thread gets `plan_review_unusable`, and
+the next call has the package reviewed again. A plan in `revise` with
+nothing to answer goes back to `review`.
+
+**The package number** (`Number`) is given once and kept: one above the
+greater of the highest numeric prefix among the directories under `.specs/`
+and `.specs/archive/` at the tip of the default branch, whether or not they
+load, and the highest number held by another item of the workspace that is
+neither `done` nor `abandoned`. It is taken under one lock per workspace
+and stored in the transaction that read the others; it has two digits,
+three from 100 on.
+
+**The acceptance** is the session's `Accept` function, so a refused result
+is a failed session with the refusal as its reason. In order: the result
+file's `outcome` is `written` (`planner: result has no outcome`, `planner:
+<outcome>: <reason>`); the fork has the branch (`branch item-<N> is not on
+the fork`); the branch's head holds a directory under `.specs` with the
+number, compared as a number (`no package <NN> on the branch`); it loads
+(`package <NN> does not load: <error>`); its validation has no error
+(`package <NN> does not validate: <check>: <message>`, the first; warnings
+do not refuse). After a completed session one transaction records the
+package's directory, the head and the phase `review`, keeps the text and
+writes `plan_written`; then each `remaining_scopes` entry of the result
+whose name the plan does not hold becomes a linked item of the item's kind
+(`CreateLinked`), which stays `new`, and the item's change is opened as a
+draft with the item's title, the `## Intent` section of the package's
+`prd.md` and the planner's session, whose id the plan keeps until the
+change is opened. Where one of the last two fails, the next call does what
+is left. A scope without a name is named by its place in the list
+(`part-<n>`); one with neither a text nor a summary makes no item, and the
+thread gets `plan_part_dropped`. Before an item is created for a part, a
+child of the item that was made from the part's text and that no part
+holds is taken as the part's: it is what a daemon that stopped between the
+item's creation and the plan's record left.
+
+**nightshift's own clone.** The package is read in
+`<clones_dir>/<fork slug>.plan`, brought to the branch's head with
+`gitclone.Sync`, never in the session's clone: what counts is what the hub
+holds. git is given a token minted for the one fetch, and for the push of
+an activation a token minted for that push ([ADR 05](adr/05-fetch-the-workspaces-clones-with-a-token-minted-for-each-fetch.md)).
+The clone does not outlive a start of the daemon, which removes the clones
+of no registered workspace; the next use clones it again. The fork a clone
+was made of is stored, so that the clone of a fork `Forget` dropped is
+removed when the item's next fork is used, and at the item's end
+([ADR 06](adr/06-activate-the-package-that-was-accepted-and-keep-what-a-stop-would-lose.md)).
+
+**The kept text** (`Kept`) is every regular file of the package's directory
+at each accepted head, in the store, so that a later package can restore a
+fork that expired. All of an item's kept texts and its clone are removed
+when the item becomes `done` or `abandoned`.
+
+**The rounds.** A round is one review and, when the reviewer objects, the
+revision that answers it. The reviewer's findings get the ids `r<round>.<n>`,
+the person's `p<n>`. The findings file of a revision is a JSON array: the
+last review's findings as `{"id", "source": "review", "text",
+"criterion"?}`, then the person's pending findings as `{"id", "source":
+"person", "text"}`. The planner's `replies` are stored with the findings of
+their ids, the person's too; a finding without one shows `no reply`. The
+plan holds the last objecting review's findings (`Plan.Findings`), which
+the decision shows, and the history of all of them since the rounds were
+last counted from zero (`Plan.History`): the reviewer's of every round and
+the person's a revision carried, which the next reviewer is shown. On `agree` planning
+ends, unless a finding of the person is pending, which starts one more
+revision, carrying the person's findings alone, and review. After the third
+objection in a row (`Config.Rounds`, default 3) the planner still revises
+and replies, and no fourth review runs: planning ends as objected.
+`AddFinding(ctx, item, text)` stores a finding of the person for the next
+revision of a `defect` or `change_request` that is `new`, `planning` or
+`awaiting_approval` (`ErrInvalid` for an empty text, `ErrNotPlanning`
+otherwise); it interrupts no session.
+
+**`awaiting_approval`** (`StepAwaiting`). While the hub is not available it
+does nothing. With no decision open it opens the decision `plan`
+([api.md](api.md#the-kind-plan)), asking the hub which rules the tasks'
+`touches` would select (`POST …/policy/evaluate`, the first 2,000, none
+starting with `/`); when that request fails nothing is opened and a later
+call tries again. The handlers of the three options only store the answer
+with the plan, once; the step carries it out, which is why an answer to a
+paused item's decision takes effect at the resume. A plan that records no
+decision takes the answer of a plan decision newer than every one it has
+settled: a daemon that stopped after it opened the decision and before the
+plan recorded it left that one. Before `approve` and
+`revise`, not before `abandon`, it calls the functions registered with
+`RegisterPrepare(name, fn)` in order; while one returns an error the step
+returns `prepare <name>: <error>` and the answer waits.
+
+- `approve`: the activation, the entry `plan_approved` (`package <NN_name>
+  activated`) and the move to `ready` (`plan approved`).
+- `revise` (`Revise(ctx, item, comment)`): the comment becomes a pending
+  finding of the person, the rounds are counted from zero and the history
+  of the findings is dropped, the phase is `revise`, and the item moves to
+  `planning` (`plan sent back`). Called by another part of nightshift,
+  `Revise` first closes the item's open plan decisions, and changes
+  nothing with `ErrAnswered` while the person's answer to the plan's
+  decision is not carried out yet. `ErrNotAwaiting` for an item in another
+  state, `ErrInvalid` for an empty comment.
+- `abandon`: `(*item.Service).Abandon(ctx, item, "plan abandoned")`, whose
+  hook `change` abandons the change on the hub with that reason.
+
+**The activation** brings the clone to the branch's head and, when that is
+the commit the package was accepted at and the package there is a `draft`,
+runs `<nightshiftd> activate-package <package
+directory>` in it through `command.Runner`, as the session user, commits
+the package's directory as `chore: activate package <NN_name>` with the
+author and committer `nightshift <nightshift@localhost>`, and pushes the
+commit to `item-<N>` of the fork. A package that is `active` already, on
+the activation's own commit on top of the accepted head whatever was
+committed outside the package's directory since, is left alone, so an
+answer carried out twice leaves one commit. When the command exits with 1,
+the spec tool's refusal, or the branch is at any other commit than those
+([ADR 06](adr/06-activate-the-package-that-was-accepted-and-keep-what-a-stop-would-lose.md)),
+nothing is pushed: the thread gets `activation_failed`, once for a failure
+recorded before a stop, the item is (or stays) `awaiting_approval`, and a
+new `plan` decision opens with the entry `activation failed` and `revise`
+recommended. A command that timed out or exited with another code, a push
+or a hub request that fails opens nothing: the step returns the error and
+the next call carries the answer out again.
+
+**`Reopen(ctx, item, reason, extra)`** returns an item whose approved plan
+did not hold (a later package: a revert) to `awaiting_approval` with the
+reason, from a state the transition table allows, and has a `plan` decision
+opened that shows the first one's evidence, from the kept text, followed by
+`extra`, with `revise` recommended, also for a plan that needed no
+approval. `ErrNotFound` for an item with no kept package; the item
+service's error for a state that does not allow the move, with the plan
+unchanged.
+
+**The fork and the change** (`internal/change`). `EnsureFork` creates the
+task fork `i<N>` of the workspace (slug `<workspace>--i<N>`) with
+`auto_change` off and the hub's default lifetime, and stores it with the
+branch name `item-<N>`; `OpenDraft` opens the item's one change from that
+branch as a draft. A fork or a change the hub says exists already (`409
+conflict`, `409 change_exists`) is taken as the item's: it is what a daemon
+that died between the hub's answer and its own store finds. `Forget` drops
+the stored fork and change and keeps the generation, so that the next
+`EnsureFork` creates `i<N>-<g>`, `g` from 2. While the hub is not available
+they return `change.ErrHubUnavailable` and send nothing. The thread entries
+are `fork_created`, `change_opened` and `change_abandoned`; the last is not
+written for a change the hub holds closed already (`409 change_closed`),
+which may have landed. None of the
+planning entries marks the thread unread, the decision's opening does.
+
 ## Workspaces
 
 A registration (`POST /api/v1/workspaces`) is one request that stays open
@@ -367,6 +544,13 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | move a work item | `(*item.Service).Transition(ctx, number, to, reason)` (`item.ErrTransition` for a move the table does not allow), on `Daemon.Items()` |
 | end a work item | `(*item.Service).Abandon(ctx, number, reason)`; `OnAbandon(name, func(ctx, item.Item) error)` for what an abandon has to end, called in the order registered |
 | create an item from another | `(*item.Service).CreateLinked(ctx, parent, kind, text)` |
+| the reason of an abandon, in an abandon hook | `item.AbandonReason(ctx)`; empty outside a hook |
+| an item's fork and change on the hub | `Daemon.Changes()`: `EnsureFork(ctx, item)`, `Head`, `OpenDraft(ctx, item, title, intent, sessionID)`, `Get` (a `change.Record` with `Workspace`, `Fork`, `GitURL`, `Branch`, `Generation`, `Change`, `ChangeRef`, `ChangeURL`; `change.ErrNotFound` without a fork), `Abandon(ctx, item, reason)`, and `Forget`, after which `EnsureFork` creates a new fork |
+| an item's plan | `Daemon.Plans()`: `Get` (the `plan.Plan`), `NeedsApproval`, `Number`, `Kept` (the `plan.Package` kept last: `Number`, `Dir`, `Head`, `Files`) |
+| act before an approval or a revision is carried out | `(*plan.Service).RegisterPrepare(name, func(ctx, item) error)`; while it returns an error the answer waits |
+| a finding of the person, or a plan sent back | `(*plan.Service).AddFinding(ctx, item, text)`, `Revise(ctx, item, comment)` |
+| ask for the plan's approval again | `(*plan.Service).Reopen(ctx, item, reason, []plan.Evidence{…})` |
+| a token for one git fetch or push | `(*hub.Client).WithFetchToken(ctx, slug, fn)`, `WithPushToken(ctx, slug, fn)`: minted for the call and revoked when it returns |
 | act on an item's creation or move | `(*item.Service).OnCreated(func(ctx, item.Item) error)`, `OnChange(func(ctx, before, after item.Item) error)` |
 | a marker of an item (`paused`) | `(*item.Service).RegisterMarker(name, func(ctx, item.Item) bool)` |
 | an entry in a thread | `(*inbox.Inbox).Append(ctx, threadID, inbox.Entry{Kind, Text, Unread})`; `WorkspaceThread(ctx, slug)` and `BriefThread(ctx)` give the threads of no item; on `Daemon.Inbox()` |

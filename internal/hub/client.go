@@ -383,8 +383,8 @@ func (c *Client) MintWorkspaceToken(ctx context.Context, slug string, t NewToken
 	return tok, nil
 }
 
-// fetchRevokeTimeout bounds each try to revoke a fetch's token, and
-// fetchRevokeTries is how many are made.
+// fetchRevokeTimeout bounds each try to revoke the token of a fetch or a
+// push, and fetchRevokeTries is how many are made.
 const (
 	fetchRevokeTimeout = 15 * time.Second
 	fetchRevokeTries   = 3
@@ -400,26 +400,43 @@ const (
 // The error is fetch's, or the mint's, or, when the token could not be
 // revoked, one that names the token so that a person can revoke it.
 func (c *Client) WithFetchToken(ctx context.Context, slug string, fetch func(token string) error) error {
+	return c.withGitToken(ctx, slug, "fetch", "git:read", fetch)
+}
+
+// WithPushToken mints a token for one git push to the workspace slug,
+// bound to it and holding git:write alone, calls push with its text and
+// revokes it when push returns, as WithFetchToken does for a fetch and
+// for the same reason (ADR 05): what git is given writes one repository,
+// the task fork the push goes to, and is dead once the push is over. Its
+// error follows the same rules.
+func (c *Client) WithPushToken(ctx context.Context, slug string, push func(token string) error) error {
+	return c.withGitToken(ctx, slug, "push", "git:write", push)
+}
+
+// withGitToken mints a token bound to the workspace slug that holds scope
+// alone, calls use, which is the one fetch or push named by what, with its
+// text, and revokes it when use returns, also when ctx has ended by then.
+func (c *Client) withGitToken(ctx context.Context, slug, what, scope string, use func(token string) error) error {
 	// The hub's shortest lifetime, which bounds a token left unrevoked.
 	tok, err := c.MintWorkspaceToken(ctx, slug, NewToken{
-		Name: "nightshift fetch of " + slug, Permissions: []string{"git:read"}, Expires: 30,
+		Name: "nightshift " + what + " of " + slug, Permissions: []string{scope}, Expires: 30,
 	})
 	if err != nil {
 		return err
 	}
-	err = fetch(tok.Secret)
+	err = use(tok.Secret)
 	revokeErr := c.revokeFetchToken(context.WithoutCancel(ctx), tok.TokenID)
 	switch {
 	case revokeErr == nil:
 		return err
 	case err == nil:
-		return fmt.Errorf("the fetch's token %s is still valid: %w", tok.TokenID, revokeErr)
+		return fmt.Errorf("the %s's token %s is still valid: %w", what, tok.TokenID, revokeErr)
 	}
-	return fmt.Errorf("%w (and the fetch's token %s is still valid: %v)", err, tok.TokenID, revokeErr)
+	return fmt.Errorf("%w (and the %s's token %s is still valid: %v)", err, what, tok.TokenID, revokeErr)
 }
 
-// revokeFetchToken revokes the token, trying again while the hub gives no
-// answer.
+// revokeFetchToken revokes the token of a fetch or a push, trying again
+// while the hub gives no answer.
 func (c *Client) revokeFetchToken(ctx context.Context, tokenID string) error {
 	var err error
 	for try := 0; try < fetchRevokeTries; try++ {
@@ -450,6 +467,163 @@ func (c *Client) RevokeToken(ctx context.Context, tokenID string) error {
 	}
 	resp.Body.Close()
 	return nil
+}
+
+// Fork is the hub's answer to a created task fork.
+type Fork struct {
+	// Workspace is the fork's workspace object; its slug is
+	// <parent>--<name>.
+	Workspace Workspace `json:"workspace"`
+	// Remote is the fork's git URL, nil when the hub has no external URL.
+	Remote *string `json:"remote"`
+}
+
+// Ref is the part of Parley's ref object nightshift reads.
+type Ref struct {
+	Name string `json:"name"`
+	// Kind is branch, tag or hub.
+	Kind string `json:"kind"`
+	SHA  string `json:"sha"`
+}
+
+// ChangeSource is the branch a change lands: Branch of the task fork
+// WorkspaceSlug, or of the change's own workspace when that is empty.
+type ChangeSource struct {
+	WorkspaceSlug string `json:"workspace_slug,omitempty"`
+	Branch        string `json:"branch"`
+}
+
+// NewChange is the body of POST /api/v1/workspaces/{slug}/changes.
+type NewChange struct {
+	Source ChangeSource `json:"source"`
+	// Title holds at most 200 characters, Intent at most 16,000.
+	Title  string `json:"title"`
+	Intent string `json:"intent"`
+	// Draft opens the change as a draft, which the hub never lands.
+	Draft bool `json:"draft"`
+	// SessionID names the agent session the change comes from; it is left
+	// out when empty.
+	SessionID string `json:"session_id,omitempty"`
+}
+
+// Change is the part of Parley's change object nightshift reads.
+type Change struct {
+	WorkspaceSlug string `json:"workspace_slug"`
+	Number        int64  `json:"number"`
+	// Ref names the change for a person, such as demo#3.
+	Ref string `json:"ref"`
+	// State is draft, open, landed or abandoned.
+	State     string       `json:"state"`
+	Title     string       `json:"title"`
+	Intent    string       `json:"intent"`
+	Source    ChangeSource `json:"source"`
+	SessionID string       `json:"session_id"`
+	Version   int          `json:"version"`
+	HeadSHA   string       `json:"head_sha"`
+}
+
+// CreateFork creates the task fork name of the workspace parent with the
+// worker credential, whose user owns it. No push to the fork opens a
+// change by itself: nightshift opens an item's change, as a draft with the
+// plan's intent. The fork gets the hub's default lifetime. A name the
+// parent already has a fork of answers 409 conflict.
+func (c *Client) CreateFork(ctx context.Context, parent, name, purpose string) (Fork, error) {
+	body := struct {
+		Name       string `json:"name"`
+		AutoChange bool   `json:"auto_change"`
+		Purpose    string `json:"purpose"`
+	}{Name: name, Purpose: purpose}
+	var f Fork
+	if err := c.sendJSON(ctx, http.MethodPost, workspacePath(parent)+"/forks", body, &f); err != nil {
+		return Fork{}, fmt.Errorf("creating the fork %s of %s: %w", name, parent, err)
+	}
+	return f, nil
+}
+
+// Ref reads the ref name, a branch name or a full ref name, of the
+// workspace slug with the worker credential. A ref the workspace lacks
+// answers 404 ref_not_found.
+func (c *Client) Ref(ctx context.Context, slug, name string) (Ref, error) {
+	// A full ref name keeps its slashes in the path.
+	parts := strings.Split(name, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	var ref Ref
+	if err := c.call(ctx, http.MethodGet, workspacePath(slug)+"/scm/refs/"+strings.Join(parts, "/"), &ref); err != nil {
+		return Ref{}, fmt.Errorf("reading the ref %s of %s: %w", name, slug, err)
+	}
+	return ref, nil
+}
+
+// OpenChange opens a change of the workspace slug with the worker
+// credential. A source branch that has an open change already answers 409
+// change_exists, whose details name it.
+func (c *Client) OpenChange(ctx context.Context, slug string, n NewChange) (Change, error) {
+	var ch Change
+	if err := c.sendJSON(ctx, http.MethodPost, workspacePath(slug)+"/changes", n, &ch); err != nil {
+		return Change{}, fmt.Errorf("opening a change of %s: %w", slug, err)
+	}
+	return ch, nil
+}
+
+// AbandonChange abandons the change number of the workspace slug with the
+// worker credential and reason. A change that is abandoned or landed
+// already answers 409 change_closed.
+func (c *Client) AbandonChange(ctx context.Context, slug string, number int64, reason string) (Change, error) {
+	body := struct {
+		Reason string `json:"reason"`
+	}{reason}
+	var ch Change
+	path := workspacePath(slug) + "/changes/" + strconv.FormatInt(number, 10) + "/abandon"
+	if err := c.sendJSON(ctx, http.MethodPost, path, body, &ch); err != nil {
+		return Change{}, fmt.Errorf("abandoning the change %d of %s: %w", number, slug, err)
+	}
+	return ch, nil
+}
+
+// Evaluation is the hub's answer to which requirements of a workspace's
+// landing policy a list of paths would select.
+type Evaluation struct {
+	PolicyRevision int `json:"policy_revision"`
+	// Status is ready, pending or blocked.
+	Status       string        `json:"status"`
+	Requirements []Requirement `json:"requirements"`
+}
+
+// Requirement is one requirement of an Evaluation: what the rule Rule, or
+// the default requirement under the name default, asks of a change that
+// touches Paths.
+type Requirement struct {
+	Rule      string    `json:"rule"`
+	Paths     []string  `json:"paths"`
+	Approvals Approvals `json:"approvals"`
+	// Block is whether the rule keeps such a change from landing at all.
+	Block     bool `json:"block"`
+	Satisfied bool `json:"satisfied"`
+}
+
+// Approvals is the approvals a Requirement asks for and has.
+type Approvals struct {
+	Required  int      `json:"required"`
+	Counted   int      `json:"counted"`
+	Approvers []string `json:"approvers"`
+}
+
+// EvaluatePaths asks the hub, with the worker credential, which
+// requirements of the policy of the workspace slug a change that touches
+// paths would select; it writes nothing. The hub takes 1 to 2,000
+// repository paths, none starting with a slash, and answers anything else
+// 400 invalid_request.
+func (c *Client) EvaluatePaths(ctx context.Context, slug string, paths []string) (Evaluation, error) {
+	body := struct {
+		Paths []string `json:"paths"`
+	}{paths}
+	var ev Evaluation
+	if err := c.sendJSON(ctx, http.MethodPost, workspacePath(slug)+"/policy/evaluate", body, &ev); err != nil {
+		return Evaluation{}, fmt.Errorf("evaluating the policy of %s: %w", slug, err)
+	}
+	return ev, nil
 }
 
 func sessionPath(id string) string { return "/api/v1/sessions/" + url.PathEscape(id) }

@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -18,6 +19,14 @@ type Workspace struct {
 	Owner string
 	// Kind is "repository" or "fork"; "repository" when empty.
 	Kind string
+	// Parent is the slug of the workspace a fork is a task fork of; for a
+	// fork added without one, the part of its slug before the last "--".
+	Parent string
+	// AutoChange is a fork's setting auto_change: whether a push of a new
+	// branch to it opens a change.
+	AutoChange bool
+	// Purpose is the purpose a fork was created with.
+	Purpose string
 	// DefaultBranch is "main" when empty, the branch of the repository.
 	DefaultBranch string
 	// SyncDisabled turns the setting sync_enabled off; a sync then answers
@@ -69,6 +78,9 @@ func (h *Hub) AddWorkspace(t testing.TB, w Workspace) *Repository {
 	}
 	if w.DefaultBranch == "" {
 		w.DefaultBranch = "main"
+	}
+	if i := strings.LastIndex(w.Slug, "--"); w.Kind == "fork" && w.Parent == "" && i > 0 {
+		w.Parent = w.Slug[:i]
 	}
 	w = cloneWorkspace(w)
 	repo := h.AddRepository(t, w.OrgSlug, w.Slug)
@@ -149,7 +161,7 @@ func (h *Hub) workspaceObject(ws Workspace, access string) map[string]any {
 	if !ws.NoGitURL {
 		hubURL = h.URL() + "/git/" + ws.OrgSlug + "/" + ws.Slug + ".git"
 	}
-	return map[string]any{
+	obj := map[string]any{
 		"slug":            ws.Slug,
 		"kind":            ws.Kind,
 		"default_branch":  ws.DefaultBranch,
@@ -163,6 +175,12 @@ func (h *Hub) workspaceObject(ws Workspace, access string) map[string]any {
 		"hub_url":         hubURL,
 		"access":          access,
 	}
+	if ws.Kind == "fork" {
+		obj["parent_slug"] = ws.Parent
+		obj["auto_change"] = ws.AutoChange
+		obj["expires_at"] = "2026-12-05T00:00:00Z"
+	}
+	return obj
 }
 
 // head is the tip of the workspace's repository, or empty.
@@ -171,7 +189,7 @@ func (h *Hub) head(ws Workspace) string {
 	if repo == nil {
 		return ""
 	}
-	sha, err := runGit(repo.Dir(), nil, "", "rev-parse", "HEAD")
+	sha, err := resolveRef(repo.Dir(), "HEAD")
 	if err != nil {
 		return ""
 	}

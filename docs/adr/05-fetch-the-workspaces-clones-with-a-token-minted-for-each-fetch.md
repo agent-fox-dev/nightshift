@@ -30,6 +30,15 @@ not the daemon's.
   returned, before any other command runs in the clone
   (`hub.Client.WithFetchToken`, used by `workspace.Service.RunHealth` and
   `item.HubCheckout`).
+- A push authenticates in the same way, with a token minted for that one
+  push: bound to the task fork it goes to, holding `git:write` alone, with
+  the same lifetime, and revoked as soon as git has returned
+  (`hub.Client.WithPushToken`). The one push the daemon makes itself is the
+  commit that activates an approved plan's package, to the item's branch on
+  its task fork (`plan.Service`); the fetches of that fork's clone
+  (`<clones>/<fork>.plan`) use `WithFetchToken` as every other fetch does.
+  The package that specified the activation had it pushed with the worker
+  token in git's environment; this rule is followed instead.
 - A token that cannot be revoked fails the operation with the token's id in
   the error, after three tries while the hub gives no answer.
 
@@ -46,3 +55,13 @@ repository, the one the sessions of that workspace work on, and is dead
 when the fetch ends. A daemon that dies between the mint and the
 revocation leaves the token valid until it expires; nothing revokes it
 later.
+
+An activation costs four more requests to the hub, a mint and a revocation
+around its fetch and around its push. The worker token must own the task
+fork to mint its tokens, which it does, since the daemon creates the fork
+with it, and must hold `git:write`, which the start check already requires.
+A session can read the push's token while git runs, as it can the
+fetch's. It writes one task fork, the one the item's own sessions push to
+with their own tokens, never the workspace, and is dead when the push ends.
+A push that fails leaves nothing on the hub and is made again, from what
+the hub holds, with a new token.

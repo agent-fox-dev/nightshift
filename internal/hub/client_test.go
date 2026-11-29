@@ -2,9 +2,11 @@ package hub_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -323,5 +325,179 @@ func TestWithFetchToken_RevokesTheTokenWhateverTheFetchReturns(t *testing.T) {
 				t.Errorf("WithFetchToken = %v, want it to name the token %s", err, tok.ID)
 			}
 		})
+	}
+}
+
+func TestClient_ForksAWorkspaceAndOpensAndAbandonsAChangeFromTheFork(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	repo := h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+	named := func(err error, status int, name string) bool {
+		var he *hub.Error
+		return errors.As(err, &he) && he.Status == status && he.Named(name)
+	}
+
+	fork, err := c.CreateFork(ctx, "demo", "i7", "nightshift item 7: Sort the list")
+	if err != nil {
+		t.Fatalf("CreateFork: %v", err)
+	}
+	remote := h.URL() + "/git/acme/demo--i7.git"
+	if fork.Workspace.Slug != "demo--i7" || fork.Workspace.Kind != "fork" || fork.Remote == nil || *fork.Remote != remote {
+		t.Errorf("CreateFork = %+v, want the fork demo--i7 at %s", fork, remote)
+	}
+	// The worker's user owns the fork, as minting a token bound to it needs.
+	if _, err := c.MintWorkspaceToken(ctx, "demo--i7", hub.NewToken{Name: "session", Permissions: []string{"git:write"}, Expires: 30}); err != nil {
+		t.Errorf("minting a token of the fork: %v", err)
+	}
+	if _, err := c.CreateFork(ctx, "demo", "i7", "again"); !named(err, http.StatusConflict, "conflict") {
+		t.Errorf("a second CreateFork of the name = %v, want 409 conflict", err)
+	}
+
+	if _, err := c.Ref(ctx, "demo--i7", "item-7"); !named(err, http.StatusNotFound, "ref_not_found") {
+		t.Errorf("Ref of a branch the fork lacks = %v, want 404 ref_not_found", err)
+	}
+	head := h.Repository("acme", "demo--i7").AddCommitTo(t, "item-7", map[string]string{"plan.md": "a plan\n"}, "Plan the item")
+	ref, err := c.Ref(ctx, "demo--i7", "item-7")
+	if err != nil || ref.SHA != head || ref.Name != "item-7" {
+		t.Errorf("Ref = %+v, %v; want item-7 at %s", ref, err, head)
+	}
+	if main, err := c.Ref(ctx, "demo--i7", "refs/heads/main"); err != nil || main.SHA != repo.Head(t) {
+		t.Errorf("Ref of the fork's main by its full name = %+v, %v; want the workspace's head %s", main, err, repo.Head(t))
+	}
+	if _, err := c.Ref(ctx, "demo", "item-7"); !named(err, http.StatusNotFound, "ref_not_found") {
+		t.Errorf("Ref of the fork's branch on the workspace = %v, want 404 ref_not_found: a push to a fork stays there", err)
+	}
+
+	opened, err := c.OpenChange(ctx, "demo", hub.NewChange{
+		Source: hub.ChangeSource{WorkspaceSlug: "demo--i7", Branch: "item-7"}, Title: "Sort the list", Intent: "Because y",
+		Draft: true, SessionID: "sess-1",
+	})
+	want := hub.Change{WorkspaceSlug: "demo", Number: 1, Ref: "demo#1", State: "draft", Title: "Sort the list", Intent: "Because y",
+		Source: hub.ChangeSource{WorkspaceSlug: "demo--i7", Branch: "item-7"}, SessionID: "sess-1", Version: 1, HeadSHA: head}
+	if err != nil || opened != want {
+		t.Errorf("OpenChange = %+v, %v; want %+v", opened, err, want)
+	}
+	_, err = c.OpenChange(ctx, "demo", hub.NewChange{Source: hub.ChangeSource{WorkspaceSlug: "demo--i7", Branch: "item-7"}, Draft: true})
+	var he *hub.Error
+	var details struct {
+		Number int64  `json:"number"`
+		Ref    string `json:"ref"`
+	}
+	if !named(err, http.StatusConflict, "change_exists") || !errors.As(err, &he) || json.Unmarshal(he.Details, &details) != nil ||
+		details.Number != 1 || details.Ref != "demo#1" {
+		t.Errorf("a second OpenChange of the branch = %v with the details %s, want 409 change_exists naming demo#1", err, he.Details)
+	}
+	if _, err := c.OpenChange(ctx, "demo", hub.NewChange{Source: hub.ChangeSource{WorkspaceSlug: "demo--i7", Branch: "nosuch"}, Draft: true}); !named(err, http.StatusBadRequest, "source_not_found") {
+		t.Errorf("OpenChange of a branch the fork lacks = %v, want 400 source_not_found", err)
+	}
+
+	abandoned, err := c.AbandonChange(ctx, "demo", 1, "no longer wanted")
+	if err != nil || abandoned.State != "abandoned" || abandoned.Number != 1 {
+		t.Errorf("AbandonChange = %+v, %v; want the change 1 abandoned", abandoned, err)
+	}
+	if got, _ := h.Change("demo", 1); got.State != "abandoned" || got.AbandonReason != "no longer wanted" {
+		t.Errorf("the hub's change is %+v, want abandoned for the reason given", got)
+	}
+	if _, err := c.AbandonChange(ctx, "demo", 1, "again"); !named(err, http.StatusConflict, "change_closed") {
+		t.Errorf("a second AbandonChange = %v, want 409 change_closed", err)
+	}
+}
+
+func TestWithPushToken_GivesATokenThatWritesTheWorkspaceAndRevokesIt(t *testing.T) {
+	t.Parallel()
+	failed := errors.New("the push failed")
+	for _, r := range []struct {
+		name        string
+		push        error
+		revoke      *hubtest.ErrorAnswer
+		wantRevoked bool
+		wantText    string
+	}{
+		{name: "a push that succeeds", wantRevoked: true},
+		{name: "a push that fails", push: failed, wantRevoked: true, wantText: "the push failed"},
+		{name: "a token the hub does not revoke", revoke: &hubtest.ErrorAnswer{Status: 500, Name: "internal", Message: "no"},
+			wantText: "the push's token"},
+		{name: "a failed push whose token the hub does not revoke", push: failed,
+			revoke: &hubtest.ErrorAnswer{Status: 500, Name: "internal", Message: "no"}, wantText: "the push failed (and the push's token"},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			h := hubtest.New(t)
+			worker, approver := h.GoodTokens()
+			h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+			if r.revoke != nil {
+				h.SetError(hubtest.RouteRevokeToken, r.revoke)
+			}
+			c := hub.New(h.URL(), worker, approver)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			given := ""
+			err := c.WithPushToken(ctx, "demo", func(token string) error {
+				given = token
+				cancel()
+				return r.push
+			})
+
+			minted := h.MintedTokens()
+			if len(minted) != 1 {
+				t.Fatalf("the hub minted %d tokens, want 1 (WithPushToken = %v)", len(minted), err)
+			}
+			tok := minted[0]
+			if given != tok.PAT() || given == worker || tok.Workspace != "demo" || !slices.Equal(tok.Permissions, []string{"git:write"}) || tok.Expires != 30 {
+				t.Errorf("the push was given %q, minted %+v; want a token bound to demo holding git:write alone for 30 days", given, tok)
+			}
+			if tok.Revoked != r.wantRevoked {
+				t.Errorf("revoked = %v, want %v", tok.Revoked, r.wantRevoked)
+			}
+			switch {
+			case r.wantText == "" && err != nil:
+				t.Errorf("WithPushToken = %v, want nil", err)
+			case r.wantText != "" && (err == nil || !strings.Contains(err.Error(), r.wantText)):
+				t.Errorf("WithPushToken = %v, want an error holding %q", err, r.wantText)
+			}
+			if r.push != nil && !errors.Is(err, r.push) {
+				t.Errorf("WithPushToken = %v, want it to wrap the push's error", err)
+			}
+			if !r.wantRevoked && (err == nil || !strings.Contains(err.Error(), tok.ID)) {
+				t.Errorf("WithPushToken = %v, want it to name the token %s", err, tok.ID)
+			}
+		})
+	}
+}
+
+func TestClient_AsksWhichRequirementsPathsWouldSelect(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	h.SetEvaluation("demo", hubtest.Evaluated{Rule: "deploy", Approvals: 2}, hubtest.Evaluated{Rule: "secrets", Block: true})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+
+	got, err := c.EvaluatePaths(ctx, "demo", []string{"a.go", "b/c.go"})
+
+	if err != nil {
+		t.Fatalf("EvaluatePaths: %v", err)
+	}
+	if got.Status != "blocked" || len(got.Requirements) != 2 {
+		t.Fatalf("EvaluatePaths = %+v, want the status blocked and two requirements", got)
+	}
+	first, second := got.Requirements[0], got.Requirements[1]
+	if first.Rule != "deploy" || first.Approvals.Required != 2 || first.Block || second.Rule != "secrets" || !second.Block {
+		t.Errorf("the requirements are %+v, want deploy asking for 2 approvals and secrets blocking", got.Requirements)
+	}
+	sent := h.LastSent(t, http.MethodPost, "/workspaces/demo/policy/evaluate")
+	if body, want := sent.JSON(t), map[string]any{"paths": []any{"a.go", "b/c.go"}}; !reflect.DeepEqual(body, want) || sent.Bearer != worker {
+		t.Errorf("the evaluation was asked with %v bearing %q, want %v bearing the worker token", body, sent.Bearer, want)
+	}
+
+	_, err = c.EvaluatePaths(ctx, "demo", []string{"/abs"})
+	var he *hub.Error
+	if !errors.As(err, &he) || he.Status != http.StatusBadRequest || !he.Named("invalid_request") {
+		t.Errorf("EvaluatePaths of a path from the root = %v, want the hub's 400 invalid_request", err)
 	}
 }

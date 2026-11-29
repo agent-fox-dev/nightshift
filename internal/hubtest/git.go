@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Repository is a real git repository the hub serves over smart HTTP at
@@ -28,8 +29,8 @@ type Repository struct {
 	org, slug string
 	root      string // GIT_PROJECT_ROOT of the repository's git http-backend
 	backend   *cgi.Handler
-	// answer is guarded by hub.mu.
-	answer int
+	// answer and pushAnswer are guarded by hub.mu.
+	answer, pushAnswer int
 }
 
 // AddRepository gives the hub a repository at /git/<org>/<slug>.git, a
@@ -40,14 +41,11 @@ func (h *Hub) AddRepository(t testing.TB, org, slug string) *Repository {
 	if fixture.err != nil {
 		t.Fatalf("hubtest: building the repository fixture: %v", fixture.err)
 	}
-	gitBin, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatalf("hubtest: %v", err)
-	}
 	root := t.TempDir()
 	dir := filepath.Join(root, org, slug+".git")
 	for _, f := range fixture.files {
 		path := filepath.Join(dir, f.path)
+		var err error
 		if f.dir {
 			err = os.MkdirAll(path, 0o755)
 		} else {
@@ -56,6 +54,19 @@ func (h *Hub) AddRepository(t testing.TB, org, slug string) *Repository {
 		if err != nil {
 			t.Fatalf("hubtest: copying the repository fixture: %v", err)
 		}
+	}
+	if err := h.serveRepository(org, slug, root); err != nil {
+		t.Fatalf("hubtest: %v", err)
+	}
+	return h.Repository(org, slug)
+}
+
+// serveRepository makes the hub serve the bare repository at
+// <root>/<org>/<slug>.git at /git/<org>/<slug>.git.
+func (h *Hub) serveRepository(org, slug, root string) error {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return err
 	}
 	r := &Repository{
 		hub: h, org: org, slug: slug, root: root,
@@ -75,7 +86,7 @@ func (h *Hub) AddRepository(t testing.TB, org, slug string) *Repository {
 	}
 	h.repos[r.Path()] = r
 	h.mu.Unlock()
-	return r
+	return nil
 }
 
 // Repository is the repository at /git/<org>/<slug>.git, or nil.
@@ -101,6 +112,15 @@ func (r *Repository) SetAnswer(status int) {
 	r.hub.mu.Lock()
 	defer r.hub.mu.Unlock()
 	r.answer = status
+}
+
+// SetPushAnswer scripts the pushes to the repository: 0 takes them, and
+// any other status answers every request of a push with it, while fetches
+// are served.
+func (r *Repository) SetPushAnswer(status int) {
+	r.hub.mu.Lock()
+	defer r.hub.mu.Unlock()
+	r.pushAnswer = status
 }
 
 // Commits is the commits of the branch main, oldest first.
@@ -146,7 +166,7 @@ func (r *Repository) AddCommitTo(t testing.TB, branch string, files map[string]s
 // BranchHead is the tip of branch, or empty when it does not exist.
 func (r *Repository) BranchHead(t testing.TB, branch string) string {
 	t.Helper()
-	sha, err := runGit(r.Dir(), nil, "", "rev-parse", "-q", "--verify", "refs/heads/"+branch)
+	sha, err := resolveRef(r.Dir(), "refs/heads/"+branch)
 	if err != nil {
 		return ""
 	}
@@ -201,9 +221,9 @@ func repositoryOf(path string) string {
 func (h *Hub) gitEndpoint(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	repo := h.repos[repositoryOf(r.URL.Path)]
-	var answer int
+	var answer, refused int
 	if repo != nil {
-		answer = repo.answer
+		answer, refused = repo.answer, repo.pushAnswer
 	}
 	quit := h.quit
 	h.mu.Unlock()
@@ -240,6 +260,10 @@ func (h *Hub) gitEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	push := strings.HasSuffix(r.URL.Path, "/git-receive-pack") || r.URL.Query().Get("service") == "git-receive-pack"
+	if push && refused != 0 {
+		h.fail(w, r, refused, "scripted", "a scripted answer to a push")
+		return
+	}
 	if push && !slices.Contains(copied.Permissions, "git:write") {
 		h.fail(w, r, http.StatusForbidden, "insufficient_scope", "a push needs git:write")
 		return
@@ -401,10 +425,19 @@ type fixtureFile struct {
 var isolatedGitEnv = []string{
 	"GIT_CONFIG_NOSYSTEM=1",
 	"GIT_CONFIG_GLOBAL=" + os.DevNull,
-	"GIT_AUTHOR_NAME=hubtest", "GIT_AUTHOR_EMAIL=hubtest@example.com",
-	"GIT_COMMITTER_NAME=hubtest", "GIT_COMMITTER_EMAIL=hubtest@example.com",
-	"GIT_AUTHOR_DATE=2026-11-28T00:00:00Z", "GIT_COMMITTER_DATE=2026-11-28T00:00:00Z",
+	"GIT_AUTHOR_NAME=" + fixtureName, "GIT_AUTHOR_EMAIL=" + fixtureEmail,
+	"GIT_COMMITTER_NAME=" + fixtureName, "GIT_COMMITTER_EMAIL=" + fixtureEmail,
+	"GIT_AUTHOR_DATE=" + fixtureTime.Format(time.RFC3339), "GIT_COMMITTER_DATE=" + fixtureTime.Format(time.RFC3339),
 }
+
+// fixtureName, fixtureEmail and fixtureTime are who makes the fixture's
+// commits, and when.
+const (
+	fixtureName  = "hubtest"
+	fixtureEmail = "hubtest@example.com"
+)
+
+var fixtureTime = time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
 
 func buildFixture() ([]fixtureFile, error) {
 	scratch, err := os.MkdirTemp("", "hubtest-repo-")
@@ -467,56 +500,71 @@ func commit(gitDir string, files map[string]string, message string) (string, err
 // commitTo is commit on top of ref, or of HEAD for a ref that does not
 // exist yet, moving ref to the new commit.
 func commitTo(gitDir, ref string, files map[string]string, message string) (string, error) {
-	scratch, err := os.MkdirTemp("", "hubtest-index-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(scratch)
-	env := []string{"GIT_DIR=" + gitDir, "GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}
-	parent, err := runGit(scratch, env, "", "rev-parse", "--verify", "-q", ref)
-	if err != nil {
-		parent, err = runGit(scratch, env, "", "rev-parse", "--verify", "-q", "HEAD")
-	}
-	if err == nil {
-		if _, err := runGit(scratch, env, "", "read-tree", parent); err != nil {
+	if ref == "HEAD" {
+		// The branch HEAD names is what a commit to HEAD moves.
+		data, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+		if err != nil {
 			return "", err
 		}
-	} else {
-		parent = ""
+		branch, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "ref: ")
+		if !ok {
+			return "", fmt.Errorf("HEAD of %s names no branch", gitDir)
+		}
+		ref = branch
+	}
+	parent, err := resolveRef(gitDir, ref)
+	if err != nil {
+		if parent, err = resolveRef(gitDir, "HEAD"); err != nil {
+			parent = ""
+		}
 	}
 	paths := make([]string, 0, len(files))
 	for path := range files {
 		paths = append(paths, path)
 	}
 	slices.Sort(paths)
-	for _, path := range paths {
-		blob, err := runGit(scratch, env, files[path], "hash-object", "-w", "--stdin")
-		if err != nil {
-			return "", err
-		}
-		if _, err := runGit(scratch, env, "", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+path); err != nil {
-			return "", err
-		}
-	}
-	tree, err := runGit(scratch, env, "", "write-tree")
-	if err != nil {
-		return "", err
-	}
-	args := []string{"commit-tree", tree, "-m", message}
+	// One git process writes the files, the tree and the commit and moves
+	// the ref: a test's many commits would otherwise pay for a process
+	// each. The commit is the one git commit-tree makes of the same tree
+	// with the fixture's identity and time.
+	var in strings.Builder
+	fmt.Fprintf(&in, "commit %s\ncommitter %s <%s> %d +0000\ndata %d\n%s\n", ref, fixtureName, fixtureEmail, fixtureTime.Unix(), len(message)+1, message)
 	if parent != "" {
-		args = append(args, "-p", parent)
+		in.WriteString("from " + parent + "\n")
 	}
-	sha, err := runGit(scratch, env, "", args...)
-	if err != nil {
+	for _, path := range paths {
+		fmt.Fprintf(&in, "M 100644 inline %s\ndata %d\n%s\n", path, len(files[path]), files[path])
+	}
+	if _, err := runGit(gitDir, nil, in.String(), "fast-import", "--quiet"); err != nil {
 		return "", err
 	}
-	if _, err := runGit(scratch, env, "", "update-ref", ref, sha); err != nil {
-		return "", err
-	}
-	return sha, nil
+	return resolveRef(gitDir, ref)
 }
 
-// runGit runs git in dir and returns its trimmed standard output.
+// resolveRef is the commit the ref of the repository in gitDir points at,
+// HEAD followed to its branch; a ref the repository lacks is an error. A
+// ref kept as a file of its own, as git writes one it updates, is read
+// without starting git, which a test's many reads would otherwise pay
+// for; any other is asked of git.
+func resolveRef(gitDir, ref string) (string, error) {
+	for range 5 {
+		data, err := os.ReadFile(filepath.Join(gitDir, filepath.FromSlash(ref)))
+		if err != nil {
+			break
+		}
+		value := strings.TrimSpace(string(data))
+		target, symbolic := strings.CutPrefix(value, "ref: ")
+		if !symbolic {
+			if len(value) < 40 {
+				break
+			}
+			return value, nil
+		}
+		ref = target
+	}
+	return runGit(gitDir, nil, "", "rev-parse", "-q", "--verify", ref+"^{commit}")
+}
+
 func runGit(dir string, env []string, stdin string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
