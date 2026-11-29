@@ -29,6 +29,8 @@ const EntryGivenBack = "given_back"
 // person left it. A version that cannot be read ends the take-over all
 // the same, with no version and no decision closed: the pause is cleared
 // by then, and the steps find a version that is not gated by themselves.
+// So does a hub that has not answered within the service's
+// GiveBackTimeout, since the read holds up every pause and resume.
 //
 // The take-over is ended with the time and the version where it was read,
 // a given_back entry that does not mark the thread unread is appended to
@@ -42,9 +44,11 @@ func (s *Service) GiveBack(ctx context.Context, it item.Item) error {
 	}
 	var version *int
 	if s.hub.Available(hub.Worker) {
-		if v, err := s.versions.Version(ctx, n); err == nil {
+		rctx, cancel := context.WithTimeout(ctx, s.timeout)
+		if v, err := s.versions.Version(rctx, n); err == nil {
 			version = &v.Number
 		}
+		cancel()
 	}
 	var text string
 	var closeErr error

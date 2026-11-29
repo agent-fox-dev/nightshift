@@ -354,7 +354,10 @@ pause ends the session, starts none and keeps the item from landing, and
 workspace is paused, the item's resume clears its own flag and the
 give-back runs at the workspace's resume, which lets the item go. The marker and the
 landing condition `taken over` read the table alone. The give back is a
-function registered with `Scheduler.OnResume`; it starts nothing, since
+function registered with `Scheduler.OnResume`, which runs under the
+pause lock, so its read of the version waits for the hub 5 seconds at most
+(`takeover.DefaultGiveBackTimeout`) and a version not read in time is none;
+it starts nothing, since
 the implementation's step gates a current version with no gate verdict and
 the review's and the landing's steps move the item to `implementing` for
 one. A close of the five kinds' decisions that fails at a take-over by

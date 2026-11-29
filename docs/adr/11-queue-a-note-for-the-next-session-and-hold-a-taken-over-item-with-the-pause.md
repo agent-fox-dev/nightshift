@@ -253,7 +253,13 @@ item and keeps beside it the version of the item's change at that moment.
 - **A take-over ends at the resume whatever fails**: the pause is cleared
   before the functions of the resume run and cannot be set again from
   one. A version that cannot be read ends it with no version and closes
-  nothing (`TestGiveBack_EndsTheTakeOverAllTheSameWhenTheVersionCannotBeRead`);
+  nothing (`TestGiveBack_EndsTheTakeOverAllTheSameWhenTheVersionCannotBeRead`),
+  and so does a hub that has not answered the read within
+  `takeover.Config.GiveBackTimeout` (`DefaultGiveBackTimeout`, 5 seconds):
+  the give back runs under the scheduler's pause lock, which it needs to
+  find a take-over stored with its hold, so a hub that did not answer
+  held up every pause and resume of every item for as long as the request
+  took (`TestGiveBack_StopsWaitingForAHubThatDoesNotAnswerAndHoldsUpNoPause`);
   a decision that cannot be closed is written to the log and the
   take-over ends all the same, since a take-over that outlived its pause
   would keep the item from landing with nothing left to resume.

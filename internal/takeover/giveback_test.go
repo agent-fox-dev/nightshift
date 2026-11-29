@@ -208,6 +208,45 @@ func TestGiveBack_EndsTheTakeOverAllTheSameWhenTheVersionCannotBeRead(t *testing
 	}
 }
 
+func TestGiveBack_StopsWaitingForAHubThatDoesNotAnswerAndHoldsUpNoPause(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	it, d := f.takenOver(t, item.StateReviewing, true)
+	other := f.in(t, item.StateImplementing)
+	entered := f.versions.hangs(t)
+	f.clock.advance(time.Minute)
+
+	resumed := make(chan answer, 1)
+	go func() { resumed <- f.resume(t, it.Number) }()
+	select {
+	case <-entered:
+	case <-time.After(waitTimeout):
+		t.Fatal("the give back did not read the version")
+	}
+	// The pause of another item waits for the give back's lock.
+	paused := make(chan answer, 1)
+	go func() { paused <- f.send(t, "POST", fmt.Sprintf("/api/v1/items/%d/pause", other.Number)) }()
+
+	var r answer
+	select {
+	case r = <-resumed:
+	case <-time.After(waitTimeout):
+		t.Fatalf("the resume did not answer within %v while the hub did not answer", waitTimeout)
+	}
+	select {
+	case p := <-paused:
+		if p.status != 200 {
+			t.Errorf("the pause of item %d answered %d %s, want 200", other.Number, p.status, p.raw)
+		}
+	case <-time.After(waitTimeout):
+		t.Fatalf("the pause of item %d did not answer within %v while the hub did not answer", other.Number, waitTimeout)
+	}
+	f.givenBack(t, it, r, "given back; the hub could not be asked for the version; continuing with reviewing", 0)
+	if got := f.decision(t, d.ID); got.State != inbox.StateOpen {
+		t.Errorf("the open decision is %s after the resume, want it open", got.State)
+	}
+}
+
 func TestGiveBack_ChangesNothingAtTheResumeOfAnItemNotTakenOver(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, true)
