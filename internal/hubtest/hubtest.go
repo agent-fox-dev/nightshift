@@ -148,7 +148,8 @@ func (h *Hub) URL() string { return "http://" + h.addr }
 func (h *Hub) Addr() string { return h.addr }
 
 // Stop closes the listener and every connection. Requests to the hub's
-// address are then refused until Start.
+// address then fail until Start: refused, or reset where a child process
+// being forked still holds the listener.
 func (h *Hub) Stop() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
