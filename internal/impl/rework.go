@@ -40,27 +40,31 @@ func (r reply) entry() inbox.Entry {
 }
 
 // repliesOf is the replies the result document of a rework session lists,
-// in the document's order, given those whose finding is one of ids.
-func repliesOf(result json.RawMessage, ids []string) ([]reply, error) {
-	if len(result) == 0 {
-		return nil, nil
-	}
+// in the document's order, given those whose finding is one of ids. What
+// the session wrote of itself decides nothing: replies that are no list
+// are none, and an entry of the list that is no object is left out.
+func repliesOf(result json.RawMessage, ids []string) []reply {
 	var doc struct {
-		Replies []struct {
+		Replies json.RawMessage `json:"replies"`
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(result, &doc) != nil || json.Unmarshal(doc.Replies, &entries) != nil {
+		return nil
+	}
+	var out []reply
+	for _, entry := range entries {
+		var r struct {
 			ID     json.RawMessage `json:"id"`
 			Action json.RawMessage `json:"action"`
 			Text   json.RawMessage `json:"text"`
-		} `json:"replies"`
-	}
-	if err := json.Unmarshal(result, &doc); err != nil {
-		return nil, fmt.Errorf("reading the replies of the session's result: %w", err)
-	}
-	var out []reply
-	for _, r := range doc.Replies {
+		}
+		if json.Unmarshal(entry, &r) != nil {
+			continue
+		}
 		id := textOf(r.ID)
 		out = append(out, reply{ID: id, Action: textOf(r.Action), Text: textOf(r.Text), given: slices.Contains(ids, id)})
 	}
-	return out, nil
+	return out
 }
 
 // rework asks for the implementer session that reworks the item it, whose
@@ -96,11 +100,7 @@ func (s *Service) rework(ctx context.Context, it item.Item, rec change.Record, d
 // of a finished package only, so its tasks are not read again.
 func (s *Service) acceptRework(ctx context.Context, it item.Item, ids []string, res session.RunResult) error {
 	n := it.Number
-	replies, err := repliesOf(res.ResultFile, ids)
-	if err != nil {
-		return err
-	}
-	if err := s.storeReplies(ctx, n, it.Thread, replies); err != nil {
+	if err := s.storeReplies(ctx, n, it.Thread, repliesOf(res.ResultFile, ids)); err != nil {
 		return err
 	}
 	st, err := s.read(ctx, n)

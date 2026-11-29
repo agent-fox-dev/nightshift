@@ -30,6 +30,10 @@ var (
 	// ErrReport is the error for a check report that is not stored: it
 	// names no check, or a status the hub does not take.
 	ErrReport = errors.New("invalid check report")
+	// ErrStale is the error for a check report for a version that is not
+	// the current one of the item's change any more: nothing is stored or
+	// sent, and the newer version gets its own verdicts.
+	ErrStale = errors.New("the version is no longer the change's current one")
 )
 
 // Report is the result of a check of one version of an item's change, as
@@ -75,6 +79,25 @@ func (s *Service) follower(name string) Follower {
 // anything else. A report that says what the one stored for the version
 // and the name says is that one: it is not sent twice.
 func (s *Service) ReportCheck(ctx context.Context, n int64, name, status, summary string) error {
+	return s.reportCheck(ctx, n, 0, 0, name, status, summary)
+}
+
+// ReportCheckOn reports the result of the check name as ReportCheck does,
+// for the version of the change of the item n its caller reached the
+// verdict on. A version that is not the current one of the item's change
+// any more is ErrStale, and nothing is stored or sent: a verdict is never
+// reported on a version it was not reached on.
+func (s *Service) ReportCheckOn(ctx context.Context, n, change int64, version int, name, status, summary string) error {
+	if change == 0 || version == 0 {
+		return fmt.Errorf("item %d: %w: it names no version of a change", n, ErrReport)
+	}
+	return s.reportCheck(ctx, n, change, version, name, status, summary)
+}
+
+// reportCheck stores and sends the report of the check name for the
+// current version of the item n's change, which has to be version of
+// change unless version is 0.
+func (s *Service) reportCheck(ctx context.Context, n, change int64, version int, name, status, summary string) error {
 	if name == "" || !slices.Contains(statuses, status) {
 		return fmt.Errorf("item %d: %w: it needs a name and one of the statuses %s, got %q and %q", n, ErrReport,
 			strings.Join(statuses, ", "), name, status)
@@ -89,6 +112,10 @@ func (s *Service) ReportCheck(ctx context.Context, n int64, name, status, summar
 	ch, err := s.hub.Change(ctx, rec.Workspace, rec.Change)
 	if err != nil {
 		return err
+	}
+	if version != 0 && (ch.Number != change || ch.Version != version) {
+		return fmt.Errorf("item %d: the check %s of version %d of the change %d: %w, which is version %d of the change %d", n, name,
+			version, change, ErrStale, ch.Version, ch.Number)
 	}
 	r := Report{Change: ch.Number, Version: ch.Version, Name: name, Status: status, Summary: cutRunes(summary, summaryLength)}
 	if err := s.log.Tx(ctx, func(tx *event.Tx) error { return storeReport(ctx, tx, n, r) }); err != nil {
@@ -164,7 +191,9 @@ func (s *Service) reporting(ctx context.Context, n int64) error {
 // and counts: the first failure in a row is the scheduler's to record, and
 // at the second the person is asked. The scheduler's own count starts
 // again with every rework session that completes, so two failed gates
-// would never be two failures in a row to it.
+// would never be two failures in a row to it. A version is counted once,
+// and its count stored before the scheduler is told: a call repeated for
+// it neither counts nor tells the scheduler again (ADR 07).
 func (s *Service) gateReported(ctx context.Context, n int64, r Report) error {
 	if r.Status == hub.CheckPassed {
 		return s.setFailedGates(ctx, n, 0, "")
@@ -188,18 +217,23 @@ func (s *Service) gateReported(ctx context.Context, n int64, r Report) error {
 	if err != nil {
 		return err
 	}
-	count, before, err := s.failedGates(ctx, n)
-	if err != nil {
+	reason := "gate failed: " + line
+	count, before, counted, err := s.countFailedGate(ctx, n, r.Change, r.Version, reason)
+	if err != nil || !counted {
 		return err
 	}
-	reason := "gate failed: " + line
 	if count == 0 {
 		err = s.sessions.RecordFailure(ctx, n, StepName, reason, "")
 	} else {
 		_, err = s.sessions.OpenSessionFailed(ctx, n, StepName, []sched.Failure{{Reason: before}, {Reason: reason}})
 	}
-	if err != nil {
-		return err
+	if err == nil {
+		return nil
 	}
-	return s.setFailedGates(ctx, n, count+1, reason)
+	// The scheduler was not told: the count is taken back, so that the
+	// call repeated at the item's next step counts and tells it again.
+	if undo := s.uncountFailedGate(context.WithoutCancel(ctx), n, r.Change, r.Version, count, before); undo != nil {
+		fmt.Fprintf(s.logger, "item %d: taking back the count of the failed gate of version %d: %v\n", n, r.Version, undo)
+	}
+	return err
 }

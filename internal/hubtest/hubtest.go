@@ -118,6 +118,9 @@ type Hub struct {
 	// details holds, for each change, what the change object carries
 	// beside the members of Change.
 	details map[*Change]*changeDetails
+	// onChangeGet is what a test has run on every GET of a change, by the
+	// workspace the change lands in.
+	onChangeGet map[string]func()
 
 	// keeping makes the git commands that keep the versions of the changes
 	// run one at a time; it is taken before mu, never while mu is held.

@@ -23,8 +23,20 @@ const startReason = "implementer session started"
 
 // Step is the step of the items this package drives. An item that is
 // ready gets its implementer, an implementing item what it needs next;
-// an item in any other state is left as it is.
+// an item in any other state is left as it is. An answer that was kept
+// while the item was paused, and that its resume did not carry out, is
+// carried out first.
 func (s *Service) Step(ctx context.Context, it item.Item) error {
+	carried, err := s.CarryOutKept(ctx, it.Number)
+	if err != nil {
+		return err
+	}
+	if carried > 0 {
+		// An answer may have moved the item, or ended it.
+		if it, err = s.items.Get(ctx, it.Number); err != nil {
+			return err
+		}
+	}
 	switch it.State {
 	case item.StateReady:
 		return s.start(ctx, it)

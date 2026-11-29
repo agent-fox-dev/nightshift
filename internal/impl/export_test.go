@@ -48,7 +48,9 @@ func StoreGate(ctx context.Context, s *Service, n int64, ch hub.Change, passed b
 	if passed {
 		verdict = gatePassed
 	}
-	return s.setGate(ctx, n, ch.Number, ch.Version, ch.HeadSHA, verdict, "", "")
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		return storeGate(ctx, tx, n, ch.Number, ch.Version, ch.HeadSHA, verdict, "", "")
+	})
 }
 
 // AddReport stores a check report of the version ch has for the item n as
@@ -77,6 +79,16 @@ func SettleReports(ctx context.Context, s *Service, n int64) error {
 		if err := s.reportFollowed(ctx, n, p.Report); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// Follow does what follows the report r of the item n once the hub took
+// it, as a step does that is repeated after the daemon stopped before the
+// report was noted as followed.
+func Follow(ctx context.Context, s *Service, n int64, r Report) error {
+	if follow := s.follower(r.Name); follow != nil {
+		return follow(ctx, n, r)
 	}
 	return nil
 }

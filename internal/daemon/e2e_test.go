@@ -2552,8 +2552,7 @@ func (f implFlow) leave(t *testing.T, name, content string) {
 	}
 }
 
-// reworks makes script what the fake claude does in a rework, and
-// reviewsAfter the reviewer's answer from the rework number k on.
+// reworks makes script what the fake claude does in a rework.
 func (f implFlow) reworks(t *testing.T, script string) {
 	t.Helper()
 	f.leave(t, "rework.sh", f.quoted(script, strings.TrimPrefix(f.faux.Env(), sessiontest.FauxEnv+"=")))

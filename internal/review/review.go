@@ -40,10 +40,21 @@ const Rounds = 3
 // with.
 const agreed = "reviewer agrees"
 
-// errPlace is the error of the accept function for an objection one of
-// whose findings says neither where it is nor which criterion it is
-// about: the implementer could not act on it.
-var errPlace = errors.New("finding names no file and line and no criterion")
+// The errors of the accept function for an objection the implementer
+// could not act on.
+var (
+	// errPlace refuses an objection one of whose findings says neither
+	// where it is nor which criterion it is about.
+	errPlace = errors.New("finding names no file and line and no criterion")
+	// errText refuses an objection one of whose findings says nothing: the
+	// implementation takes no finding without a text, so the objection
+	// could never be sent back.
+	errText = errors.New("finding has no text")
+)
+
+// notGated is the reason an item moves back to implementing for whose
+// change has a current version no gate passed on.
+const notGated = "version %d is not gated"
 
 // Scheduler is what the service asks of the scheduler: the reviewer
 // sessions, and a place for its step.
@@ -108,9 +119,21 @@ func (s *Service) RegisterSteps() { s.sessions.RegisterStep(item.StateReviewing,
 // meanwhile or one of a change that replaced the item's, sends the item
 // back to implementing, where it is evaluated and gated; a verdict that
 // is stored and not reported is reported; and any other version gets a
-// reviewer session. While the hub is not available nothing is done.
+// reviewer session. An answer that was kept while the item was paused,
+// and that its resume did not carry out, is carried out before all of it.
+// While the hub is not available nothing is done.
 func (s *Service) Step(ctx context.Context, it item.Item) error {
 	n := it.Number
+	carried, err := s.impl.CarryOutKept(ctx, n)
+	if err != nil {
+		return err
+	}
+	if carried > 0 {
+		// An answer may have moved the item, or ended it.
+		if it, err = s.items.Get(ctx, n); err != nil {
+			return err
+		}
+	}
 	if it.State != item.StateReviewing || it.WaitingOn != nil || !s.hub.Available(hub.Worker) {
 		return nil
 	}
@@ -139,7 +162,7 @@ func (s *Service) Step(ctx context.Context, it item.Item) error {
 		return err
 	}
 	if !gate.Passed {
-		_, err := s.items.Transition(ctx, n, item.StateImplementing, fmt.Sprintf("version %d is not gated", v.Number))
+		_, err := s.items.Transition(ctx, n, item.StateImplementing, fmt.Sprintf(notGated, v.Number))
 		return err
 	}
 	rv, reviewed, err := s.reviewOf(ctx, n, v.Change, v.Number)
@@ -165,8 +188,8 @@ func (s *Service) Step(ctx context.Context, it item.Item) error {
 // called again. The verdict of one that completed is stored with the
 // version before it is reported, so that a step after a restart reports
 // it and asks for no second review; a verdict on a version that is not
-// the current one any more is dropped, since the check would be the
-// newer version's.
+// the current one any more is dropped, and the item left to its next
+// step, which sends the newer version to its gate.
 func (s *Service) review(ctx context.Context, it item.Item, v impl.Version, gate impl.Gate) error {
 	n := it.Number
 	rec, err := s.changes.Get(ctx, n)
@@ -214,9 +237,9 @@ func (s *Service) review(ctx context.Context, it item.Item, v impl.Version, gate
 
 // accept is the accept function of a reviewer session. An agreement is
 // taken with findings of any form: they are remarks. An objection is
-// refused when one of its findings names neither a file with a line nor a
-// criterion, and the session fails with that as its reason; so is a
-// session without a verdict, or with one that is neither.
+// refused when one of its findings has no text, or names neither a file
+// with a line nor a criterion, and the session fails with that as its
+// reason; so is a session without a verdict, or with one that is neither.
 func accept(_ context.Context, res session.RunResult) error {
 	if res.Verdict == nil {
 		return errors.New("no verdict")
@@ -229,6 +252,9 @@ func accept(_ context.Context, res session.RunResult) error {
 		return fmt.Errorf("the verdict is %q, want %s or %s", res.Verdict.Verdict, session.VerdictAgree, session.VerdictObject)
 	}
 	for _, f := range res.Verdict.Findings {
+		if strings.TrimSpace(f.Text) == "" {
+			return errText
+		}
 		if (f.File == "" || f.Line <= 0) && strings.TrimSpace(f.Criterion) == "" {
 			return errPlace
 		}
@@ -255,16 +281,23 @@ func (s *Service) reviewOf(ctx context.Context, n, change int64, version int) (i
 // check of its version: passed for an agreement, failed for an objection,
 // with how many findings it has and their texts. What follows the
 // verdict is done once the hub took the report; a report the hub does
-// not take is the error, and is sent again at the item's next step.
+// not take is the error, and is sent again at the item's next step. A
+// review of a version that is not the current one any more is not
+// reported: the item's next step finds a version no gate passed on.
 func (s *Service) report(ctx context.Context, n int64, rv impl.Review) error {
-	if rv.Verdict == session.VerdictAgree {
-		return s.impl.ReportCheck(ctx, n, CheckName, hub.CheckPassed, agreed)
+	status, summary := hub.CheckPassed, agreed
+	if rv.Verdict != session.VerdictAgree {
+		lines := []string{fmt.Sprintf("reviewer objects: %d findings", len(rv.Findings))}
+		for _, f := range rv.Findings {
+			lines = append(lines, f.Text)
+		}
+		status, summary = hub.CheckFailed, strings.Join(lines, "\n")
 	}
-	lines := []string{fmt.Sprintf("reviewer objects: %d findings", len(rv.Findings))}
-	for _, f := range rv.Findings {
-		lines = append(lines, f.Text)
+	err := s.impl.ReportCheckOn(ctx, n, rv.Change, rv.Version, CheckName, status, summary)
+	if errors.Is(err, impl.ErrStale) {
+		return nil
 	}
-	return s.impl.ReportCheck(ctx, n, CheckName, hub.CheckFailed, strings.Join(lines, "\n"))
+	return err
 }
 
 // reported is what follows the review's check of the item n once the hub

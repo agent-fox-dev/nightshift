@@ -663,10 +663,31 @@ func (h *Hub) answerChange(w http.ResponseWriter, r *http.Request, target Worksp
 	}
 }
 
+// OnChangeGet runs fn on every GET of a change of the workspace slug,
+// before the hub looks at the request, so that fn may push a version or
+// script an error between two reads of a client. A nil fn removes it.
+func (h *Hub) OnChangeGet(slug string, fn func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.onChangeGet == nil {
+		h.onChangeGet = map[string]func(){}
+	}
+	h.onChangeGet[slug] = fn
+}
+
 // getChange answers a change of the workspace with its current version.
 func (h *Hub) getChange(w http.ResponseWriter, r *http.Request) {
 	_, target, ok := h.workspaceAs(w, r, "changes:read", "changes:write")
-	if !ok || h.scripted(w, r, RouteChange) {
+	if !ok {
+		return
+	}
+	h.mu.Lock()
+	hook := h.onChangeGet[target.Slug]
+	h.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if h.scripted(w, r, RouteChange) {
 		return
 	}
 	// A number that is none names no change.

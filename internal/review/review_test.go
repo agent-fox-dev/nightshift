@@ -6,12 +6,15 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/review"
+	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 )
 
@@ -39,6 +42,9 @@ func TestStep_AsksForAReviewerOfTheGatedVersion(t *testing.T) {
 	long := longDiff(500_000)
 	f := newFixture(t)
 	it, rec := f.reviewing(t)
+	if err := f.impl.SetClass(context.Background(), it.Number, sched.ClassRepair); err != nil {
+		t.Fatalf("SetClass: %v", err)
+	}
 	// The cases are the reviews of one item, in order: each step but the
 	// last ends with a session that is interrupted, so that the next asks
 	// again.
@@ -58,8 +64,10 @@ func TestStep_AsksForAReviewerOfTheGatedVersion(t *testing.T) {
 		{
 			name:    "a diff longer than a prompt takes, which the hub cut too",
 			arrange: func(*testing.T) { f.hub.SetDiff(rec.Workspace, rec.Change, 2, long, true) },
-			holds:   []string{long[:400_000] + "\ndiff cut: 100000 characters left out\nthe hub cut the diff at its own limit"},
-			lacks:   []string{long[:400_001]},
+			// The diff the test gave names no file: the version's file is in
+			// the prompt as one of the files it changes.
+			holds: []string{"api/greet.go", long[:400_000] + "\ndiff cut: 100000 characters left out\nthe hub cut the diff at its own limit"},
+			lacks: []string{long[:400_001]},
 		},
 		{
 			name: "a diff holding what the session service replaces in a prompt",
@@ -98,6 +106,9 @@ func TestStep_AsksForAReviewerOfTheGatedVersion(t *testing.T) {
 			}
 			if req.Accept == nil {
 				t.Error("the request has no accept function")
+			}
+			if req.Class != sched.ClassRepair {
+				t.Errorf("the request has the class %v, want the class set for the item, %v", req.Class, sched.ClassRepair)
 			}
 			for _, text := range tc.holds {
 				if !strings.Contains(req.Prompt, text) {
@@ -149,7 +160,7 @@ func TestStep_SendsAVersionNoGatePassedBackToItsImplementer(t *testing.T) {
 
 func TestAccept_RefusesAnObjectionWhoseFindingNamesNoPlace(t *testing.T) {
 	t.Parallel()
-	const refusal = "finding names no file and line and no criterion"
+	const noPlace, noText = "finding names no file and line and no criterion", "finding has no text"
 	f := newFixture(t)
 	it, rec := f.reviewing(t)
 	// The session is interrupted: its request is all the test takes.
@@ -164,29 +175,35 @@ func TestAccept_RefusesAnObjectionWhoseFindingNamesNoPlace(t *testing.T) {
 		name     string
 		verdict  string
 		findings []session.Finding
-		refused  bool
+		// refusal is the accept function's error, empty for a verdict it
+		// takes.
+		refusal string
 	}{
-		{"an objection with a text only", session.VerdictObject, []session.Finding{{Text: "t"}}, true},
-		{"an objection with a file and no line", session.VerdictObject, []session.Finding{{Text: "t", File: "a.go"}}, true},
-		{"an objection with a line and no file", session.VerdictObject, []session.Finding{{Text: "t", Line: 3}}, true},
+		{"an objection with a text only", session.VerdictObject, []session.Finding{{Text: "t"}}, noPlace},
+		{"an objection with a file and no line", session.VerdictObject, []session.Finding{{Text: "t", File: "a.go"}}, noPlace},
+		{"an objection with a line and no file", session.VerdictObject, []session.Finding{{Text: "t", Line: 3}}, noPlace},
 		{"an objection with one finding that names no place", session.VerdictObject,
-			[]session.Finding{{Text: "t", File: "a.go", Line: 3}, {Text: "u"}}, true},
-		{"an objection with a file and a line", session.VerdictObject, []session.Finding{{Text: "t", File: "a.go", Line: 3}}, false},
-		{"an objection with a criterion", session.VerdictObject, []session.Finding{{Text: "t", Criterion: "REQ-1.2"}}, false},
-		{"an agreement with a remark", session.VerdictAgree, []session.Finding{{Text: "nit"}}, false},
+			[]session.Finding{{Text: "t", File: "a.go", Line: 3}, {Text: "u"}}, noPlace},
+		{"an objection with one finding without a text", session.VerdictObject,
+			[]session.Finding{{Text: "x", File: "a.go", Line: 1}, {Text: "", File: "b.go", Line: 2}}, noText},
+		{"an objection with one finding whose text is blank", session.VerdictObject,
+			[]session.Finding{{Text: " \n", Criterion: "REQ-1.2"}}, noText},
+		{"an objection with a file and a line", session.VerdictObject, []session.Finding{{Text: "t", File: "a.go", Line: 3}}, ""},
+		{"an objection with a criterion", session.VerdictObject, []session.Finding{{Text: "t", Criterion: "REQ-1.2"}}, ""},
+		{"an agreement with a remark", session.VerdictAgree, []session.Finding{{Text: "nit"}}, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := accept(context.Background(), session.RunResult{ID: "s-review", Outcome: session.Completed,
 				Verdict: &session.Verdict{Verdict: tc.verdict, Findings: tc.findings}})
-			if !tc.refused {
+			if tc.refusal == "" {
 				if err != nil {
 					t.Errorf("accept = %v, want nil", err)
 				}
 				return
 			}
-			if err == nil || err.Error() != refusal {
-				t.Errorf("accept = %v, want the error %q", err, refusal)
+			if err == nil || err.Error() != tc.refusal {
+				t.Errorf("accept = %v, want the error %q", err, tc.refusal)
 			}
 			if held := f.reviews(rec); len(held) != 0 {
 				t.Errorf("the hub holds the review results %+v, want none", held)
@@ -227,19 +244,127 @@ func TestReview_AgreementPassesTheCheckAndMovesTheItemToLanding(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	it, rec := f.reviewing(t)
+	// The reviewer objected to version 2, and agrees with version 3.
+	f.objected(t, it.Number, rec, "fixed", "renamed", session.Finding{Text: "name the handler", File: "api/greet.go", Line: 3})
+	if count, err := f.impl.Objections(context.Background(), it.Number); err != nil || count != 1 {
+		t.Fatalf("Objections = %d, %v after one objection, want 1", count, err)
+	}
 	f.verdict(session.VerdictAgree)
 
 	f.step(t, it.Number)
 
 	held := f.reviews(rec)
-	if c := held[2]; len(held) != 1 || c.Status != "passed" || c.Summary != "reviewer agrees" {
-		t.Errorf("the hub holds the review results %+v, want one that passed on version 2 with the summary reviewer agrees", held)
+	if c := held[3]; len(held) != 2 || c.Status != "passed" || c.Summary != "reviewer agrees" {
+		t.Errorf("the hub holds the review results %+v, want one that passed on version 3 with the summary reviewer agrees", held)
 	}
-	if got, want := last(f.entries(t, it.Number, "check")), "nightshift-review passed on version 2: reviewer agrees"; got != want {
+	if got, want := last(f.entries(t, it.Number, "check")), "nightshift-review passed on version 3: reviewer agrees"; got != want {
 		t.Errorf("the thread's last check entry is %q, want %q", got, want)
 	}
 	if state := f.get(t, it.Number).State; state != item.StateLanding {
 		t.Errorf("the item is %s, want it landing", state)
+	}
+	if count, err := f.impl.Objections(context.Background(), it.Number); err != nil || count != 0 {
+		t.Errorf("Objections = %d, %v after the reviewer agreed, want 0", count, err)
+	}
+	f.approvedNothing(t)
+}
+
+func TestReview_VerdictTheHubDidNotTakeMovesTheItemOnceItTookIt(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		verdict  string
+		findings []session.Finding
+		// status is the result the hub holds once it took the report, and
+		// state where the item is then, with waiting findings.
+		status  string
+		state   string
+		waiting int
+	}{
+		{name: "an agreement", verdict: session.VerdictAgree, status: "passed", state: item.StateLanding},
+		{name: "an objection", verdict: session.VerdictObject, findings: []session.Finding{{Text: "name the handler", File: "api/greet.go", Line: 3}},
+			status: "failed", state: item.StateImplementing, waiting: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			it, rec := f.reviewing(t)
+			n := it.Number
+			f.hub.SetError(hubtest.RouteReportCheck, &hubtest.ErrorAnswer{Status: http.StatusServiceUnavailable, Name: "unavailable", Message: "try again"})
+			f.verdict(tc.verdict, tc.findings...)
+
+			if err := f.svc.Step(context.Background(), f.get(t, n)); err == nil {
+				t.Fatal("Step = nil while the hub takes no check report, want the hub's error")
+			}
+
+			if held := f.reviews(rec); len(held) != 0 {
+				t.Errorf("the hub holds the review results %+v, want none while it answers 503", held)
+			}
+			if state, waiting := f.get(t, n).State, f.waiting(t, n); state != item.StateReviewing || len(waiting) != 0 {
+				t.Errorf("before the hub took the report the item is %s with the findings %+v, want it reviewing with none", state, waiting)
+			}
+			refused := len(f.hub.Sent(http.MethodPut, "/checks/"+review.CheckName))
+
+			f.hub.SetError(hubtest.RouteReportCheck, nil)
+			f.step(t, n)
+
+			held := f.reviews(rec)
+			if c := held[2]; len(held) != 1 || c.Status != tc.status {
+				t.Errorf("the hub holds the review results %+v, want the stored verdict alone, %s on version 2", held, tc.status)
+			}
+			if taken := len(f.hub.Sent(http.MethodPut, "/checks/"+review.CheckName)) - refused; taken != 1 {
+				t.Errorf("the step after the hub answered again sent %d reports of the review, want one", taken)
+			}
+			if asked := len(f.sessions.asked(session.RoleReviewer)); asked != 1 {
+				t.Errorf("%d reviewer sessions were asked for, want one: the stored verdict is reported, not reached again", asked)
+			}
+			if state, waiting := f.get(t, n).State, f.waiting(t, n); state != tc.state || len(waiting) != tc.waiting {
+				t.Errorf("once the hub took the report the item is %s with %d findings waiting, want %s with %d", state, len(waiting), tc.state, tc.waiting)
+			}
+			if checks := f.entries(t, n, "check"); len(checks) != 2 {
+				t.Errorf("the thread has the check entries %q, want the gate's and the review's", checks)
+			}
+		})
+	}
+}
+
+func TestReview_VerdictOnAVersionThatIsNoLongerTheCurrentOneIsNotReported(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	it, rec := f.reviewing(t)
+	n := it.Number
+	// A person pushes version 3 between the step's look at the change after
+	// the session and the look of the report: the second read of the
+	// change once the session ended.
+	var ended atomic.Bool
+	var reads atomic.Int64
+	f.hub.OnChangeGet("demo", func() {
+		if ended.Load() && reads.Add(1) == 2 {
+			f.hub.Repository("acme", rec.Fork).AddCommitTo(t, rec.Branch, map[string]string{"api/late.go": "package api\n"}, "Push late")
+		}
+	})
+	f.sessions.then(func(sched.Request) (session.RunResult, error) {
+		ended.Store(true)
+		return session.RunResult{ID: "s-review", Outcome: session.Completed, Verdict: &session.Verdict{Verdict: session.VerdictAgree}}, nil
+	})
+
+	f.step(t, n)
+
+	if reads.Load() < 2 {
+		t.Fatalf("the hub saw %d reads of the change after the session, want the version pushed at the second", reads.Load())
+	}
+	f.hub.OnChangeGet("demo", nil)
+	if held := f.reviews(rec); len(held) != 0 {
+		t.Errorf("the hub holds the review results %+v, want none: the verdict was reached on version 2, and version 3 is the current one", held)
+	}
+	if state := f.get(t, n).State; state != item.StateReviewing {
+		t.Errorf("the item is %s after the verdict on a version that is not the current one, want it left reviewing", state)
+	}
+	// The next step finds a version no gate ran on.
+	f.step(t, n)
+	if got, want := last(f.entries(t, n, "state")), "reviewing -> implementing: version 3 is not gated"; got != want {
+		t.Errorf("the item's last move is %q, want %q", got, want)
 	}
 	f.approvedNothing(t)
 }
@@ -347,13 +472,20 @@ func TestDisagreement_CarriesOutTheAnswer(t *testing.T) {
 	cases := []struct {
 		name   string
 		option string
-		// paused answers while the item is paused, and resumes it after.
-		paused bool
+		// paused answers while the item is paused, and resumes it after;
+		// with lost the item is let go without its resume, and stepped.
+		paused, lost bool
+		// pushed has a person push version 5 before the answer.
+		pushed bool
 		state  string
 	}{
 		{name: "side with the reviewer", option: "side_with_reviewer", state: item.StateImplementing},
 		{name: "side with the implementer", option: "side_with_implementer", state: item.StateLanding},
 		{name: "side with the implementer of a paused item", option: "side_with_implementer", paused: true, state: item.StateLanding},
+		{name: "side with the implementer of a paused item whose resume was lost", option: "side_with_implementer", paused: true, lost: true,
+			state: item.StateLanding},
+		{name: "side with the implementer after a version nobody gated was pushed", option: "side_with_implementer", pushed: true,
+			state: item.StateImplementing},
 		{name: "abandon", option: "abandon", state: item.StateAbandoned},
 	}
 	for _, tc := range cases {
@@ -366,6 +498,9 @@ func TestDisagreement_CarriesOutTheAnswer(t *testing.T) {
 			if tc.paused {
 				f.sessions.pause(n)
 			}
+			if tc.pushed {
+				f.push(t, rec)
+			}
 
 			answered := f.answer(t, d, tc.option)
 
@@ -373,6 +508,12 @@ func TestDisagreement_CarriesOutTheAnswer(t *testing.T) {
 				if state, c := f.get(t, n).State, f.reviews(rec)[4]; state != item.StateReviewing || c.Status != "failed" {
 					t.Errorf("the paused item is %s and its review %s after the answer, want it reviewing and the review failed", state, c.Status)
 				}
+			}
+			switch {
+			case tc.lost:
+				f.sessions.let(n)
+				f.step(t, n)
+			case tc.paused:
 				if err := f.sessions.resume(ctx, f.get(t, n)); err != nil {
 					t.Fatalf("the resume: %v", err)
 				}
@@ -418,12 +559,23 @@ func TestDisagreement_CarriesOutTheAnswer(t *testing.T) {
 					t.Errorf("%d implementer sessions were asked for after a further objection, want none", len(again)-len(reworks))
 				}
 			case "side_with_implementer":
-				c := f.reviews(rec)[4]
-				if c.Status != "passed" || c.Summary != "passed by the owner's decision: side_with_implementer" {
-					t.Errorf("the hub holds %+v for version 4, want a review passed by the owner's decision: side_with_implementer", c)
-				}
 				if len(waiting) != 0 {
 					t.Errorf("the findings %+v wait, want none", waiting)
+				}
+				held := f.reviews(rec)
+				if tc.pushed {
+					// The person's word was given for version 4: version 5 is
+					// evaluated, gated and reviewed as any other.
+					if _, ok := held[5]; ok || held[4].Status != "failed" {
+						t.Errorf("the hub holds the review results %+v, want none for version 5 and the objection to version 4 as it was", held)
+					}
+					if got, want := last(f.entries(t, n, "state")), "reviewing -> implementing: version 5 is not gated"; got != want {
+						t.Errorf("the item's last move is %q, want %q", got, want)
+					}
+					break
+				}
+				if c := held[4]; c.Status != "passed" || c.Summary != "passed by the owner's decision: side_with_implementer" {
+					t.Errorf("the hub holds %+v for version 4, want a review passed by the owner's decision: side_with_implementer", c)
 				}
 			case "abandon":
 				if got := last(f.entries(t, n, "state")); !strings.Contains(got, "review disagreement: abandoned by the person") {

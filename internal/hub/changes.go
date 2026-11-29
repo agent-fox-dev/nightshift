@@ -110,10 +110,15 @@ func (c *Client) ReportCheck(ctx context.Context, slug string, number int64, nam
 	return nil
 }
 
+// maxDiff is how many bytes of a diff the client reads: what is read is
+// held in memory. The hub cuts a patch at 8 MiB.
+const maxDiff = 9 << 20
+
 // ChangeDiff reads the diff of the version of the change number of the
 // workspace slug against that version's base, as a patch, with the worker
-// credential. truncated is whether the hub cut the patch at its limit; a
-// version the change does not have answers 404 not_found.
+// credential. truncated is whether the hub cut the patch at its limit, or
+// the client at its own of 9 MiB; a version the change does not have
+// answers 404 not_found.
 func (c *Client) ChangeDiff(ctx context.Context, slug string, number int64, version int) (text string, truncated bool, err error) {
 	query := url.Values{"version": {strconv.Itoa(version)}, "format": {"patch"}}
 	req, err := c.NewRequest(ctx, http.MethodGet, changePath(slug, number)+"/diff?"+query.Encode(), nil)
@@ -125,9 +130,13 @@ func (c *Client) ChangeDiff(ctx context.Context, slug string, number int64, vers
 		return "", false, fmt.Errorf("reading the diff of version %d of the change %d of %s: %w", version, number, slug, err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDiff+1))
 	if err != nil {
 		return "", false, fmt.Errorf("reading the diff of version %d of the change %d of %s: %w", version, number, slug, err)
 	}
-	return string(data), resp.Header.Get("X-Parley-Truncated") == "true", nil
+	truncated = resp.Header.Get("X-Parley-Truncated") == "true"
+	if len(data) > maxDiff {
+		data, truncated = data[:maxDiff], true
+	}
+	return string(data), truncated, nil
 }

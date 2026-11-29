@@ -111,31 +111,43 @@ func (s *Service) disagree(ctx context.Context, it item.Item, rv impl.Review, co
 	return s.impl.SetReviewDecision(ctx, n, rv.Change, rv.Version, d.ID)
 }
 
-// sideWithReviewer carries out the answer side_with_reviewer of the
-// disagreement d: the findings of the review the decision was opened for
-// go back to the implementer as binding ones, which sends the item back
-// to implementing. The findings are named after the decision, so that a
-// second call stores none.
-func (s *Service) sideWithReviewer(ctx context.Context, d inbox.Decision) error {
+// disputed is the review the disagreement d was opened for, and whether
+// the item has one: the review the decision is noted with, else the
+// item's last one that objected.
+func (s *Service) disputed(ctx context.Context, d inbox.Decision) (impl.Review, bool, error) {
 	reviews, err := s.impl.Reviews(ctx, d.Item)
 	if err != nil {
-		return err
+		return impl.Review{}, false, err
 	}
-	// The review the decision is noted with, else the item's last one
-	// that objected.
 	at := slices.IndexFunc(reviews, func(r impl.Review) bool { return r.Decision == d.ID })
 	for i := len(reviews) - 1; at < 0 && i >= 0; i-- {
 		if reviews[i].Verdict == session.VerdictObject {
 			at = i
 		}
 	}
-	if at < 0 || len(reviews[at].Findings) == 0 {
+	if at < 0 {
+		return impl.Review{}, false, nil
+	}
+	return reviews[at], true, nil
+}
+
+// sideWithReviewer carries out the answer side_with_reviewer of the
+// disagreement d: the findings of the review the decision was opened for
+// go back to the implementer as binding ones, which sends the item back
+// to implementing. The findings are named after the decision, so that a
+// second call stores none.
+func (s *Service) sideWithReviewer(ctx context.Context, d inbox.Decision) error {
+	rv, found, err := s.disputed(ctx, d)
+	if err != nil {
+		return err
+	}
+	if !found || len(rv.Findings) == 0 {
 		fmt.Fprintf(s.logger, "item %d: the answer %s of the decision %d is not carried out: no review of the item has a finding\n",
 			d.Item, OptionReviewer, d.ID)
 		return nil
 	}
-	findings := make([]impl.Finding, len(reviews[at].Findings))
-	for i, f := range reviews[at].Findings {
+	findings := make([]impl.Finding, len(rv.Findings))
+	for i, f := range rv.Findings {
 		f.ID, f.Binding = fmt.Sprintf("review-%d-%d", d.ID, i+1), true
 		findings[i] = f
 	}
@@ -149,17 +161,46 @@ func (s *Service) sideWithReviewer(ctx context.Context, d inbox.Decision) error 
 }
 
 // sideWithImplementer carries out the answer side_with_implementer of the
-// disagreement d: the review's check of the change's current version is
-// reported as passed on the person's word, and the item moves to landing
-// once the hub took it. No approval is recorded: one a rule of the policy
-// requires stays to be given. An item that is not reviewing was moved by
-// an earlier call, or ended.
+// disagreement d: the review's check of the version the decision was
+// opened for is reported as passed on the person's word, and the item
+// moves to landing once the hub took it. No approval is recorded: one a
+// rule of the policy requires stays to be given. The person's word is for
+// the version they were asked about: where the change's current version is
+// another one, or one no gate passed on, nothing is reported and the item
+// moves to implementing, so that the version is evaluated, gated and
+// reviewed (ADR 07). An item that is not reviewing was moved by an earlier
+// call, or ended.
 func (s *Service) sideWithImplementer(ctx context.Context, d inbox.Decision) error {
-	it, err := s.items.Get(ctx, d.Item)
+	n := d.Item
+	it, err := s.items.Get(ctx, n)
 	if err != nil || it.State != item.StateReviewing {
 		return err
 	}
-	if err := s.impl.ReportCheck(ctx, d.Item, CheckName, hub.CheckPassed, owned); err != nil {
+	now, err := s.impl.Version(ctx, n)
+	if err != nil {
+		return err
+	}
+	rv, found, err := s.disputed(ctx, d)
+	if err != nil {
+		return err
+	}
+	gate, err := s.impl.GateOf(ctx, n, now.Change, now.Number)
+	if err != nil {
+		return err
+	}
+	stale := !found || rv.Change != now.Change || rv.Version != now.Number || !gate.Passed
+	if !stale {
+		err = s.impl.ReportCheckOn(ctx, n, rv.Change, rv.Version, CheckName, hub.CheckPassed, owned)
+		if stale = errors.Is(err, impl.ErrStale); err != nil && !stale {
+			return err
+		}
+	}
+	if stale {
+		// A version pushed since is read again for its number.
+		if now, err = s.impl.Version(ctx, n); err != nil {
+			return err
+		}
+		_, err = s.items.Transition(ctx, n, item.StateImplementing, fmt.Sprintf(notGated, now.Number))
 		return err
 	}
 	// The hub may have held the result already, from a call that stopped

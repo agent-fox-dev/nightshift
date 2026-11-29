@@ -121,6 +121,13 @@ func init() {
 		// disagreement about it opened.
 		`ALTER TABLE impl_versions ADD COLUMN review_findings TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE impl_versions ADD COLUMN review_decision INTEGER NOT NULL DEFAULT 0`,
+		// The version whose failed gate was counted last for an item, so
+		// that what follows a report twice counts its failure once.
+		`ALTER TABLE impl_items ADD COLUMN counted_change INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE impl_items ADD COLUMN counted_version INTEGER NOT NULL DEFAULT 0`,
+		// Whether the changes a gated version overlaps were read from the
+		// hub, which is done once for a version.
+		`ALTER TABLE impl_versions ADD COLUMN overlaps_read INTEGER NOT NULL DEFAULT 0`,
 	)
 }
 
@@ -193,17 +200,6 @@ func (s *Service) storeStart(ctx context.Context, n int64, dir string, change in
 	})
 }
 
-// storeVersion notes the version of the change of the item n with its
-// head as one nightshift has to deal with: not evaluated, and without a
-// verdict. A version that is noted already is left as it is.
-func (s *Service) storeVersion(ctx context.Context, n, change int64, version int, head string) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO impl_versions (item, change_number, version, head) VALUES (?, ?, ?, ?)
-			ON CONFLICT (item, change_number, version) DO NOTHING`, n, change, version, head)
-		return err
-	})
-}
-
 // SetClass sets the class the sessions of the item n are asked for with
 // from now on: a repair goes before the other items' sessions. An item no
 // class was set for is asked for with the zero class, by which the
@@ -225,22 +221,25 @@ func (s *Service) Class(ctx context.Context, n int64) (sched.Class, error) {
 
 // versionState is what the store holds of one version of an item's
 // change: whether it was evaluated, the blocked decision its paths opened,
-// 0 for none, and the gate's verdict on it, empty until there is one, with
-// the gate's summary and the end of its output.
+// 0 for none, the gate's verdict on it, empty until there is one, with the
+// gate's summary and the end of its output, and whether the changes it
+// overlaps were read after its gate.
 type versionState struct {
 	evaluated bool
 	blocked   int64
 	gate      string
 	summary   string
 	tail      string
+	overlaps  bool
 }
 
 // version is what the store holds of the version of the change of the
 // item n, the zero value for a version nothing was stored of.
 func (s *Service) version(ctx context.Context, n, change int64, version int) (versionState, error) {
 	var v versionState
-	err := s.db.QueryRowContext(ctx, `SELECT evaluated, blocked_decision, gate_verdict, gate_summary, gate_tail FROM impl_versions
-		WHERE item = ? AND change_number = ? AND version = ?`, n, change, version).Scan(&v.evaluated, &v.blocked, &v.gate, &v.summary, &v.tail)
+	err := s.db.QueryRowContext(ctx, `SELECT evaluated, blocked_decision, gate_verdict, gate_summary, gate_tail, overlaps_read FROM impl_versions
+		WHERE item = ? AND change_number = ? AND version = ?`, n, change, version).
+		Scan(&v.evaluated, &v.blocked, &v.gate, &v.summary, &v.tail, &v.overlaps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return versionState{}, nil
 	}
@@ -286,10 +285,14 @@ func storeGate(ctx context.Context, tx *event.Tx, n, change int64, version int, 
 	return err
 }
 
-// setGate stores the gate's verdict on the version of the change of the
-// item n with its head.
-func (s *Service) setGate(ctx context.Context, n, change int64, version int, head, verdict, summary, tail string) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error { return storeGate(ctx, tx, n, change, version, head, verdict, summary, tail) })
+// setOverlapsRead notes that the changes the gated version of the change
+// of the item n overlaps were read from the hub.
+func (s *Service) setOverlapsRead(ctx context.Context, n, change int64, version int) error {
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE impl_versions SET overlaps_read = 1 WHERE item = ? AND change_number = ? AND version = ?`,
+			n, change, version)
+		return err
+	})
 }
 
 // storeReport stores, in tx, the report r of the item n as one the hub
@@ -382,16 +385,46 @@ func (s *Service) unsettled(ctx context.Context, n int64) (int, error) {
 	return count, nil
 }
 
-// failedGates is how many gates of the item n failed in a row, with no
-// gate that passed between them, and the reason of the last of them.
-func (s *Service) failedGates(ctx context.Context, n int64) (int, string, error) {
-	var count int
-	var reason string
-	err := s.db.QueryRowContext(ctx, `SELECT failed_gates, gate_failure FROM impl_items WHERE item = ?`, n).Scan(&count, &reason)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, "", fmt.Errorf("item %d: reading its failed gates: %w", n, err)
+// countFailedGate counts the failed gate of the version of the change of
+// the item n, which failed for reason, as one more in a row, and notes the
+// version as the one counted last, in one transaction. It returns how many
+// gates had failed in a row before it, with the reason of the last of
+// them. A version that was counted last already is not counted again, and
+// counted is false.
+func (s *Service) countFailedGate(ctx context.Context, n, change int64, version int, reason string) (count int, before string, counted bool, err error) {
+	err = s.log.Tx(ctx, func(tx *event.Tx) error {
+		var lastChange int64
+		var lastVersion int
+		count, before, counted = 0, "", false
+		err := tx.QueryRowContext(ctx, `SELECT failed_gates, gate_failure, counted_change, counted_version FROM impl_items WHERE item = ?`, n).
+			Scan(&count, &before, &lastChange, &lastVersion)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if lastChange == change && lastVersion == version {
+			return nil
+		}
+		counted = true
+		_, err = tx.ExecContext(ctx, `INSERT INTO impl_items (item, failed_gates, gate_failure, counted_change, counted_version) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (item) DO UPDATE SET failed_gates = excluded.failed_gates, gate_failure = excluded.gate_failure,
+				counted_change = excluded.counted_change, counted_version = excluded.counted_version`, n, count+1, reason, change, version)
+		return err
+	})
+	if err != nil {
+		return 0, "", false, fmt.Errorf("item %d: counting its failed gate: %w", n, err)
 	}
-	return count, reason, nil
+	return count, before, counted, nil
+}
+
+// uncountFailedGate takes back the count of the failed gate of the version
+// of the change of the item n, while it is the one counted last: count
+// gates had failed in a row before it, the last for the reason before.
+func (s *Service) uncountFailedGate(ctx context.Context, n, change int64, version, count int, before string) error {
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE impl_items SET failed_gates = ?, gate_failure = ?, counted_change = 0, counted_version = 0
+			WHERE item = ? AND counted_change = ? AND counted_version = ?`, count, before, n, change, version)
+		return err
+	})
 }
 
 // setFailedGates stores how many gates of the item n failed in a row, and
@@ -407,8 +440,10 @@ func (s *Service) setFailedGates(ctx context.Context, n int64, count int, reason
 // evaluatedOutside stores, in one transaction, the files outside of the
 // plan of the version of the change of the item n with its head, notes the
 // version as evaluated, and writes the list to the thread of the item when
-// it holds a file and is not the list written there last.
-func (s *Service) evaluatedOutside(ctx context.Context, n, thread, change int64, version int, head string, outside []string) error {
+// it holds a file and is not the list written there last. listed is how
+// many files of the version the hub listed when it did not list them all,
+// else 0.
+func (s *Service) evaluatedOutside(ctx context.Context, n, thread, change int64, version int, head string, outside []string, listed int) error {
 	if outside == nil {
 		outside = []string{}
 	}
@@ -427,7 +462,7 @@ func (s *Service) evaluatedOutside(ctx context.Context, n, thread, change int64,
 			return err
 		}
 		if len(outside) > 0 && (!written.Valid || written.String != string(list)) {
-			if _, err := s.inbox.AppendTx(tx, thread, inbox.Entry{Kind: outsideKind, Text: outsideText(outside)}); err != nil {
+			if _, err := s.inbox.AppendTx(tx, thread, inbox.Entry{Kind: outsideKind, Text: outsideText(outside, listed)}); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE impl_items SET outside_plan = ? WHERE item = ?`, string(list), n); err != nil {

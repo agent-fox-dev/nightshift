@@ -23,9 +23,14 @@ type TreeEntry struct {
 	Size int64  `json:"size"`
 }
 
+// maxFile is how many bytes of a file the client reads: what is read is
+// held in memory, and nothing the daemon reads whole is that large.
+const maxFile = 16 << 20
+
 // File reads the bytes of the file path of the workspace slug at the
 // revision ref, a branch or a commit, with the worker credential. A path
-// the revision does not hold answers 404 path_not_found.
+// the revision does not hold answers 404 path_not_found; a file of more
+// than 16 MiB is an error.
 func (c *Client) File(ctx context.Context, slug, ref, path string) ([]byte, error) {
 	query := url.Values{"path": {path}, "ref": {ref}}
 	req, err := c.NewRequest(ctx, http.MethodGet, workspacePath(slug)+"/scm/file?"+query.Encode(), nil)
@@ -37,9 +42,12 @@ func (c *Client) File(ctx context.Context, slug, ref, path string) ([]byte, erro
 		return nil, fmt.Errorf("reading %s of %s at %s: %w", path, slug, ref, err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFile+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading %s of %s at %s: %w", path, slug, ref, err)
+	}
+	if len(data) > maxFile {
+		return nil, fmt.Errorf("reading %s of %s at %s: the file is larger than %d MiB", path, slug, ref, maxFile>>20)
 	}
 	return data, nil
 }

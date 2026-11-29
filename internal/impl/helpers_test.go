@@ -292,6 +292,9 @@ type fakeScheduler struct {
 	open    func(ctx context.Context, n int64, step string, failures []sched.Failure) (inbox.Decision, error)
 	held    map[int64]bool
 	resumes []func(ctx context.Context, it item.Item) error
+	// asking, when set, is told of each question whether an item is paused,
+	// once it is answered.
+	asking func(n int64)
 }
 
 // failure is a failure of an item's step the service gave the scheduler:
@@ -327,8 +330,12 @@ func (s *fakeScheduler) OpenSessionFailed(ctx context.Context, n int64, step str
 
 func (s *fakeScheduler) Paused(n int64) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.held[n]
+	held, asking := s.held[n], s.asking
+	s.mu.Unlock()
+	if asking != nil {
+		asking(n)
+	}
+	return held
 }
 
 func (s *fakeScheduler) OnResume(fn func(ctx context.Context, it item.Item) error) {
@@ -426,6 +433,20 @@ func (s *fakeScheduler) Wake() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.wakes++
+}
+
+// step is the step registered for the state state, and guard the guard
+// registered under name; each is nil for none.
+func (s *fakeScheduler) step(state string) sched.StepFunc {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.steps[state]
+}
+
+func (s *fakeScheduler) guard(name string) sched.Guard {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.guards[name]
 }
 
 // woken is how often the service woke the scheduler.
@@ -747,11 +768,17 @@ func (f *fixture) version(t *testing.T, rec change.Record) int {
 	return c.Version
 }
 
-// step calls the step of the item n as it is now.
+// step calls the step the service registered with the scheduler for the
+// state the item n is in now.
 func (f *fixture) step(t *testing.T, n int64) {
 	t.Helper()
-	if err := f.svc.Step(context.Background(), f.get(t, n)); err != nil {
-		t.Fatalf("Step(%d): %v", n, err)
+	it := f.get(t, n)
+	step := f.sessions.step(it.State)
+	if step == nil {
+		t.Fatalf("the service registered no step for the state %s of item %d", it.State, n)
+	}
+	if err := step(context.Background(), it); err != nil {
+		t.Fatalf("the step of item %d, which is %s: %v", n, it.State, err)
 	}
 }
 

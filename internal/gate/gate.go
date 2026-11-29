@@ -126,9 +126,14 @@ func Run(ctx context.Context, o Options) (Verdict, error) {
 		}
 		return failed(notRun+firstLine(err.Error()), ""), nil
 	}
+	// A directory whose name starts with a dash would be a flag to speca.
+	pkg := o.Package
+	if strings.HasPrefix(pkg, "-") {
+		pkg = "./" + pkg
+	}
 	res, err := o.Runner.Run(ctx, command.Spec{
 		Dir:       o.Dir,
-		Line:      "speca " + command.Quote(o.Package) + " --gate full --timeout " + o.Timeout.String() + " > " + command.Quote(output),
+		Line:      "speca " + command.Quote(pkg) + " --gate full --timeout " + o.Timeout.String() + " > " + command.Quote(output),
 		Timeout:   2*o.Timeout + margin,
 		TailLines: tailLines,
 		Env:       []string{"XDG_STATE_HOME=" + state},

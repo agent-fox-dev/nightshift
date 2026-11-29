@@ -202,6 +202,14 @@ func (s *fakeScheduler) pause(n int64) {
 	s.held[n] = true
 }
 
+// let lets the item n go and calls nothing, as a daemon does that stops
+// once it cleared the pause.
+func (s *fakeScheduler) let(n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.held, n)
+}
+
 // resume lets the item it go and calls what was registered for a resume.
 func (s *fakeScheduler) resume(ctx context.Context, it item.Item) error {
 	s.mu.Lock()

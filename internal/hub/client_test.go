@@ -555,10 +555,15 @@ func TestClient_ReadsAChangeWithItsVersionsAndWhatThePolicyAsks(t *testing.T) {
 		t.Errorf("after a push the change is %+v, want it open at version 2 with both files", got)
 	}
 	versions := []hub.ChangeVersion{
-		{Number: 1, HeadSHA: first, BaseSHA: base, Kind: "push", CreatedAt: "2026-11-28T00:00:00Z"},
-		{Number: 2, HeadSHA: second, BaseSHA: base, Kind: "push", CreatedAt: "2026-11-28T00:00:00Z"},
+		{Number: 1, HeadSHA: first, BaseSHA: base, Kind: "push"},
+		{Number: 2, HeadSHA: second, BaseSHA: base, Kind: "push"},
 	}
-	if !reflect.DeepEqual(got.Versions, versions) {
+	read := slices.Clone(got.Versions)
+	for i := range read {
+		// When a version was made is the fake hub's own constant.
+		read[i].CreatedAt = ""
+	}
+	if !reflect.DeepEqual(read, versions) {
 		t.Errorf("the versions are %+v, want %+v", got.Versions, versions)
 	}
 	if got.Landing.Status != "blocked" || len(got.Landing.Requirements) != 2 || !got.Landing.Requirements[0].Block ||
@@ -634,6 +639,16 @@ func TestClient_ReadsFilesAndDirectoriesAtARevision(t *testing.T) {
 	if _, err := c.File(ctx, "demo", "nosuch", "README.md"); !errors.As(err, &he) || !he.Named("ref_not_found") {
 		t.Errorf("File at a revision the repository lacks = %v, want 404 ref_not_found", err)
 	}
+
+	// A file of 16 MiB is read whole, and one byte more is refused.
+	const most = 16 << 20
+	large := repo.AddCommit(t, map[string]string{"data/most.bin": strings.Repeat("a", most), "data/more.bin": strings.Repeat("a", most+1)}, "Add large files")
+	if data, err := c.File(ctx, "demo", large, "data/most.bin"); err != nil || len(data) != most {
+		t.Errorf("File of 16 MiB = %d bytes, %v; want the file whole", len(data), err)
+	}
+	if data, err := c.File(ctx, "demo", large, "data/more.bin"); err == nil || !strings.Contains(err.Error(), "data/more.bin") || errors.As(err, &he) {
+		t.Errorf("File of more than 16 MiB = %d bytes, %v; want an error of the client that names the path", len(data), err)
+	}
 }
 
 func TestClient_ReadsTheDiffOfAVersionOfAChange(t *testing.T) {
@@ -662,6 +677,16 @@ func TestClient_ReadsTheDiffOfAVersionOfAChange(t *testing.T) {
 	h.SetDiff("demo", ch.Number, 2, "+cut here", true)
 	if text, truncated, err := c.ChangeDiff(ctx, "demo", ch.Number, 2); err != nil || !truncated || text != "+cut here" {
 		t.Errorf("ChangeDiff of a diff the hub cut = %q, %v, %v; want its text and that it was cut", text, truncated, err)
+	}
+	// A diff longer than the hub's own limit allows for is cut at 9 MiB.
+	const most = 9 << 20
+	h.SetDiff("demo", ch.Number, 2, strings.Repeat("+", most+1), false)
+	if text, truncated, err := c.ChangeDiff(ctx, "demo", ch.Number, 2); err != nil || !truncated || len(text) != most {
+		t.Errorf("ChangeDiff of a diff of more than 9 MiB = %d bytes, %v, %v; want its first 9 MiB and that it was cut", len(text), truncated, err)
+	}
+	h.SetDiff("demo", ch.Number, 2, strings.Repeat("+", most), false)
+	if text, truncated, err := c.ChangeDiff(ctx, "demo", ch.Number, 2); err != nil || truncated || len(text) != most {
+		t.Errorf("ChangeDiff of a diff of 9 MiB = %d bytes, %v, %v; want it whole and not cut", len(text), truncated, err)
 	}
 	var he *hub.Error
 	if _, _, err := c.ChangeDiff(ctx, "demo", ch.Number, 9); !errors.As(err, &he) || he.Status != http.StatusNotFound {

@@ -163,7 +163,9 @@ grepping for declarations.
       `details`) and `POST …/changes/{number}/abandon` (`409
       change_closed`), each scriptable with `SetError(RouteCreateFork |
       RouteRef | RouteOpenChange | RouteAbandonChange, …)`; `Fork`, `Ref`,
-      `Change` and `Changes`.
+      `Change` and `Changes`. `OnChangeGet(slug, fn)` runs `fn` on every
+      `GET` of a change before the hub looks at it, to push a version or
+      script an error between two reads of a client.
     - **the request log**: `Requests()`, and for a test's assertions
       `Sent(method, suffix)` (the requests of a method whose path ends in
       the suffix), `LastSent(t, method, suffix)` and `Request.JSON(t)` (the

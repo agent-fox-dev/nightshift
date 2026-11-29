@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
@@ -283,6 +284,43 @@ func TestAccept_TakesASessionThatPushedAFinishedPackage(t *testing.T) {
 				t.Errorf("the evaluation was asked for %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestStep_SetsOpenTheDraftChangeOfAnImplementingItem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	it := f.imported(t)
+	// The session pushes the finished package and its accept function opens
+	// the item's change, a draft, which the hub then refuses to set open.
+	f.hub.SetError(hubtest.RouteSetChange, &hubtest.ErrorAnswer{Status: http.StatusServiceUnavailable, Name: "unavailable", Message: "try again"})
+	f.sessions.then(f.pushing(t, implemented(t, greeting.finished()), `{"outcome": "complete"}`))
+	if err := f.svc.Step(ctx, it); err != nil {
+		t.Fatalf("Step: %v", err)
+	}
+	if answers := f.sessions.accepted(); len(answers) != 1 || answers[0] == nil {
+		t.Fatalf("the accept function answered %v, want one error while the hub sets no change open", answers)
+	}
+	rec := f.record(t, it.Number)
+	if c, _ := f.hub.Change("demo", rec.Change); rec.Change == 0 || c.State != "draft" {
+		t.Fatalf("the item's change after the refused session is %+v in the state %q, want a draft", rec, c.State)
+	}
+	f.hub.SetError(hubtest.RouteSetChange, nil)
+	// The item's session had started.
+	f.move(t, it.Number, item.StateImplementing)
+	seen := f.evaluations()
+
+	f.step(t, it.Number)
+
+	if c, _ := f.hub.Change("demo", rec.Change); c.State != "open" {
+		t.Errorf("the hub's change is %s after the step of the implementing item, want it open", c.State)
+	}
+	if got, want := seen(), []evaluated{{item: it.Number, change: rec.Change, version: 1}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the evaluation was asked for %+v, want %+v", got, want)
+	}
+	if asked := f.sessions.asked(); len(asked) != 1 {
+		t.Errorf("%d sessions were asked for, want the one that was refused: the package at the change's head is finished", len(asked))
 	}
 }
 

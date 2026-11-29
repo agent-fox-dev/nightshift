@@ -2,6 +2,7 @@ package gate_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -15,31 +16,47 @@ import (
 
 func TestRun_ReadsThePassOfTheGateItRanInAStateDirectoryOfItsOwn(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	f.speca.Print(t, gatetest.Pass(summary+" pass"))
+	cases := []struct {
+		name string
+		// dir is the package's directory, and arg what speca is given for
+		// it.
+		dir, arg string
+	}{
+		{name: "a package directory", dir: ".specs/12_greeting", arg: ".specs/12_greeting"},
+		{name: "a directory speca would read as a flag", dir: "-specs/12_greeting", arg: "./-specs/12_greeting"},
+		{name: "a directory with a space", dir: "my specs/12_greeting", arg: "my specs/12_greeting"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.opts.Package = tc.dir
+			f.speca.Print(t, gatetest.Pass(summary+" pass"))
 
-	v, err := gate.Run(context.Background(), f.opts)
+			v, err := gate.Run(context.Background(), f.opts)
 
-	if err != nil || !v.Passed || v.Summary != summary+" pass" {
-		t.Fatalf("Run = %+v, %v, want a pass with speca's summary", v, err)
-	}
-	runs := f.speca.Runs(t)
-	if len(runs) != 1 {
-		t.Fatalf("speca ran %d times, want once", len(runs))
-	}
-	run := runs[0]
-	if want := []string{".specs/12_greeting", "--gate", "full", "--timeout", "30m0s"}; !slices.Equal(run.Args, want) {
-		t.Errorf("speca was given %q, want %q", run.Args, want)
-	}
-	if got, _ := os.Stat(run.Dir); got == nil || !sameDir(t, run.Dir, f.opts.Dir) {
-		t.Errorf("speca ran in %s, want %s", run.Dir, f.opts.Dir)
-	}
-	if !strings.HasPrefix(run.StateHome, f.opts.StateDir+string(os.PathSeparator)) || !run.StateEmpty {
-		t.Errorf("speca's state directory was %q (an empty directory: %v), want an empty one under %s", run.StateHome, run.StateEmpty, f.opts.StateDir)
-	}
-	left, err := os.ReadDir(f.opts.StateDir)
-	if err != nil || len(left) != 0 {
-		t.Errorf("the gate left %v in %s (%v), want the state directory and the output removed", left, f.opts.StateDir, err)
+			if err != nil || !v.Passed || v.Summary != summary+" pass" {
+				t.Fatalf("Run = %+v, %v, want a pass with speca's summary", v, err)
+			}
+			runs := f.speca.Runs(t)
+			if len(runs) != 1 {
+				t.Fatalf("speca ran %d times, want once", len(runs))
+			}
+			run := runs[0]
+			if want := []string{tc.arg, "--gate", "full", "--timeout", "30m0s"}; !slices.Equal(run.Args, want) {
+				t.Errorf("speca was given %q, want %q", run.Args, want)
+			}
+			if got, _ := os.Stat(run.Dir); got == nil || !sameDir(t, run.Dir, f.opts.Dir) {
+				t.Errorf("speca ran in %s, want %s", run.Dir, f.opts.Dir)
+			}
+			if !strings.HasPrefix(run.StateHome, f.opts.StateDir+string(os.PathSeparator)) || !run.StateEmpty {
+				t.Errorf("speca's state directory was %q (an empty directory: %v), want an empty one under %s", run.StateHome, run.StateEmpty, f.opts.StateDir)
+			}
+			left, err := os.ReadDir(f.opts.StateDir)
+			if err != nil || len(left) != 0 {
+				t.Errorf("the gate left %v in %s (%v), want the state directory and the output removed", left, f.opts.StateDir, err)
+			}
+		})
 	}
 }
 
@@ -133,8 +150,8 @@ func TestRun_EndsWithTheContext(t *testing.T) {
 
 	v, err := gate.Run(ctx, f.opts)
 
-	if err == nil {
-		t.Fatalf("Run = %+v, nil for a context that was cancelled, want its error", v)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %+v, %v for a context that was cancelled, want the context's error", v, err)
 	}
 }
 

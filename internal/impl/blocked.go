@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
@@ -41,7 +42,8 @@ type answerKey struct{ kind, option string }
 
 // RegisterDecisions declares the kind blocked with the inbox and
 // registers the handlers of its answers, and has the answers kept for a
-// paused item carried out at its resume. It is called once, while the
+// paused item carried out at its resume, or by the item's next step where
+// the resume did not. It is called once, while the
 // daemon wires its packages; a kind that is declared already is the
 // inbox's error.
 func (s *Service) RegisterDecisions() error {
@@ -79,11 +81,17 @@ func (s *Service) handler(kind, option string) inbox.Handler {
 }
 
 // answered is the handler the inbox calls for kind and option: it keeps
-// the answer of a paused item, and carries out any other.
+// the answer of a paused item, and carries out any other. An item that
+// was resumed while its answer was being kept has had its resume find
+// nothing: the answer is carried out here.
 func (s *Service) answered(kind, option string) inbox.Handler {
 	return func(ctx context.Context, d inbox.Decision) error {
 		if d.Item != 0 && s.sessions.Paused(d.Item) {
-			return s.hold(ctx, d.Item, d.ID)
+			if err := s.hold(ctx, d.Item, d.ID); err != nil {
+				return err
+			}
+			_, err := s.CarryOutKept(ctx, d.Item)
+			return err
 		}
 		if fn := s.handler(kind, option); fn != nil {
 			return fn(ctx, d)
@@ -93,31 +101,68 @@ func (s *Service) answered(kind, option string) inbox.Handler {
 }
 
 // resume carries out the answers kept for the item it while it was
-// paused, in the order they were given. An answer is forgotten once it
-// was carried out; one that fails stays, with those after it, for the
-// item's next resume.
+// paused: it is what the scheduler calls when the item is let go.
 func (s *Service) resume(ctx context.Context, it item.Item) error {
-	kept, err := s.held(ctx, it.Number)
-	if err != nil {
-		return err
+	_, err := s.carryOut(ctx, it.Number)
+	return err
+}
+
+// CarryOutKept carries out the answers kept for the item n while it was
+// paused, unless it still is, and returns how many it carried out. The
+// resume of an item does that; an answer it left, because its handler
+// failed, because the answer was kept only after it, or because the
+// daemon stopped before it, is carried out by the step of the item's
+// state, which calls this before anything else.
+func (s *Service) CarryOutKept(ctx context.Context, n int64) (int, error) {
+	if s.sessions.Paused(n) {
+		return 0, nil
 	}
+	return s.carryOut(ctx, n)
+}
+
+// carryOut carries out the answers kept for the item n, in the order they
+// were given, one caller at a time for an item, and returns how many it
+// carried out. An answer is forgotten once its handler returned nil; one
+// that fails stays, with those after it, for the next call.
+func (s *Service) carryOut(ctx context.Context, n int64) (int, error) {
+	lock := s.carrying(n)
+	lock.Lock()
+	defer lock.Unlock()
+	kept, err := s.held(ctx, n)
+	if err != nil {
+		return 0, err
+	}
+	carried := 0
 	for _, id := range kept {
 		d, err := s.inbox.Decision(ctx, id)
 		if err != nil && !errors.Is(err, inbox.ErrNotFound) {
-			return err
+			return carried, err
 		}
 		if err == nil && d.Answer != nil {
 			if fn := s.handler(d.Kind, d.Answer.Option); fn != nil {
 				if err := fn(ctx, d); err != nil {
-					return fmt.Errorf("item %d: carrying out the answer %s of the decision %d: %w", it.Number, d.Answer.Option, id, err)
+					return carried, fmt.Errorf("item %d: carrying out the answer %s of the decision %d: %w", n, d.Answer.Option, id, err)
 				}
 			}
 		}
 		if err := s.release(ctx, id); err != nil {
-			return err
+			return carried, err
 		}
+		carried++
 	}
-	return nil
+	return carried, nil
+}
+
+// carrying is the lock of the item n's kept answers.
+func (s *Service) carrying(n int64) *sync.Mutex {
+	s.registered.Lock()
+	defer s.registered.Unlock()
+	lock, ok := s.carries[n]
+	if !ok {
+		lock = &sync.Mutex{}
+		s.carries[n] = lock
+	}
+	return lock
 }
 
 // revise carries out the answer revise of the blocked decision d: the

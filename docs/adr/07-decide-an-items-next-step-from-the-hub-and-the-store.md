@@ -52,8 +52,48 @@ the code is not read as drift from the package.
   finding, which goes on waiting; it shows in the history once a later
   rework is accepted.
 - **A reviewer's verdict on a version that is no longer the change's
-  current one is dropped**: a check is reported for the current version,
-  and the newer version is gated and reviewed by itself.
+  current one is dropped**: a verdict is reported for the version it was
+  reached on (`impl.Service.ReportCheckOn`, which refuses with
+  `impl.ErrStale` and stores and sends nothing), and the newer version is
+  gated and reviewed by itself.
+- **The answer `side_with_implementer` passes the review of the version
+  the decision was opened for, not of whatever is current.** The package
+  says the check is reported "on the current version"; a version a person
+  pushed while the decision was open was neither gated nor reviewed, and
+  the person was not asked about it. When the change's current version is
+  not the decision's, or has no passed gate, the handler reports nothing
+  and moves the item to `implementing` with the review step's reason
+  `version <v> is not gated`, so that the version is evaluated, gated and
+  reviewed (`internal/review/decision.go`).
+- **The step of an implementing item sets a draft change open** before it
+  decides anything from it: a change the accept function opened and could
+  not set open would otherwise stay a draft up to landing.
+- **A reviewer's objection with a finding without a text is refused**
+  (`finding has no text`), beside the one that names no place: `Rework`
+  takes no such finding, so the objection could never be sent back.
+- **An answer kept for a paused item is carried out by the item's next
+  step where its resume did not** (`impl.Service.CarryOutKept`, called by
+  the steps of `ready`, `implementing` and `reviewing`, and by the answer's
+  handler when the item was resumed while the answer was being kept). An
+  answer is forgotten only once its handler returned nil. The scheduler
+  calls the step of an item with an answered decision, so nothing else has
+  to look for what a resume left.
+- **`Rework` called again with findings it has moves the item only while
+  one of them still waits**: the call after a move that failed makes the
+  move, the call after an accepted rework was given them moves nothing and
+  wakes no one.
+- **A failed gate is counted once for its version, and counted before the
+  scheduler is told** (`impl_items.counted_change`, `counted_version`):
+  what follows a report twice neither counts nor records twice. Where the
+  scheduler returns an error the count is taken back, and the next step
+  counts and tells it again.
+- **The overlaps of a gated version are read once**
+  (`impl_versions.overlaps_read`): after its gate, or at a later step of
+  the implementing item when the hub did not answer then, without a second
+  gate.
+- **`replies` of a rework's result that are no list are none**, and an
+  entry that is no object is left out: the session's account decides
+  nothing, the version it pushed does.
 - **A reviewer's prompt cannot hold `{result}` or `{input:<name>}`
   verbatim.** The session service replaces both in every prompt and
   refuses an input that was not given, so the diff, the paths, the gate's
@@ -78,9 +118,15 @@ the code is not read as drift from the package.
 
 ## Consequences
 
-- A failed gate's count and its failure for the scheduler are two writes;
-  a daemon that stops between them counts that failure twice, which opens
-  `session_failed` one gate early at worst.
+- A failed gate's count and its failure for the scheduler are two writes,
+  the count first. A daemon that stops between them has counted the
+  failure and not told the scheduler: a first failure in a row is then not
+  in the scheduler's record, and for a second `session_failed` is opened
+  at the next failed gate, one gate late at worst. No failure is counted
+  or recorded twice.
+- `side_with_implementer` given after a newer version was pushed passes
+  nothing: the person is asked again if the reviewer objects to that
+  version three times too.
 - A later package that sends work back calls `Rework` with ids of its own
   where its call may repeat, as the gate and the review do.
 - The reviewer's prompt differs from the hub's diff where the diff holds
@@ -89,18 +135,27 @@ the code is not read as drift from the package.
 - `nightshift item show` does not name what a `ready` item waits for: the
   guard's reason is in `sched.Scheduler.Waiting`, which no route reads yet.
 - Tests: `TestGate_PassesAVersionOnACloneAtItsHead`,
-  `TestGate_SendsAFailedVersionBackAndCountsTheFailuresInARow` and
+  `TestGate_SendsAFailedVersionBackAndCountsTheFailuresInARow`,
+  `TestGate_ReadsTheOverlapsOfAVersionAtALaterStepWhenTheHubFailedAfterItsGate`,
+  `TestAnswer_KeptForAPausedItemIsCarriedOutThoughItsResumeDidNot`,
+  `TestReportCheckOn_RefusesAVersionThatIsNotTheCurrentOneAnyMore` and
   `TestEvaluation_OpensOneBlockedDecisionForAVersionOnABlockedPath`
   (`internal/impl/evaluate_test.go`);
+  `TestStep_SetsOpenTheDraftChangeOfAnImplementingItem`
+  (`internal/impl/start_test.go`);
   `TestStep_DoesWhatAnImplementingItemNeedsNext`
   (`internal/impl/step_test.go`);
-  `TestRework_WritesTheRepliesOfASessionItRefuses` and
+  `TestRework_WritesTheRepliesOfASessionItRefuses`,
+  `TestRework_CalledAgainMovesTheItemOnlyWhileAFindingOfTheCallWaits`,
+  `TestRework_TakesRepliesThatAreNoListAsNone` and
   `TestRework_AcceptsASessionThatPushedAVersion`
   (`internal/impl/rework_test.go`);
   `TestDependencyGuard_HoldsAReadyItemUntilItsDependenciesAreFinished`
   (`internal/impl/guard_test.go`);
   `TestRestoreFork_ReplacesAnExpiredForkAndContinuesItsChange`
   (`internal/impl/forks_test.go`);
-  `TestStep_AsksForAReviewerOfTheGatedVersion` and
-  `TestDisagreement_CarriesOutTheAnswer`
+  `TestStep_AsksForAReviewerOfTheGatedVersion`,
+  `TestAccept_RefusesAnObjectionWhoseFindingNamesNoPlace`,
+  `TestReview_VerdictOnAVersionThatIsNoLongerTheCurrentOneIsNotReported`
+  and `TestDisagreement_CarriesOutTheAnswer`
   (`internal/review/review_test.go`).

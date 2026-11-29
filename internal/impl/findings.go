@@ -80,7 +80,10 @@ type Answered struct {
 // implementing stays as it is, and the scheduler is woken. A finding
 // without an ID gets the item's next f<n>; one whose ID the item has
 // already is not stored again, so that a caller that is called twice may
-// call twice. Findings that are none, lack a text or name an unknown
+// call twice: a call that stores nothing, and none of whose findings
+// still waits, moves nothing and wakes no one, while one whose findings
+// wait from a call whose move failed makes the move. Findings that are
+// none, lack a text or name an unknown
 // source are ErrInvalid, an item in another state is ErrState and an
 // unknown item the item service's ErrNotFound; each stores nothing.
 func (s *Service) Rework(ctx context.Context, n int64, findings []Finding) error {
@@ -107,8 +110,14 @@ func (s *Service) Rework(ctx context.Context, n int64, findings []Finding) error
 	if !slices.Contains(reworkable, it.State) {
 		return fmt.Errorf("item %d: %w: it is %s", n, ErrState, it.State)
 	}
-	if err := s.storeFindings(ctx, n, findings); err != nil {
+	pending, err := s.storeFindings(ctx, n, findings)
+	if err != nil {
 		return err
+	}
+	if pending == 0 {
+		// Every finding was stored by an earlier call, and an accepted
+		// rework was given each: the item was sent back for them already.
+		return nil
 	}
 	if it.State == item.StateReviewing || it.State == item.StateLanding {
 		reason := fmt.Sprintf("rework: %d findings (%s)", len(findings), strings.Join(from, ", "))
@@ -123,9 +132,13 @@ func (s *Service) Rework(ctx context.Context, n int64, findings []Finding) error
 // storeFindings appends findings to those of the item n, in one
 // transaction: each gets the next place in the item's order, one without
 // an id the next f<n> the item has not used, and one of a person is
-// binding. A finding whose id the item has is left out.
-func (s *Service) storeFindings(ctx context.Context, n int64, findings []Finding) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
+// binding. A finding whose id the item has is left out. It returns how
+// many of findings wait for the item after it: those it stored, and those
+// left out that no accepted rework was given yet.
+func (s *Service) storeFindings(ctx context.Context, n int64, findings []Finding) (int, error) {
+	pending := 0
+	err := s.log.Tx(ctx, func(tx *event.Tx) error {
+		pending = 0
 		var last, seq int
 		err := tx.QueryRowContext(ctx, `SELECT last_finding FROM impl_items WHERE item = ?`, n).Scan(&last)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -134,19 +147,25 @@ func (s *Service) storeFindings(ctx context.Context, n int64, findings []Finding
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM impl_findings WHERE item = ?`, n).Scan(&seq); err != nil {
 			return err
 		}
-		has := func(id string) (bool, error) {
-			var one int
-			err := tx.QueryRowContext(ctx, `SELECT 1 FROM impl_findings WHERE item = ? AND id = ?`, n, id).Scan(&one)
+		// has reports whether the item has a finding with the id, and
+		// whether that one still waits.
+		has := func(id string) (stored, waits bool, err error) {
+			var settled bool
+			err = tx.QueryRowContext(ctx, `SELECT history FROM impl_findings WHERE item = ? AND id = ?`, n, id).Scan(&settled)
 			if errors.Is(err, sql.ErrNoRows) {
-				return false, nil
+				return false, false, nil
 			}
-			return err == nil, err
+			return err == nil, err == nil && !settled, err
 		}
 		for _, f := range findings {
 			if f.ID != "" {
-				if stored, err := has(f.ID); err != nil || stored {
-					if err != nil {
-						return err
+				stored, waits, err := has(f.ID)
+				if err != nil {
+					return err
+				}
+				if stored {
+					if waits {
+						pending++
 					}
 					continue
 				}
@@ -156,7 +175,7 @@ func (s *Service) storeFindings(ctx context.Context, n int64, findings []Finding
 			for f.ID == "" {
 				last++
 				id := "f" + strconv.Itoa(last)
-				stored, err := has(id)
+				stored, _, err := has(id)
 				if err != nil {
 					return err
 				}
@@ -165,6 +184,7 @@ func (s *Service) storeFindings(ctx context.Context, n int64, findings []Finding
 				}
 			}
 			seq++
+			pending++
 			if _, err := tx.ExecContext(ctx, `INSERT INTO impl_findings (item, id, seq, source, text, file, line, criterion, output, binding)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, n, f.ID, seq, f.Source, f.Text, f.File, f.Line, f.Criterion, f.Output,
 				f.Binding || f.Source == SourcePerson); err != nil {
@@ -175,6 +195,7 @@ func (s *Service) storeFindings(ctx context.Context, n int64, findings []Finding
 			ON CONFLICT (item) DO UPDATE SET last_finding = excluded.last_finding`, n, last)
 		return err
 	})
+	return pending, err
 }
 
 // findings is the findings of the item n in the order they were stored,

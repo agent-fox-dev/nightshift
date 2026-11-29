@@ -2,6 +2,7 @@ package impl_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -378,15 +379,142 @@ func TestAnswer_OfAPausedItemIsCarriedOutAtItsResume(t *testing.T) {
 	})
 }
 
+// probe is a kind of decisions of a test's own, whose answers are carried
+// out by a handler that records its calls.
+type probe struct {
+	mu      sync.Mutex
+	carried []string
+	// failing is what the handler's next call returns, once.
+	failing error
+}
+
+// probed declares the kind probe with the inbox of f and registers the
+// handler of its answers yes and no through the service.
+func (f *fixture) probed(t *testing.T) *probe {
+	t.Helper()
+	p := &probe{}
+	if err := f.inbox.RegisterKind(inbox.Kind{Name: "probe", Options: []inbox.Option{{Key: "yes", Does: "goes on"}, {Key: "no", Does: "stops"}}}); err != nil {
+		t.Fatal(err)
+	}
+	handle := func(_ context.Context, d inbox.Decision) error {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.carried = append(p.carried, fmt.Sprintf("%d %s", d.ID, d.Answer.Option))
+		err := p.failing
+		p.failing = nil
+		return err
+	}
+	f.svc.OnAnswer("probe", "yes", handle)
+	f.svc.OnAnswer("probe", "no", handle)
+	return p
+}
+
+// fail makes the handler's next call return err.
+func (p *probe) fail(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.failing = err
+}
+
+// calls is the answers the handler was called with, in order.
+func (p *probe) calls() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.carried)
+}
+
+// ask opens a decision of the kind probe on the thread of the item it.
+func (f *fixture) ask(t *testing.T, it item.Item) inbox.Decision {
+	t.Helper()
+	d, err := f.inbox.Open(context.Background(), inbox.OpenRequest{Kind: "probe", Thread: it.Thread, Question: "Go on?", Recommended: "yes", Blocks: "the item"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestAnswer_KeptForAPausedItemIsCarriedOutThoughItsResumeDidNot(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		// arrange answers the decision d of the paused item it and lets the
+		// item go, in the way of the case.
+		arrange func(t *testing.T, f *fixture, p *probe, it item.Item, d inbox.Decision)
+		// before is how often the handler was called before a step of the
+		// item, and after how often once a step was made, and another.
+		before, after int
+	}{
+		{name: "the item is resumed while the answer is being kept", before: 1, after: 1,
+			arrange: func(t *testing.T, f *fixture, _ *probe, it item.Item, d inbox.Decision) {
+				// The resume finds no answer kept; the handler is asked right
+				// after it.
+				f.sessions.mu.Lock()
+				f.sessions.asking = func(n int64) {
+					if err := f.sessions.resume(context.Background(), it); err != nil {
+						t.Errorf("the resume: %v", err)
+					}
+					f.sessions.mu.Lock()
+					f.sessions.asking = nil
+					f.sessions.mu.Unlock()
+				}
+				f.sessions.mu.Unlock()
+				f.answer(t, d, "yes", "")
+			}},
+		{name: "the handler fails at the resume", before: 1, after: 2,
+			arrange: func(t *testing.T, f *fixture, p *probe, it item.Item, d inbox.Decision) {
+				f.answer(t, d, "yes", "")
+				p.fail(errors.New("the hub is away"))
+				if err := f.sessions.resume(context.Background(), it); err == nil {
+					t.Error("the resume = nil for an answer whose handler failed, want its error")
+				}
+			}},
+		{name: "the daemon stops before the resume carries the answer out", before: 0, after: 1,
+			arrange: func(t *testing.T, f *fixture, _ *probe, it item.Item, d inbox.Decision) {
+				f.answer(t, d, "yes", "")
+				// A step of an item that is paused carries nothing out.
+				f.step(t, it.Number)
+				f.sessions.pause(it.Number, false)
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			it, _ := f.versioned(t, greeting)
+			p := f.probed(t)
+			d := f.ask(t, it)
+			f.sessions.pause(it.Number, true)
+
+			tc.arrange(t, f, p, it, d)
+
+			if got := p.calls(); len(got) != tc.before {
+				t.Fatalf("the handler was called with %q before a step of the item, want %d calls", got, tc.before)
+			}
+			for range 2 {
+				f.step(t, it.Number)
+			}
+			want := fmt.Sprintf("%d yes", d.ID)
+			if got := p.calls(); len(got) != tc.after || got[len(got)-1] != want {
+				t.Errorf("the handler was called with %q after two steps of the item, want %d calls with %q", got, tc.after, want)
+			}
+		})
+	}
+}
+
 func TestEvaluation_NotesTheFilesOutsideThePlan(t *testing.T) {
 	t.Parallel()
 	planned := greeting.touching("api/greet.go", "internal/greet", "docs/")
 	inside := []string{"api/greet.go", "internal/greet/a.go", "docs/api.md"}
-	var many, first []string
+	var many, first, more []string
 	for i := range 60 {
 		many = append(many, fmt.Sprintf("extra/f%02d.txt", i))
 	}
 	first = many[:50]
+	// More files than the hub lists of a version, each sorting before the
+	// package's own.
+	for i := range 2050 {
+		more = append(more, fmt.Sprintf("+extra/f%04d.txt", i))
+	}
 	cases := []struct {
 		name string
 		// versions are the files each version adds to the ones before, the
@@ -405,6 +533,9 @@ func TestEvaluation_NotesTheFilesOutsideThePlan(t *testing.T) {
 			outside: []string{"api/greet.go.orig", "docs.md", "internal/greeting/x.go"}},
 		{name: "60 files outside", versions: [][]string{many},
 			entries: []string{"outside the plan: " + strings.Join(first, ", ") + " and 10 more"}, outside: many},
+		{name: "more files than the hub lists", versions: [][]string{more},
+			entries: []string{"outside the plan: " + strings.Join(more[:50], ", ") + " and 1950 more (the hub listed the first 2000 files)"},
+			outside: more[:2000]},
 		{name: "a later version with the same list, then one with a file more",
 			versions: [][]string{{"README.md", "api/other.go"}, {"docs/more.md"}, {"Makefile"}},
 			entries:  []string{"outside the plan: README.md, api/other.go", "outside the plan: Makefile, README.md, api/other.go"},
@@ -544,6 +675,20 @@ func TestGate_SendsAFailedVersionBackAndCountsTheFailuresInARow(t *testing.T) {
 	asked := f.sessions.asked()
 	if len(asked) != 1 || !strings.Contains(asked[0].Prompt, "--rework") || !strings.Contains(asked[0].Inputs["findings"], waiting[0].ID) {
 		t.Fatalf("the sessions asked for after a failed gate are %+v, want one rework with the gate's finding", asked)
+	}
+
+	// A daemon that stopped before it noted the report as followed follows
+	// it again: the failure of version 2 is counted and recorded once.
+	report := impl.Report{Change: rec.Change, Version: 2, Name: "nightshift-gate", Status: "failed", Summary: gateFail + "\nall_tests exited 1\nFAIL x"}
+	if err := impl.Follow(context.Background(), f.svc, it.Number, report); err != nil {
+		t.Fatalf("following the report of version 2 again: %v", err)
+	}
+	if failures, opened := f.sessions.recorded(); len(failures) != 1 || len(opened) != 0 {
+		t.Fatalf("after the report of one failed gate was followed twice the scheduler has the failures %+v and the decisions %+v, want one failure and no decision",
+			failures, opened)
+	}
+	if got := ids(f.waiting(t, it.Number)); len(got) != 1 {
+		t.Errorf("the findings waiting after the report was followed twice are %q, want the gate's one", got)
 	}
 
 	// The rework pushes version 3, whose gate fails too: two in a row.
@@ -720,6 +865,44 @@ func TestReport_IsSentAgainUntilTheHubTakesIt(t *testing.T) {
 	})
 }
 
+func TestReportCheckOn_RefusesAVersionThatIsNotTheCurrentOneAnyMore(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	it, rec := f.working(t, true)
+	// A person pushes version 3 after the verdict on version 2 was reached.
+	if v := f.version(t, rec); v != 2 {
+		t.Fatalf("the change is at version %d, want 2", v)
+	}
+	f.push(t, rec, "good day")
+	var followed atomic.Int64
+	f.svc.OnReported("nightshift-review", func(context.Context, int64, impl.Report) error {
+		followed.Add(1)
+		return nil
+	})
+
+	err := f.svc.ReportCheckOn(ctx, it.Number, rec.Change, 2, "nightshift-review", "passed", "reviewer agrees")
+
+	if !errors.Is(err, impl.ErrStale) {
+		t.Errorf("ReportCheckOn for version 2 of a change at version 3 = %v, want ErrStale", err)
+	}
+	f.recorded(t)
+	f.step(t, it.Number)
+	if sent, checks := f.hub.Sent(http.MethodPut, "/checks/nightshift-review"), f.hub.Checks(rec.Workspace, rec.Change); len(sent) != 0 || len(checks) != 0 {
+		t.Errorf("the hub was sent %d reports and holds the checks %+v after the refused report and a step, want none", len(sent), checks)
+	}
+	if entries := texts(f.entries(t, it.Number, "check")); len(entries) != 0 || followed.Load() != 0 {
+		t.Errorf("the thread has the check entries %q and %d reports were followed, want none", entries, followed.Load())
+	}
+
+	if err := f.svc.ReportCheckOn(ctx, it.Number, rec.Change, 3, "nightshift-review", "passed", "reviewer agrees"); err != nil {
+		t.Fatalf("ReportCheckOn for the current version: %v", err)
+	}
+	if got, want := f.check(t, rec, "nightshift-review"), (hubtest.Check{Name: "nightshift-review", Status: "passed", Version: 3, Summary: "reviewer agrees"}); got != want || followed.Load() != 1 {
+		t.Errorf("the hub holds the check %+v and %d reports were followed, want %+v and one", got, followed.Load(), want)
+	}
+}
+
 func TestGate_NotesEachOverlappingChangeOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -773,6 +956,51 @@ func TestGate_NotesEachOverlappingChangeOnce(t *testing.T) {
 	}
 	if got, state := len(f.speca.Runs(t)), f.get(t, it.Number).State; got != 3 || state != item.StateReviewing {
 		t.Errorf("speca ran %d times and the item is %s, want 3 gates and the item reviewing", got, state)
+	}
+}
+
+func TestGate_ReadsTheOverlapsOfAVersionAtALaterStepWhenTheHubFailedAfterItsGate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.gating()
+	f.speca.Print(t, gatetest.Pass(gatePass))
+	other := f.drafted(t, f.planned(t).Number, greeting.files(t))
+	it, rec := f.working(t, true)
+	f.hub.SetOverlaps(rec.Workspace, rec.Change, hubtest.Overlap{Change: other.Change, Paths: []string{"greet.go"}})
+	// The hub fails the first read of the change after the gate ran, which
+	// is the one for the overlaps.
+	var failed atomic.Bool
+	f.hub.OnChangeGet("demo", func() {
+		if len(f.speca.Runs(t)) == 1 && failed.CompareAndSwap(false, true) {
+			f.hub.SetError(hubtest.RouteChange, &hubtest.ErrorAnswer{Status: http.StatusServiceUnavailable, Name: "unavailable", Message: "try again"})
+		}
+	})
+
+	if err := f.svc.Step(ctx, f.get(t, it.Number)); err == nil {
+		t.Fatal("Step = nil while the hub does not answer for the change after the gate, want the hub's error")
+	}
+	if noted := texts(f.entries(t, it.Number, "overlap")); !failed.Load() || len(noted) != 0 {
+		t.Fatalf("the hub failed a read: %v, and the thread has the overlap entries %q; want a failed read and no entry yet", failed.Load(), noted)
+	}
+
+	f.hub.OnChangeGet("demo", nil)
+	f.hub.SetError(hubtest.RouteChange, nil)
+	f.step(t, it.Number)
+
+	if got, want := texts(f.entries(t, it.Number, "overlap")), []string{fmt.Sprintf("overlaps change demo#%d", other.Change)}; !slices.Equal(got, want) {
+		t.Errorf("the thread's overlap entries after a later step are %q, want %q", got, want)
+	}
+	if runs, state := len(f.speca.Runs(t)), f.get(t, it.Number).State; runs != 1 || state != item.StateReviewing {
+		t.Errorf("speca ran %d times and the item is %s, want one gate and the item reviewing", runs, state)
+	}
+	// Once read, the overlaps of the version are not read again.
+	reads := len(f.hub.Sent(http.MethodGet, fmt.Sprintf("/changes/%d", rec.Change)))
+	f.move(t, it.Number, item.StateImplementing)
+	f.hub.SetOverlaps(rec.Workspace, rec.Change)
+	f.step(t, it.Number)
+	if again := len(f.hub.Sent(http.MethodGet, fmt.Sprintf("/changes/%d", rec.Change))) - reads; again != 1 {
+		t.Errorf("a further step of the gated version read the change %d times, want once: its overlaps were read", again)
 	}
 }
 

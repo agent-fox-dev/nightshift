@@ -171,6 +171,64 @@ func TestRework_StoresFindingsAndSendsTheItemBack(t *testing.T) {
 	}
 }
 
+func TestRework_CalledAgainMovesTheItemOnlyWhileAFindingOfTheCallWaits(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		// settled has an accepted rework take the finding before the call is
+		// repeated.
+		settled bool
+		// want is the state of the item after the repeated call, and woken
+		// whether the call wakes the scheduler.
+		want  string
+		woken bool
+	}{
+		{name: "the finding still waits", want: item.StateImplementing, woken: true},
+		{name: "an accepted rework was given the finding", settled: true, want: item.StateReviewing},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newFixture(t)
+			it, rec := f.working(t, true)
+			finding := impl.Finding{ID: "gate-1-2", Source: "gate", Text: "tests fail"}
+			f.rework(t, it.Number, finding)
+			if tc.settled {
+				f.thenPushing(t, rec)
+				f.step(t, it.Number)
+				if waiting := f.waiting(t, it.Number); len(waiting) != 0 {
+					t.Fatalf("the findings %+v wait after the accepted rework, want none", waiting)
+				}
+			}
+			// The item went on, or the move of an earlier call failed.
+			f.move(t, it.Number, item.StateReviewing)
+			moves, woken := len(f.entries(t, it.Number, "state")), f.sessions.woken()
+
+			if err := f.svc.Rework(ctx, it.Number, []impl.Finding{finding}); err != nil {
+				t.Fatalf("Rework called again: %v", err)
+			}
+
+			if state := f.get(t, it.Number).State; state != tc.want {
+				t.Errorf("the item is %s after the repeated call, want %s", state, tc.want)
+			}
+			entries := texts(f.entries(t, it.Number, "state"))
+			if tc.want == item.StateReviewing && len(entries) != moves {
+				t.Errorf("the repeated call wrote the state entry %q, want none", entries[len(entries)-1])
+			}
+			if tc.want == item.StateImplementing && (len(entries) != moves+1 || entries[len(entries)-1] != "reviewing -> implementing: rework: 1 findings (gate)") {
+				t.Errorf("the thread's state entries after the repeated call are %q, want one more for the rework", entries)
+			}
+			if got := f.sessions.woken() - woken; (got == 1) != tc.woken || got > 1 {
+				t.Errorf("the repeated call woke the scheduler %d times, want it woken: %v", got, tc.woken)
+			}
+			if stored := len(f.waiting(t, it.Number)) + len(f.history(t, it.Number)); stored != 1 {
+				t.Errorf("the item has %d findings after the repeated call, want the one", stored)
+			}
+		})
+	}
+}
+
 func TestRework_RefusesWhatItCannotStore(t *testing.T) {
 	t.Parallel()
 	good := impl.Finding{Source: "review", Text: "x"}
@@ -381,6 +439,9 @@ func TestRework_AcceptsASessionThatPushedAVersion(t *testing.T) {
 	if got, want := seen(), []evaluated{{item: it.Number, change: rec.Change, version: 3}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the evaluation was asked for %+v, want %+v", got, want)
 	}
+	if gate, err := f.svc.GateOf(ctx, it.Number, rec.Change, 3); err != nil || gate.Ran {
+		t.Errorf("GateOf the new version = %+v, %v; want no verdict of the gate for it", gate, err)
+	}
 	if state := f.get(t, it.Number).State; state != item.StateImplementing {
 		t.Errorf("the item is %s, want implementing", state)
 	}
@@ -395,6 +456,54 @@ func TestRework_AcceptsASessionThatPushedAVersion(t *testing.T) {
 	if got := findingsOf(t, asked[1]); !reflect.DeepEqual(got, want) {
 		t.Errorf("the next rework's findings are %v, want %v", got, want)
 	}
+}
+
+func TestRework_TakesRepliesThatAreNoListAsNone(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		result string
+		// want is the reply entries of the thread.
+		want []string
+	}{
+		{name: "a text", result: `{"outcome": "reworked", "replies": "f1 is fixed"}`, want: []string{}},
+		{name: "an object", result: `{"outcome": "reworked", "replies": {"f1": "fixed"}}`, want: []string{}},
+		{name: "a list with an entry that is no object", result: `{"replies": ["fixed", {"id": "f1", "action": "fixed", "text": "done"}]}`,
+			want: []string{"f1 fixed: done"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			it, rec := f.working(t, true)
+			f.rework(t, it.Number, impl.Finding{Source: "review", Text: "no test"})
+			f.sessions.then(func(sched.Request) (session.RunResult, error) {
+				f.push(t, rec, "good day")
+				return session.RunResult{ID: "s-2", Outcome: session.Completed, ResultFile: []byte(tc.result)}, nil
+			})
+
+			f.step(t, it.Number)
+
+			if answers := f.sessions.accepted(); len(answers) != 1 || answers[0] != nil {
+				t.Fatalf("the accept function answered %v, want nil once: the session pushed a version", answers)
+			}
+			if got := texts(f.entries(t, it.Number, "reply")); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("the thread's reply entries are %q, want %q", got, tc.want)
+			}
+			if got, waiting := ids(findingsIn(f.history(t, it.Number))), f.waiting(t, it.Number); !reflect.DeepEqual(got, []string{"f1"}) || len(waiting) != 0 {
+				t.Errorf("the history holds %q and %+v wait, want f1 in the history and none waiting", got, waiting)
+			}
+		})
+	}
+}
+
+// findingsIn is the findings of answered, in order.
+func findingsIn(answered []impl.Answered) []impl.Finding {
+	out := []impl.Finding{}
+	for _, a := range answered {
+		out = append(out, a.Finding)
+	}
+	return out
 }
 
 func TestRework_RefusesASessionWithoutANewVersion(t *testing.T) {

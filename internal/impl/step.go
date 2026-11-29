@@ -47,7 +47,9 @@ func (s *Service) advance(ctx context.Context, n int64) error {
 // next does the first thing the implementing item it needs, and reports
 // whether the step goes on to the one after it. In this order: a fork the
 // hub no longer has is restored; a check report the hub has not taken is
-// sent, and what follows its verdict done; an item without a change, or
+// sent, and what follows its verdict done; a change that is still a draft
+// is set open, and the overlaps of a gated version the hub could not be
+// read for are read; an item without a change, or
 // whose package has a task to do at the change's head, gets the session
 // that implements the package, and its findings wait for the rework
 // after it, which a package with an open task would refuse; findings that
@@ -90,6 +92,22 @@ func (s *Service) next(ctx context.Context, it item.Item) (bool, error) {
 	ch, err := s.hub.Change(ctx, rec.Workspace, rec.Change)
 	if err != nil {
 		return false, err
+	}
+	// The change of an implementing item is meant to land. One the accept
+	// function opened and could not set open is still a draft here, with
+	// nothing left for a session to do.
+	if ch.State == hub.ChangeDraft {
+		if ch, err = s.hub.SetChangeState(ctx, rec.Workspace, rec.Change, hub.ChangeOpen); err != nil {
+			return false, err
+		}
+	}
+	if v, err := s.version(ctx, n, ch.Number, ch.Version); err != nil {
+		return false, err
+	} else if v.gate != "" && !v.overlaps {
+		// The hub did not answer when the gate of this version had run.
+		if err := s.noteOverlaps(ctx, n, it.Thread, ch.Number, ch.Version); err != nil {
+			return false, err
+		}
 	}
 	// A package that does not load at the head has its tasks to do as one
 	// that has them open: the session that is refused for it twice takes

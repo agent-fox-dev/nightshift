@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 )
 
@@ -87,7 +88,11 @@ func TestDependencyGuard_HoldsAReadyItemUntilItsDependenciesAreFinished(t *testi
 			}
 			before := len(f.hub.Requests())
 
-			allowed, reason, err := f.svc.DependencyGuard(context.Background(), it)
+			guard := f.sessions.guard(impl.GuardName)
+			if guard == nil {
+				t.Fatalf("the service registered no guard named %s", impl.GuardName)
+			}
+			allowed, reason, err := guard(context.Background(), it)
 
 			if (err != nil) != tc.failed {
 				t.Fatalf("the guard's error is %v, want an error: %v", err, tc.failed)

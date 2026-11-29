@@ -124,12 +124,15 @@ type Service struct {
 	// likewise.
 	report func(ctx context.Context, n int64) error
 
-	// registered guards handlers and followers: the handlers of the
-	// answers registered through OnAnswer, by kind and option, and what
-	// follows a check's report once the hub took it, by the check's name.
+	// registered guards handlers, followers and carries: the handlers of
+	// the answers registered through OnAnswer, by kind and option, what
+	// follows a check's report once the hub took it, by the check's name,
+	// and the lock of each item's kept answers, which are carried out by
+	// one caller at a time.
 	registered sync.Mutex
 	handlers   map[answerKey]inbox.Handler
 	followers  map[string]Follower
+	carries    map[int64]*sync.Mutex
 
 	// sending makes the check reports be sent one at a time, and blocking
 	// the blocked decisions be opened one at a time.
@@ -154,7 +157,7 @@ func New(c Config) *Service {
 		plans: c.Plans, sessions: c.Sessions, clock: c.Clock, logger: c.Logger,
 		runner: c.Runner, readFile: c.ReadFile, dir: c.SessionsDir, timeout: c.GateTimeout,
 		cursor: c.Log.Newest(), branches: map[string]*branchState{},
-		handlers: map[answerKey]inbox.Handler{}, followers: map[string]Follower{},
+		handlers: map[answerKey]inbox.Handler{}, followers: map[string]Follower{}, carries: map[int64]*sync.Mutex{},
 		restores: map[int64]*sync.Mutex{},
 	}
 	s.sub = c.Log.SubscribeNow()

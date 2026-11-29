@@ -44,8 +44,10 @@ type Version struct {
 	BaseSHA   string
 	// State is the change's: draft, open, landed or abandoned.
 	State string
-	// Paths are the files the version changes.
-	Paths []string
+	// Paths are the files the version changes, the first of them when
+	// PathsTruncated says that the hub listed no more.
+	Paths          []string
+	PathsTruncated bool
 	// Requirements is what the workspace's policy asks of the version, and
 	// Overlaps the other changes that change a file of it.
 	Requirements []Requirement
@@ -78,7 +80,7 @@ func (s *Service) Version(ctx context.Context, n int64) (Version, error) {
 		return Version{}, err
 	}
 	v := Version{Workspace: rec.Workspace, Change: ch.Number, Number: ch.Version, HeadSHA: ch.HeadSHA, BaseSHA: ch.BaseSHA,
-		State: ch.State, Paths: ch.Paths}
+		State: ch.State, Paths: ch.Paths, PathsTruncated: ch.PathsTruncated}
 	for _, r := range ch.Landing.Requirements {
 		v.Requirements = append(v.Requirements, Requirement{Rule: r.Rule, Paths: r.Paths, Block: r.Block})
 	}
@@ -104,8 +106,9 @@ func (s *Service) GateOf(ctx context.Context, n, change int64, version int) (Gat
 // version a rule blocks opens the blocked decision and gets no gate, for
 // it can never land. Of any other version the files outside the item's
 // plan are stored, and written to the thread when they are not the list
-// written last; they hold nothing. A version whose package does not load
-// is left for the step, which has it implemented.
+// written last; they hold nothing. Where the hub listed only the first
+// files of the version, the entry says how many. A version whose package
+// does not load is left for the step, which has it implemented.
 func (s *Service) evaluation(ctx context.Context, n int64, _ hub.Change) error {
 	v, err := s.Version(ctx, n)
 	if err != nil {
@@ -152,7 +155,11 @@ func (s *Service) evaluation(ctx context.Context, n int64, _ hub.Change) error {
 			touches = append(touches, task.Touches...)
 		}
 	}
-	return s.evaluatedOutside(ctx, n, it.Thread, v.Change, v.Number, v.HeadSHA, outsidePlan(v.Paths, touches, dir))
+	listed := 0
+	if v.PathsTruncated {
+		listed = len(v.Paths)
+	}
+	return s.evaluatedOutside(ctx, n, it.Thread, v.Change, v.Number, v.HeadSHA, outsidePlan(v.Paths, touches, dir), listed)
 }
 
 // outsidePlan is the files of paths that are outside the plan, in path
@@ -179,13 +186,18 @@ func outsidePlan(paths, touches []string, dir string) []string {
 }
 
 // outsideText is the text of the thread entry of the files outside the
-// plan: the first of them, and how many more there are.
-func outsideText(outside []string) string {
-	listed, more := outside, ""
+// plan: the first of them, and how many more there are. listed, when not
+// 0, is how many files of the version the hub listed, which were not all:
+// the entry says so, for there may be more outside than it counts.
+func outsideText(outside []string, listed int) string {
+	named, more := outside, ""
 	if len(outside) > outsideListed {
-		listed, more = outside[:outsideListed], fmt.Sprintf(" and %d more", len(outside)-outsideListed)
+		named, more = outside[:outsideListed], fmt.Sprintf(" and %d more", len(outside)-outsideListed)
 	}
-	return "outside the plan: " + strings.Join(listed, ", ") + more
+	if listed > 0 {
+		more += fmt.Sprintf(" (the hub listed the first %d files)", listed)
+	}
+	return "outside the plan: " + strings.Join(named, ", ") + more
 }
 
 // gating runs the gate of the item n's package on the version ch has, and
@@ -195,7 +207,8 @@ func outsideText(outside []string) string {
 // user in a clone of the item's own, brought to the version's head with a
 // token minted for this fetch, never the worker token (ADR 05). After the
 // gate, the changes the hub has found to overlap the item's by then are
-// noted, each once.
+// noted, each once; where the hub cannot be read then, a later step reads
+// them.
 func (s *Service) gating(ctx context.Context, n int64, ch hub.Change) error {
 	it, err := s.items.Get(ctx, n)
 	if err != nil {
@@ -238,14 +251,23 @@ func (s *Service) gating(ctx context.Context, n int64, ch hub.Change) error {
 	}
 	// The hub finds an overlap some time after a push; the gate gave it
 	// that time.
+	return s.noteOverlaps(ctx, n, it.Thread, ch.Number, ch.Version)
+}
+
+// noteOverlaps reads the changes the hub has found to overlap the change
+// of the item n, notes each that was not noted for the item before on the
+// item's thread, and notes the version of the change, which was gated, as
+// one whose overlaps were read: they are read once for a version, and
+// again at a later step while the hub could not be read.
+func (s *Service) noteOverlaps(ctx context.Context, n, thread, change int64, version int) error {
 	v, err := s.Version(ctx, n)
 	if err != nil {
 		return err
 	}
 	for _, o := range v.Overlaps {
-		if err := s.noteOverlap(ctx, n, it.Thread, o.Workspace, o.Change); err != nil {
+		if err := s.noteOverlap(ctx, n, thread, o.Workspace, o.Change); err != nil {
 			return err
 		}
 	}
-	return nil
+	return s.setOverlapsRead(ctx, n, change, version)
 }
