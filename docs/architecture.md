@@ -23,7 +23,8 @@ exit code. That is how the tests run both programs in-process.
 | `internal/hubtest` | test helper: the fake Parley hub every package's tests use |
 | `internal/daemon` | `Run`: the start checks, the composition of the parts, signals and shutdown |
 | `internal/api` | the HTTP API server: the client token, the error body, the status and the event stream |
-| `internal/event` | the event log: gapless `seq`, 7-day retention, subscribers with a bounded buffer, and `Tx`, a store transaction whose events commit with it |
+| `internal/event` | the event log: gapless `seq`, 7-day retention, subscribers with a bounded buffer, `Follow`, which reads on after a dropped subscriber, and `Tx`, a store transaction whose events commit with it |
+| `internal/keylock` | a lock per item or workspace (`Map`), and one whose wait a context ends (`Ctx`) |
 | `internal/cli` | `nightshift`: global flags, the command table, the request function and its exit codes, `nightshift workspace`, `item`, `inbox`, `thread`, `decision`, `decide`, `stats`, `brief` and `watch`; it imports no internal package but `internal/stats/statsfmt` |
 | `internal/command` | runs a shell command line (`sh -c`) in a directory with a timeout, in a process group of its own, keeping the last lines of its output |
 | `internal/gitclone` | brings a clone of a hub repository to a commit, the credential, a token minted for the fetch or the session, passed to git only through its environment |
