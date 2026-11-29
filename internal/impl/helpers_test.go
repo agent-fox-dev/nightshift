@@ -224,6 +224,9 @@ type keptPlans struct {
 	dirs     map[int64]string
 	files    map[int64]map[string][]byte
 	prepares map[string]func(ctx context.Context, n int64) error
+	// taken is how often the plan of each item was told to take the head
+	// of its restored branch.
+	taken map[int64]int
 }
 
 // keep makes dir the directory of the package kept for the item n.
@@ -238,6 +241,24 @@ func (k *keptPlans) keepFiles(n int64, dir string, files map[string][]byte) {
 		k.dirs, k.files = map[int64]string{}, map[int64]map[string][]byte{}
 	}
 	k.dirs[n], k.files[n] = dir, files
+}
+
+// TakeRestored counts the call for the item n.
+func (k *keptPlans) TakeRestored(_ context.Context, n int64) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.taken == nil {
+		k.taken = map[int64]int{}
+	}
+	k.taken[n]++
+	return nil
+}
+
+// restored is how often TakeRestored was called for the item n.
+func (k *keptPlans) restored(n int64) int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.taken[n]
 }
 
 func (k *keptPlans) Kept(_ context.Context, n int64) (plan.Package, error) {

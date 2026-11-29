@@ -220,6 +220,54 @@ func TestStepAwaiting_ActivatesNothingOnABranchThatMovedSinceThePlanWasAccepted(
 	}
 }
 
+func TestTakeRestored_AcceptsThePlanAtABranchHeadThatHoldsTheKeptText(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		// pushed is what the branch holds on top of the accepted head, nil
+		// for a branch left there.
+		pushed func(t *testing.T) map[string]string
+		taken  bool
+	}{
+		{"a head with the kept text", func(*testing.T) map[string]string { return map[string]string{"README.md": "restored\n"} }, true},
+		{"a head with another text", func(t *testing.T) map[string]string { return plannerPackage(t, pkgRevised) }, false},
+		{"the accepted head", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := newFixture(t)
+			it, accepted := f.awaiting(t, pkgGreeting)
+			n := it.Number
+			before, err := f.svc.Kept(ctx, n)
+			if err != nil {
+				t.Fatalf("Kept: %v", err)
+			}
+			want := accepted
+			if c.pushed != nil {
+				if head := f.push(t, n, c.pushed(t)); c.taken {
+					want = head
+				}
+			}
+
+			if err := f.svc.TakeRestored(ctx, n); err != nil {
+				t.Fatalf("TakeRestored = %v, want nil", err)
+			}
+
+			if p := f.stored(t, n); p.Head != want {
+				t.Errorf("the plan's head is %s, want %s (accepted at %s)", p.Head, want, accepted)
+			}
+			kept, err := f.svc.Kept(ctx, n)
+			if err != nil {
+				t.Fatalf("Kept after TakeRestored: %v", err)
+			}
+			if kept.Head != want || !maps.EqualFunc(kept.Files, before.Files, bytes.Equal) {
+				t.Errorf("the kept package is of %s with the files %v, want the files accepted, kept for %s", kept.Head, slices.Sorted(maps.Keys(kept.Files)), want)
+			}
+		})
+	}
+}
+
 func TestStepAwaiting_TriesAgainWhenTheActivationDidNotRun(t *testing.T) {
 	t.Parallel()
 	for _, r := range []struct {

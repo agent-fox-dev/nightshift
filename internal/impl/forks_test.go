@@ -431,6 +431,9 @@ func TestRestoreFork_CommitsTheKeptPlanOfAnItemThatAwaitsItsApproval(t *testing.
 		if state := f.get(t, n).State; state != item.StateAwaitingApproval {
 			t.Errorf("the item is %s, want awaiting_approval", state)
 		}
+		if taken := f.plans.restored(n); taken != 1 {
+			t.Errorf("the plan was told %d times to take the head of the restored branch, want once", taken)
+		}
 		text := fmt.Sprintf("fork expired: change demo#%d continues as demo#%d", rec.Change, now.Change)
 		if restores := f.entries(t, n, "fork_restored"); len(restores) != 1 || restores[0].Text != text {
 			t.Errorf("the thread's fork_restored entries are %+v, want one: %q", restores, text)
@@ -448,6 +451,9 @@ func TestRestoreFork_CommitsTheKeptPlanOfAnItemThatAwaitsItsApproval(t *testing.
 		sent := f.hub.Requests()[requests:]
 		if len(sent) != 1 || sent[0].Method != http.MethodGet || sent[0].Path != "/api/v1/workspaces/"+rec.Fork {
 			t.Errorf("the hub saw %+v, want the one read of the fork %s", sent, rec.Fork)
+		}
+		if taken := f.plans.restored(it.Number); taken != 0 {
+			t.Errorf("the plan was told %d times to take the head of a restored branch, want never", taken)
 		}
 		if now := f.record(t, it.Number); now != rec || len(f.all(t, it.Number)) != entries {
 			t.Errorf("the item has the fork and change %+v and its thread %d entries, want %+v and %d", now, len(f.all(t, it.Number)), rec, entries)
