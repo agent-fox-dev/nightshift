@@ -203,6 +203,29 @@ grepping for declarations.
       which removes a fork as the hub's expiry does: the fork answers
       `404`, its draft and open changes are abandoned and their versions
       stay readable in the parent.
+    - **landing**: `POST …/changes/{number}/land` and `GET
+      …/lands/{id}` (`RouteLand`, `RouteLandAttempt`). `ScriptLand(slug,
+      number, LandAnswer{…}…)` queues scripted answers (`200` landed,
+      `202` running with the later reads of the attempt, `409
+      land_conflict` with a `ConflictReport`, `policy_blocked` with a
+      status and requirements, `version_mismatch`, `land_in_progress`,
+      `503 land_failed`, `400 unknown_session`, any other refusal, each
+      with the attempt in `error.details`; `Hold` keeps one until it is
+      closed). With no queue the hub works the answer out: `version_mismatch`
+      for an `expected_version` that is not current, `policy_blocked` while
+      a requirement the stored policy selects is not satisfied by the
+      recorded checks and approvals (an approval counts when its credential
+      created no version; `SetVersionCreator`), else landed, the change
+      then `landed` with `landed.sha`. `LandRequests(slug, number)` gives
+      each land request with its bearer, `Query` and body; `SetLanded`
+      lands a change by other means. A change read with `include=checks`
+      answers the results that apply to its current version, each with the
+      version it was reported on.
+    - **approvals**: `POST …/changes/{number}/approvals` (scope
+      `changes:approve`, `201` for a credential's first verdict on a
+      version, `200` for its replacement; `RouteApprovals`) and
+      `Approvals(slug, number)`, each verdict with its credential, version
+      and comment. `RoutePolicy` scripts an error of the policy's read.
   - `internal/gate/gatetest`: `WriteSpeca(t, dir)` writes a fake `speca`
     into a directory to put first on `PATH` (`Dir`, `Path`, `Runner(t)`
     for a `command.Runner` that finds it); `Print(t, outputs...)` (one per
@@ -244,7 +267,11 @@ grepping for declarations.
     whose `main` holds a finished package and one that depends on it, a
     fake `claude` that implements the package, pushes and writes its
     result file, a fake `speca` and a scripted reviewer; `ready` seeds its
-    item with a fork and a draft change.
+    item with a fork and a draft change. `daemon.Env.NoLandSteps` starts a
+    daemon without the step of `landing`, its pause function and its pass,
+    for a flow whose items must stay `landing`; `landsItems` starts one that
+    lands and neither plans nor implements, and `landingItem` seeds an item
+    in `landing` with an open change whose gate and review passed.
   - `internal/impl/impltest`: what the tests of `internal/impl`,
     `internal/review` and `internal/daemon` share. `Package{ID, Name}` is a
     fixture package built through afspec once per test process (`Needing`,
@@ -252,13 +279,21 @@ grepping for declarations.
     `Build()` and `Tree(t, pkgs...)` give its files by path); `Scheduler`
     is the stub scheduler (`Then` scripts the next session, `Asked`,
     `AskedAs(role)`, `Accepted`, `Recorded`, `Pause`, `Let`, `Resume`,
-    `Step`, `Guard`, `Woken`, and `OnRequest`, `OnPaused` and `OpenWith`
+    `Step`, `Guard`, `Woken`, `Suspend` (a pause that calls the functions
+    registered with `OnPause`), and `OnRequest`, `OnPaused` and `OpenWith`
     for a test's hooks); `Registered` is a workspace source of slugs. Use
     them rather than building a package or stubbing the scheduler again.
   - `internal/impl/helpers_test.go` and `internal/review/helpers_test.go`:
     the impl or review service over a store copy with the real item
     service, inbox, change service and the fake hub, with the stub
     scheduler and the fixture packages of `internal/impl/impltest`.
+  - `internal/land/helpers_test.go`: the land service over a store copy
+    with the real item service, inbox and workspace service, the fake hub
+    holding `demo` and `other`, `impltest.Scheduler` and recording stubs of
+    the notifier, the item's change and package 06's functions;
+    `landingItem` gives an item in `landing` with an open change at version
+    2 on which gate and review passed, a policy requiring the three checks
+    and a sync that passes.
   - `internal/plan/helpers_test.go` and `internal/change/helpers_test.go`:
     a plan or change service over a store copy with a real item service and
     inbox and the fake hub; in `internal/plan` also a fake session runner

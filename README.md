@@ -145,6 +145,19 @@ version that touches a path a rule blocks (`blocked`: `revise` or
 (`review_disagreement`: `side_with_reviewer`, `side_with_implementer` or
 `abandon`). A reviewer's verdict is a check, never an approval.
 
+A `landing` item lands without you, while neither it nor its workspace is
+paused, the workspace is `green`, the hub's policy still requires the three
+checks and origin has not diverged: nightshift reports `nightshift-release`
+on the version and asks the hub to land exactly that version, and the item
+is `verifying`. `nightshift item show` names what a waiting item waits for
+(`workspace red`, `workspace held`, `origin sync`). You are asked when the
+policy needs a person: an `approval` decision for a change on a protected
+path (`approve`, recorded with the approver token, `reject` with a comment
+for the implementer, or `abandon`); a `conflict` decision after two
+conflicts in a row (`retry` or `abandon`); and a `policy` decision when the
+policy no longer requires the checks (`adopt` or `recheck`), which holds the
+workspace until you answer. nightshift never lands over the policy.
+
 Where nightshift cannot go on by itself it asks you through a decision with
 fixed options, which waits in the inbox until you answer it; nothing is
 decided for you. `nightshift inbox` shows the decisions waiting for you
