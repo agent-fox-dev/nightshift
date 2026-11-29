@@ -37,6 +37,18 @@ the code is not read as drift from the package.
   its implementer session completed**, with the reason the event follower
   gives. The move normally comes from the event `session.started`; a step
   that went on before that event was read would ask for a second session.
+- **The accept function keeps the result document of the session it
+  accepts** (`impl_items.accepted_result`), a rework's in the transaction
+  that moves its findings to the history, and the step forgets it once the
+  open items it lists are linked items. The package asks for the open
+  items to be made after the accept function returned nil; the session is
+  recorded as completed by then, and the hub's state does not tell that a
+  result is still to be read. A daemon that stopped between the two reads
+  the kept document first of all at the item's next step, and moves an
+  item that is still `ready` to `implementing` as the step that asked for
+  the session would have. A kept document whose `open_items` cannot be
+  read is forgotten with the step's error: the session's account holds no
+  item up.
 - **After an accepted session its new version is evaluated at once**,
   before the fixed order is consulted again. A finding stored while the
   session ran therefore starts its rework after that evaluation, not
@@ -143,7 +155,9 @@ the code is not read as drift from the package.
   (`internal/impl/evaluate_test.go`);
   `TestStep_SetsOpenTheDraftChangeOfAnImplementingItem`
   (`internal/impl/start_test.go`);
-  `TestStep_DoesWhatAnImplementingItemNeedsNext`
+  `TestStep_DoesWhatAnImplementingItemNeedsNext`,
+  `TestStep_LinksTheOpenItemsOfASessionAcceptedBeforeTheDaemonStopped`
+  and `TestStep_IsNotHeldUpByAResultWhoseOpenItemsCannotBeRead`
   (`internal/impl/step_test.go`);
   `TestRework_WritesTheRepliesOfASessionItRefuses`,
   `TestRework_CalledAgainMovesTheItemOnlyWhileAFindingOfTheCallWaits`,

@@ -128,6 +128,9 @@ func init() {
 		// Whether the changes a gated version overlaps were read from the
 		// hub, which is done once for a version.
 		`ALTER TABLE impl_versions ADD COLUMN overlaps_read INTEGER NOT NULL DEFAULT 0`,
+		// The result document of an item's session that was accepted, kept
+		// until what follows the accept was done; NULL for none.
+		`ALTER TABLE impl_items ADD COLUMN accepted_result TEXT`,
 	)
 }
 
@@ -196,6 +199,38 @@ func (s *Service) storeStart(ctx context.Context, n int64, dir string, change in
 		_, err := tx.ExecContext(ctx, `INSERT INTO impl_items (item, package_dir, start_change, start_version) VALUES (?, ?, ?, ?)
 			ON CONFLICT (item) DO UPDATE SET package_dir = excluded.package_dir, start_change = excluded.start_change,
 				start_version = excluded.start_version`, n, dir, change, version)
+		return err
+	})
+}
+
+// keepResult keeps, in tx, the result document of a session of the item n
+// that is accepted, until what follows the accept was done.
+func keepResult(ctx context.Context, tx *event.Tx, n int64, result json.RawMessage) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO impl_items (item, accepted_result) VALUES (?, ?)
+		ON CONFLICT (item) DO UPDATE SET accepted_result = excluded.accepted_result`, n, string(result))
+	return err
+}
+
+// keptResult is the result document kept for the item n, and whether one
+// is kept: a session of the item was accepted, and what follows the accept
+// is not done.
+func (s *Service) keptResult(ctx context.Context, n int64) (json.RawMessage, bool, error) {
+	var result sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT accepted_result FROM impl_items WHERE item = ?`, n).Scan(&result)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !result.Valid {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("item %d: reading the result of its accepted session: %w", n, err)
+	}
+	return json.RawMessage(result.String), true, nil
+}
+
+// forgetResult forgets the result document kept for the item n: what
+// follows its session's accept was done.
+func (s *Service) forgetResult(ctx context.Context, n int64) error {
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE impl_items SET accepted_result = NULL WHERE item = ?`, n)
 		return err
 	})
 }

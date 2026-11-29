@@ -505,7 +505,13 @@ are the failed session's reason: `no new version`, `tasks still open`,
 read. An imported package's item has no change before the first push; the
 accept function opens it (`OpenDraft`, then open) from the `## Intent` of
 the package's `prd.md`. Each entry of an accepted result's `open_items`
-becomes a linked `defect` item (`HandleResult`), once per title.
+becomes a linked `defect` item (`HandleResult`), once per title. The
+accept function keeps the result document with the item
+(`impl_items.accepted_result`; a rework's in the transaction that moves
+its findings to the history), and the step forgets it once the items are
+made: a daemon that stopped between the two makes them first of all at
+the item's next step
+([ADR 07](adr/07-decide-an-items-next-step-from-the-hub-and-the-store.md)).
 
 **Findings and rework.** `Rework(ctx, item, findings)` stores findings
 (`gate`, `review`, `person`, `health`, `conflict`; a person's is binding)

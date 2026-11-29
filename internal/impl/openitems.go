@@ -3,6 +3,7 @@ package impl
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -81,6 +82,10 @@ func titleLine(text string) string {
 	return ""
 }
 
+// errOpenItems is the error of a result document whose open items cannot
+// be read, which no later reading of it changes.
+var errOpenItems = errors.New("reading the open items of its session's result")
+
 // HandleResult makes a defect linked to the item n of each open item the
 // result document of an accepted implementer session lists, in the
 // document's order, whatever kind the document gives it: what an
@@ -96,7 +101,7 @@ func (s *Service) HandleResult(ctx context.Context, n int64, result json.RawMess
 		OpenItems []openItem `json:"open_items"`
 	}
 	if err := json.Unmarshal(result, &doc); err != nil {
-		return fmt.Errorf("item %d: reading the open items of its session's result: %w", n, err)
+		return fmt.Errorf("item %d: %w: %w", n, errOpenItems, err)
 	}
 	if len(doc.OpenItems) == 0 {
 		return nil

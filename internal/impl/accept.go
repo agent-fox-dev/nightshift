@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
+	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 )
@@ -60,7 +61,8 @@ func unloadable(err error) error {
 // package at that version's head has no task left to do; what the session
 // says of itself in its result is not read. An item that had no change
 // gets one first, opened from the branch the session pushed. A session
-// that is refused is told why by the error.
+// that is refused is told why by the error; the result of one that counts
+// is kept for the step, which links its open items.
 func (s *Service) accept(ctx context.Context, n int64, res session.RunResult) error {
 	st, err := s.read(ctx, n)
 	if err != nil {
@@ -115,7 +117,10 @@ func (s *Service) accept(ctx context.Context, n int64, res session.RunResult) er
 	if !spec.IsFinished() {
 		return errTasksOpen
 	}
-	return nil
+	// The session is recorded as completed once this returns: its result is
+	// kept first, so that a daemon that stops then still links its open
+	// items.
+	return s.log.Tx(ctx, func(tx *event.Tx) error { return keepResult(ctx, tx, n, res.ResultFile) })
 }
 
 // openChange opens the change of an item that has none, whose fork and

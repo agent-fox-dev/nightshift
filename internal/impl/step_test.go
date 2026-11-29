@@ -2,6 +2,7 @@ package impl_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
+	"github.com/agent-fox-dev/nightshift/internal/session"
 )
 
 // actions records, in order, what a step did: the sessions it asked for,
@@ -247,5 +249,101 @@ func TestStep_AsksForSessionsWithTheClassSetForTheItem(t *testing.T) {
 	}
 	if class, err := f.svc.Class(ctx, repair.Number); err != nil || class != sched.ClassRepair {
 		t.Errorf("Class = %v, %v after a restart, want the repair class", class, err)
+	}
+}
+
+func TestStep_LinksTheOpenItemsOfASessionAcceptedBeforeTheDaemonStopped(t *testing.T) {
+	t.Parallel()
+	const result = `{"outcome": "complete", "replies": [{"id": "f1", "action": "fixed", "text": "done"}],
+		"open_items": [{"title": "Follow-up", "missing": "a test"}]}`
+	cases := []struct {
+		name string
+		// arrange gives the item whose next step asks for a session, and
+		// the files that session pushes.
+		arrange func(t *testing.T, f *fixture) (item.Item, map[string]string)
+	}{
+		{name: "the first session of an item that is still ready", arrange: func(t *testing.T, f *fixture) (item.Item, map[string]string) {
+			it := f.planned(t)
+			f.drafted(t, it.Number, greeting.files(t))
+			return it, implemented(t, greeting.finished())
+		}},
+		{name: "the first session of an implementing item", arrange: func(t *testing.T, f *fixture) (item.Item, map[string]string) {
+			it, _ := f.working(t, false)
+			return it, implemented(t, greeting.finished())
+		}},
+		{name: "a rework", arrange: func(t *testing.T, f *fixture) (item.Item, map[string]string) {
+			it, _ := f.working(t, true)
+			f.rework(t, it.Number, impl.Finding{Source: "review", Text: "no test"})
+			files := implemented(t, greeting.finished())
+			files["greet_test.go"] = "package greet\n"
+			return it, files
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			it, files := tc.arrange(t, f)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			// The daemon stops once the session was accepted, before the
+			// step that asked for it goes on.
+			f.sessions.then(func(req sched.Request) (session.RunResult, error) {
+				res, err := f.pushing(t, files, result)(req)
+				if err != nil {
+					return res, err
+				}
+				if err := req.Accept(ctx, res); err != nil {
+					t.Errorf("the accept function answered %v, want the session accepted", err)
+				}
+				stop()
+				return session.RunResult{}, ctx.Err()
+			})
+			step := f.sessions.step(it.State)
+			if err := step(ctx, it); !errors.Is(err, context.Canceled) {
+				t.Fatalf("the step that was stopped returned %v, want %v", err, context.Canceled)
+			}
+			if kids := f.children(t, it.Number); len(kids) != 0 {
+				t.Fatalf("the stopped step made %d linked items, want none before the restart", len(kids))
+			}
+
+			f.restart(t)
+			// A step repeated makes each item once.
+			for range 2 {
+				f.step(t, it.Number)
+			}
+
+			kids := f.children(t, it.Number)
+			if len(kids) != 1 || kids[0].Title != "Follow-up" || kids[0].Kind != item.KindDefect {
+				t.Errorf("the linked items after the restart are %+v, want one defect titled Follow-up", kids)
+			}
+			if asked := f.sessions.asked(); len(asked) != 1 {
+				t.Errorf("%d sessions were asked for, want the accepted one alone", len(asked))
+			}
+			if state := f.get(t, it.Number).State; state != item.StateImplementing {
+				t.Errorf("the item is %s after the restart, want it implementing", state)
+			}
+		})
+	}
+}
+
+func TestStep_IsNotHeldUpByAResultWhoseOpenItemsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	it, _ := f.working(t, false)
+	f.sessions.then(f.pushing(t, implemented(t, greeting.finished()), `{"outcome": "complete", "open_items": "none"}`))
+
+	if err := f.svc.Step(ctx, it); err == nil || !strings.Contains(err.Error(), "reading the open items") {
+		t.Fatalf("the step of the accepted session returned %v, want the error of its open items", err)
+	}
+	f.restart(t)
+	f.step(t, it.Number)
+
+	if kids := f.children(t, it.Number); len(kids) != 0 {
+		t.Errorf("the result made %d linked items, want none", len(kids))
+	}
+	if asked := f.sessions.asked(); len(asked) != 1 {
+		t.Errorf("%d sessions were asked for, want the accepted one alone", len(asked))
 	}
 }

@@ -3,6 +3,7 @@ package impl
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -269,9 +270,15 @@ func (s *Service) storeReplies(ctx context.Context, n, thread int64, replies []r
 }
 
 // settle moves the findings ids of the item n, which the accepted rework
-// session was given, from those waiting to the item's history.
-func (s *Service) settle(ctx context.Context, n int64, ids []string, session string) error {
+// session was given, from those waiting to the item's history, and keeps
+// the session's result document for what follows the accept, in one
+// transaction: the findings are no longer what tells that a session's open
+// items are still to be linked.
+func (s *Service) settle(ctx context.Context, n int64, ids []string, session string, result json.RawMessage) error {
 	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		if err := keepResult(ctx, tx, n, result); err != nil {
+			return err
+		}
 		for _, id := range ids {
 			if _, err := tx.ExecContext(ctx, `UPDATE impl_findings SET history = 1, session = ? WHERE item = ? AND id = ?`,
 				session, n, id); err != nil {
