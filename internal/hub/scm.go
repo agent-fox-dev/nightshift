@@ -2,10 +2,12 @@ package hub
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 )
 
 // TreeEntry is one entry of a directory of a workspace's repository.
@@ -68,4 +70,49 @@ func (c *Client) Tree(ctx context.Context, slug, ref, path string) ([]TreeEntry,
 		}
 		cursor = *page.NextCursor
 	}
+}
+
+// CreateRef creates the branch name of the workspace slug at the commit
+// sha, a full commit id the workspace's repository holds, with the worker
+// credential. A branch that exists answers 409 ref_exists, a commit the
+// repository lacks 404 ref_not_found.
+func (c *Client) CreateRef(ctx context.Context, slug, name, sha string) error {
+	body := struct {
+		Name string `json:"name"`
+		SHA  string `json:"sha"`
+	}{name, sha}
+	if err := c.sendJSON(ctx, http.MethodPost, workspacePath(slug)+"/scm/refs", body, nil); err != nil {
+		return fmt.Errorf("creating the branch %s of %s at %s: %w", name, slug, sha, err)
+	}
+	return nil
+}
+
+// Commit makes one commit with message that puts files, by their path in
+// the repository, on the branch of the workspace slug, with the worker
+// credential. A branch that does not exist is created at baseRef. The
+// files are sent as they are, byte for byte.
+func (c *Client) Commit(ctx context.Context, slug, branch, baseRef, message string, files map[string][]byte) error {
+	type operation struct {
+		Op            string `json:"op"`
+		Path          string `json:"path"`
+		ContentBase64 string `json:"content_base64"`
+	}
+	body := struct {
+		Branch     string      `json:"branch"`
+		BaseRef    string      `json:"base_ref,omitempty"`
+		Message    string      `json:"message"`
+		Operations []operation `json:"operations"`
+	}{Branch: branch, BaseRef: baseRef, Message: message, Operations: []operation{}}
+	paths := make([]string, 0, len(files))
+	for path := range files {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	for _, path := range paths {
+		body.Operations = append(body.Operations, operation{Op: "put", Path: path, ContentBase64: base64.StdEncoding.EncodeToString(files[path])})
+	}
+	if err := c.sendJSON(ctx, http.MethodPost, workspacePath(slug)+"/scm/commits", body, nil); err != nil {
+		return fmt.Errorf("committing to the branch %s of %s: %w", branch, slug, err)
+	}
+	return nil
 }

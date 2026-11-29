@@ -23,14 +23,19 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/buildinfo"
+	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/cli"
 	"github.com/agent-fox-dev/nightshift/internal/daemon"
+	"github.com/agent-fox-dev/nightshift/internal/gate"
+	"github.com/agent-fox-dev/nightshift/internal/gate/gatetest"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/policy"
+	"github.com/agent-fox-dev/nightshift/internal/review"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
@@ -1192,6 +1197,8 @@ type sessionFlow struct {
 	claude *sessiontest.Claude
 	faux   *sessiontest.Faux
 	forks  map[int64]*hubtest.Repository
+	// approver is the approver token of the daemon's configuration.
+	approver string
 }
 
 // newSessionFlow makes a flow with forks forks, and sessions lines added to
@@ -1204,9 +1211,10 @@ func newSessionFlow(t *testing.T, forks int, sessions string) sessionFlow {
 	f := sessionFlow{
 		hubWorkspace: hubWorkspace{files: writeConfigTables(t, hubLines(h.URL(), worker, approver), sessionTables+sessions),
 			hub: h, repo: repo, slug: "demo"},
-		claude: sessiontest.NewClaude(t),
-		faux:   sessiontest.NewFaux(t),
-		forks:  map[int64]*hubtest.Repository{},
+		claude:   sessiontest.NewClaude(t),
+		faux:     sessiontest.NewFaux(t),
+		forks:    map[int64]*hubtest.Repository{},
+		approver: approver,
 	}
 	for n := int64(1); n <= int64(forks); n++ {
 		f.forks[n] = h.AddWorkspace(t, hubtest.Workspace{Slug: forkOf(n), Kind: "fork"})
@@ -2336,5 +2344,581 @@ func TestDaemon_SendsAPlanBackForThePersonAndAbandonsItWithItsChange(t *testing.
 	}
 	if spec := f.packageOn(t, forkOf(1), "item-1", ".specs/02_greeting"); spec.Status != "draft" {
 		t.Errorf("the package on the fork has the status %q, want it left a draft", spec.Status)
+	}
+}
+
+// implPackage builds through afspec the active package <id>_<name>,
+// which validates, whose one task touches touches and which depends on
+// the packages deps, and returns its files by their path in a repository.
+// With done every task of it is done.
+func implPackage(id, name string, touches, deps []string, done bool) (map[string]string, error) {
+	root, err := os.MkdirTemp("", "nightshift-impl-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(root)
+	spec := afspec.CreateSpec(id, name)
+	spec.Title, spec.CreatedAt, spec.Source = "Greeting", "2026-11-28T00:00:00Z", "docs/prd/greeting.md"
+	spec.PRDBody = "# Greeting\n\n## Intent\n\n" + planIntent + "\n\n## Goals\n\n- Say hello.\n\n## Non-goals\n\n- Say more.\n"
+	rationale := "a person likes to be greeted"
+	req, err := afspec.AddRequirement(*spec.Requirements, afspec.Requirement{Id: "REQ-1", Title: "Greeting", Rationale: &rationale,
+		Criteria: []afspec.Criterion{afspec.EventDrivenCriterion("REQ-1.1", "a person asks", "greeter", "say hello").
+			WithContract("the text hello").WithCheck(afspec.CheckKindUnit, nil, "assert greet() == 'hello'")}})
+	if err != nil {
+		return nil, err
+	}
+	req, err = afspec.AddExecutionPath(req, afspec.ExecutionPath{Id: "PATH-1", Title: "A greeting",
+		Steps: []afspec.PathStep{{Actor: "person", Action: "asks"}, {Actor: "greeter", Action: "says hello"}},
+		Smoke: afspec.Smoke{RealComponents: []string{"greeter"}, EndState: []string{"hello is printed"}}})
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := afspec.AddTask(*spec.Tasks, afspec.Task{Id: 1, Title: "Greet", Criteria: []string{"REQ-1"},
+		Steps: []string{"write greet"}, Touches: touches})
+	if err != nil {
+		return nil, err
+	}
+	tasks.TestCommands = afspec.TestCommands{AllTests: "go test ./...", Linter: "go vet ./..."}
+	for _, dep := range deps {
+		tasks = afspec.AddDependency(tasks, afspec.Dependency{Spec: dep, Reason: "builds on it"})
+	}
+	spec.Requirements, spec.Tasks = &req, &tasks
+	rel := path.Join(".specs", id+"_"+name)
+	dir := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := spec.Save(dir); err != nil {
+		return nil, err
+	}
+	active, err := spec.Transition("active", dir)
+	if err != nil {
+		return nil, err
+	}
+	if done {
+		// The task and the integration task a full package has after it.
+		active.Progress = active.CompleteTaskStates([]int{1, 2})
+		if err := active.SaveProgress(dir); err != nil {
+			return nil, err
+		}
+	}
+	files := map[string]string{}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		content, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return nil, err
+		}
+		files[path.Join(rel, e.Name())] = string(content)
+	}
+	return files, nil
+}
+
+// implDir is the directory of the package the items of an implementing
+// flow implement.
+const implDir = ".specs/12_greeting"
+
+// implPackages are the packages of the implementing flows, built once
+// per test process: under "base" the package 03_base with every task
+// done, under "plan" the package 12_greeting, which depends on it and
+// whose task touches api/, as its plan left it, and under "done" the same
+// package with every task done, as its implementer leaves it.
+var implPackages = sync.OnceValues(func() (map[string]map[string]string, error) {
+	type build struct {
+		key, id, name string
+		touches, deps []string
+		done          bool
+	}
+	builds := []build{
+		{"base", "03", "base", []string{"base.go"}, nil, true},
+		{"plan", "12", "greeting", []string{"api/"}, []string{"03"}, false},
+		{"done", "12", "greeting", []string{"api/"}, []string{"03"}, true},
+	}
+	files, errs := make([]map[string]string, len(builds)), make([]error, len(builds))
+	var wg sync.WaitGroup
+	for i, b := range builds {
+		wg.Go(func() { files[i], errs[i] = implPackage(b.id, b.name, b.touches, b.deps, b.done) })
+	}
+	wg.Wait()
+	out := map[string]map[string]string{}
+	for i, b := range builds {
+		if errs[i] != nil {
+			return nil, errs[i]
+		}
+		out[b.key] = files[i]
+	}
+	return out, nil
+})
+
+// implementerScript is the fake claude of an implementing flow, which
+// does what af-impl does under a controller, with the files under
+// @impl@. For a prompt without --rework it copies @impl@/tree, the
+// implemented package with every task done, into its clone, runs
+// @impl@/first.sh where the test left one, and takes @impl@/result.json
+// as its result. For a prompt with --rework it leaves the findings file
+// in its record as "findings" and runs @impl@/rework.sh, which changes
+// the clone and writes the result with its replies to "$rec/result"; the
+// script is given the findings file as $findings and the number of the
+// rework, counted from 1, as $k. Either way it commits, pushes the branch
+// checked out and writes the result file the prompt names.
+const implementerScript = `set -e
+impl=@impl@
+echo '{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":20,"cache_read_input_tokens":900}}}'
+result=$(arg result)
+findings=$(arg rework || true)
+if [ -n "$findings" ]; then
+	cp "$findings" "$rec/findings"
+	k=$(( $(cat "$impl/reworks" 2>/dev/null || echo 0) + 1 ))
+	echo "$k" > "$impl/reworks"
+	. "$impl/rework.sh"
+else
+	cp -R "$impl/tree/." .
+	if [ -f "$impl/first.sh" ]; then . "$impl/first.sh"; fi
+	cp "$impl/result.json" "$rec/result"
+fi
+git add -A
+git commit -q -m "Implement the package"
+git push -q origin HEAD 2> "$rec/push.err"
+cp "$rec/result" "$result"
+echo '{"type":"result","is_error":false,"result":"done"}'`
+
+// gateSummary is the summary of the gates the fake speca of an
+// implementing flow passes.
+const gateSummary = "speca: 12_greeting full gate pass"
+
+// implFlow is a session flow whose daemon implements, gates and reviews
+// its items: the default branch of demo holds the finished package
+// 03_base and the package 12_greeting, the fake claude is
+// implementerScript, a fake speca passes every gate, and the reviewer
+// answers what the test scripts.
+type implFlow struct {
+	sessionFlow
+	speca *gatetest.Speca
+	// dir holds what the fake claude implements with and what the test
+	// leaves for its calls.
+	dir string
+}
+
+// newImplFlow makes an implementing flow whose implementer writes
+// api/greet.go and docs/api.md beside the finished package, and reports
+// result, the members of its result document after the outcome, with the
+// comma before each.
+func newImplFlow(t *testing.T, result string) implFlow {
+	t.Helper()
+	f := implFlow{sessionFlow: newSessionFlow(t, 0, ""), speca: gatetest.WriteSpeca(t, t.TempDir()), dir: t.TempDir()}
+	packages, err := implPackages()
+	if err != nil {
+		t.Fatalf("building the implementer's packages: %v", err)
+	}
+	onMain := map[string]string{}
+	for _, key := range []string{"base", "plan"} {
+		for name, content := range packages[key] {
+			onMain[name] = content
+		}
+	}
+	f.repo.AddCommit(t, onMain, "Add the packages 03_base and 12_greeting")
+	for name, content := range packages["done"] {
+		f.leave(t, "tree/"+name, content)
+	}
+	f.leave(t, "tree/api/greet.go", "package api\n\n// Greet greets the person.\nfunc Greet() string { return \"hello\" }\n")
+	f.leave(t, "tree/docs/api.md", "# API\n\nGreet says hello.\n")
+	f.leave(t, "result.json", `{"skill":"af-impl","mode":"no_merge","outcome":"complete"`+result+`}`)
+	faux := strings.TrimPrefix(f.faux.Env(), sessiontest.FauxEnv+"=")
+	f.claude.Script(t, f.quoted(implementerScript, faux))
+	f.speca.Print(t, gatetest.Pass(gateSummary))
+	return f
+}
+
+// quoted is script with @impl@ and @faux@ replaced by the flow's
+// directory and the directory faux of its reviewer's provider, each
+// quoted for the shell.
+func (f implFlow) quoted(script, faux string) string {
+	return strings.NewReplacer("@impl@", "'"+f.dir+"'", "@faux@", "'"+faux+"'").Replace(script)
+}
+
+// leave writes content to the file name of the flow's directory, for the
+// fake claude.
+func (f implFlow) leave(t *testing.T, name, content string) {
+	t.Helper()
+	file := filepath.Join(f.dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// reworks makes script what the fake claude does in a rework, and
+// reviewsAfter the reviewer's answer from the rework number k on.
+func (f implFlow) reworks(t *testing.T, script string) {
+	t.Helper()
+	f.leave(t, "rework.sh", f.quoted(script, strings.TrimPrefix(f.faux.Env(), sessiontest.FauxEnv+"=")))
+}
+
+// implements starts the flow's daemon, which implements and reviews its
+// items and plans none, with demo registered. Its helper finds the fake
+// speca, the fake claude and the scripted provider.
+func (f implFlow) implements(t *testing.T) *runningDaemon {
+	t.Helper()
+	r := startDaemon(t, f.files, daemon.Env{
+		NoPlanSteps:  true,
+		HelperEnv:    append(sessiontest.Env(sessiontest.PathWith(f.speca.Dir(), f.claude.Bin())), f.faux.Env()),
+		SessionGrace: 200 * time.Millisecond,
+		PassInterval: passInterval,
+	})
+	registerWorkspace(t, r, "demo")
+	return r
+}
+
+// ready imports the package 12_greeting as an item, gives it what a plan
+// leaves, a fork whose branch holds the package and a draft change, and
+// moves it to ready, from where the daemon takes it. It returns the
+// item's number, the id of its thread and its fork and change.
+func (f implFlow) ready(t *testing.T, r *runningDaemon) (int64, string, change.Record) {
+	t.Helper()
+	code, stdout, stderr := r.nightshift("item", "import", "demo", "--spec", "12")
+	if code != 0 {
+		t.Fatalf("item import exit code = %d (stderr %q)", code, stderr)
+	}
+	_, thread := threadOf(t, stdout, "1")
+	rec, err := r.d.Changes().EnsureFork(t.Context(), 1)
+	if err != nil {
+		t.Fatalf("EnsureFork: %v", err)
+	}
+	f.hub.Repository("acme", rec.Fork).AddCommitTo(t, rec.Branch, map[string]string{implDir + "/notes.md": "Planned.\n"}, "Plan the item")
+	if rec, err = r.d.Changes().OpenDraft(t.Context(), 1, "Greeting", planIntent, ""); err != nil {
+		t.Fatalf("OpenDraft: %v", err)
+	}
+	if _, err := r.d.Items().Transition(t.Context(), 1, item.StateReady, "plan approved"); err != nil {
+		t.Fatalf("moving the item to ready: %v", err)
+	}
+	return 1, thread, rec
+}
+
+// threadLines is the entries `nightshift thread show` prints of the
+// thread id, each as "<kind> <text>", in order.
+func threadLines(t *testing.T, r *runningDaemon, id string) []string {
+	t.Helper()
+	code, stdout, stderr := r.nightshift("thread", "show", id)
+	if code != 0 {
+		t.Fatalf("thread show exit code = %d (stderr %q)", code, stderr)
+	}
+	var out []string
+	for line := range strings.Lines(stdout) {
+		// An entry is its mark, two characters, its time, its kind and
+		// its text; a line of another form goes on with the text of the
+		// entry before it.
+		rest, marked := strings.CutPrefix(line, "  ")
+		if !marked {
+			rest, marked = strings.CutPrefix(line, "* ")
+		}
+		if fields := strings.SplitN(strings.TrimSuffix(rest, "\n"), " ", 2); marked && len(fields) == 2 {
+			out = append(out, fields[1])
+		}
+	}
+	return out
+}
+
+// inOrder reports whether lines holds every one of want, in that order.
+func inOrder(lines, want []string) bool {
+	at := 0
+	for _, line := range lines {
+		if at < len(want) && line == want[at] {
+			at++
+		}
+	}
+	return at == len(want)
+}
+
+// checksOf is the status of the check name the hub holds for each version
+// of the change number of demo, with its summary.
+func checksOf(h *hubtest.Hub, number int64, name string) map[int]string {
+	out := map[int]string{}
+	for _, c := range h.Checks("demo", number) {
+		if c.Name == name {
+			out[c.Version] = c.Status + ": " + c.Summary
+		}
+	}
+	return out
+}
+
+// waitingOn waits until item n waits on a decision of the kind kind and
+// returns the decision's id, which `nightshift inbox --action` then
+// lists as one of the item.
+func waitingOn(t *testing.T, r *runningDaemon, n int64, kind string) string {
+	t.Helper()
+	id := ""
+	eventually(t, r, fmt.Sprintf("a %s decision of item %d", kind, n), func() bool {
+		open, err := r.d.Inbox().OpenDecisions(t.Context(), n)
+		if err != nil {
+			t.Fatalf("the open decisions of item %d: %v", n, err)
+		}
+		for _, d := range open {
+			if d.Kind == kind {
+				id = strconv.FormatInt(d.ID, 10)
+			}
+		}
+		return id != ""
+	})
+	_, stdout, _ := r.nightshift("inbox", "--action")
+	if !strings.Contains(stdout, fmt.Sprintf("\n%s %s demo item %d ", id, kind, n)) {
+		t.Errorf("inbox --action printed\n%s\nwant it to list the %s decision %s of item %d", stdout, kind, id, n)
+	}
+	return id
+}
+
+// noApproval fails the test when the hub was sent an approval or a land
+// request, or when a request bore the approver token since before
+// requests of it were counted.
+func (f implFlow) noApproval(t *testing.T, before int) {
+	t.Helper()
+	if sent := append(f.hub.Sent(http.MethodPost, "/approvals"), f.hub.Sent(http.MethodPost, "/land")...); len(sent) != 0 {
+		t.Errorf("the hub was sent %+v, want no approval and no land request", sent)
+	}
+	if after := f.hub.Bearing(f.approver); len(after) != before {
+		t.Errorf("%d requests bore the approver token since the flow began, want none: %+v", len(after)-before, after[before:])
+	}
+}
+
+func TestDaemon_ImplementsGatesAndReviewsAReadyItemUpToLanding(t *testing.T) {
+	t.Parallel()
+	f := newImplFlow(t, `,"open_items":[{"kind":"untested","severity":"minor","title":"Greeting in French","missing":"a test of the French greeting","why":"no fixture has one","closes":"when a fixture has one"}]`)
+	f.faux.Script(t,
+		sessiontest.Turn{ToolCall: &sessiontest.ToolCall{ID: "1", Name: "read_file", Args: `{"path":"` + implDir + `/prd.md"}`}},
+		agrees)
+	r := f.implements(t)
+	approver := len(f.hub.Bearing(f.approver))
+	n, thread, rec := f.ready(t, r)
+
+	itemReaches(t, r, n, item.StateLanding)
+
+	c, _ := f.hub.Change("demo", rec.Change)
+	if c.State != "open" || c.Version != 2 {
+		t.Errorf("the hub's change is %s at version %d, want open at version 2", c.State, c.Version)
+	}
+	for name, want := range map[string]string{gate.CheckName: "passed: " + gateSummary, review.CheckName: "passed: reviewer agrees"} {
+		if got := checksOf(f.hub, rec.Change, name); !reflect.DeepEqual(got, map[int]string{2: want}) {
+			t.Errorf("the hub holds the results %v of the check %s, want %q on version 2 alone", got, name, want)
+		}
+	}
+	// The gate ran once, on a clone at the version's head.
+	if runs := f.speca.Runs(t); len(runs) != 1 || runs[0].Head != c.HeadSHA || !slices.Contains(runs[0].Args, implDir) {
+		t.Errorf("the fake speca ran as %+v, want one run for %s at the head %s of version 2", runs, implDir, c.HeadSHA)
+	}
+	want := []string{
+		"state ready -> implementing: implementer session started",
+		"outside_plan outside the plan: docs/api.md",
+		"check " + gate.CheckName + " passed on version 2: " + gateSummary,
+		"check " + review.CheckName + " passed on version 2: reviewer agrees",
+		"state reviewing -> landing: review passed on version 2",
+	}
+	if lines := threadLines(t, r, thread); !inOrder(lines, want) {
+		t.Errorf("thread show printed the entries\n%s\nwant them to hold, in this order,\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+	// The open item of the implementer's result is a defect linked to the
+	// item, which nothing plans yet.
+	_, listed, _ := r.nightshift("item", "list", "demo", "--state", "new")
+	if lines := strings.Split(strings.TrimSpace(listed), "\n"); len(lines) != 1 || !strings.HasPrefix(lines[0], "#2 demo new") || !strings.HasSuffix(lines[0], "Greeting in French") {
+		t.Errorf("item list --state new printed %q, want the one item 2 titled after the open item", listed)
+	}
+	child, err := r.d.Items().Get(t.Context(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.Kind != item.KindDefect || child.Parent != n {
+		t.Errorf("item 2 is a %s with the parent %v, want a defect linked to item %d", child.Kind, child.Parent, n)
+	}
+	if got := sessionsBy(f.hub); got[session.RoleImplementer] != 1 || got[session.RoleReviewer] != 1 {
+		t.Errorf("the hub holds the sessions %v, want one implementer and one reviewer", got)
+	}
+	f.noApproval(t, approver)
+}
+
+func TestDaemon_TakesAThirdObjectionToThePersonWhoSidesWithTheImplementer(t *testing.T) {
+	t.Parallel()
+	f := newImplFlow(t, "")
+	// objection is the reviewer's answer number k: a finding at a line of
+	// a file.
+	objection := func(k int) sessiontest.Turn {
+		return sessiontest.Turn{Text: fmt.Sprintf(`{"verdict":"object","findings":[{"text":"Objection %d","file":"api/greet.go","line":%d}]}`, k, k)}
+	}
+	f.faux.Script(t, objection(1))
+	for k := 2; k <= 3; k++ {
+		data, err := json.Marshal([]sessiontest.Turn{objection(k)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.leave(t, fmt.Sprintf("reviews-%d.json", k), string(data))
+	}
+	// A rework fixes the finding it was given, says so, and the review of
+	// the version it pushes objects to something else.
+	f.reworks(t, `echo "// fix $k" >> api/greet.go
+id=$(sed -n 's/.*"id":"\([^"]*\)".*/\1/p' "$findings")
+printf '{"skill":"af-impl","mode":"rework","outcome":"reworked","replies":[{"id":"%s","action":"fixed","text":"Fixed objection %s"}],"open_items":[]}' "$id" "$k" > "$rec/result"
+cp "$impl/reviews-$((k + 1)).json" @faux@/script.json`)
+	r := f.implements(t)
+	approver := len(f.hub.Bearing(f.approver))
+	n, thread, rec := f.ready(t, r)
+
+	id := waitingOn(t, r, n, review.KindDisagreement)
+	failed := "failed: reviewer objects: 1 findings\nObjection "
+	if got, want := checksOf(f.hub, rec.Change, review.CheckName), (map[int]string{2: failed + "1", 3: failed + "2", 4: failed + "3"}); !reflect.DeepEqual(got, want) {
+		t.Errorf("before the answer the hub holds the results %v of the check %s, want %v", got, review.CheckName, want)
+	}
+	code, shown, stderr := r.nightshift("decision", "show", id)
+	if code != 0 {
+		t.Fatalf("decision show exit code = %d (stderr %q)", code, stderr)
+	}
+	for _, want := range []string{
+		"decision " + id + " (" + review.KindDisagreement + ") open\n",
+		fmt.Sprintf("The reviewer objected to item %d 3 times.", n),
+		"api/greet.go:3: Objection 3\n",
+		"api/greet.go:1: Objection 1\n  fixed: Fixed objection 1\n",
+		"api/greet.go:2: Objection 2\n  fixed: Fixed objection 2\n",
+	} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("decision show printed\n%s\nwant it to hold %q", shown, want)
+		}
+	}
+	// Each rework was given the finding of the review before it.
+	var given []string
+	for _, call := range f.claude.Calls(t) {
+		if findings := call.Record("findings"); findings != "" {
+			given = append(given, findings)
+		}
+	}
+	if len(given) != 2 || !strings.Contains(given[0], `"source":"review","text":"Objection 1","file":"api/greet.go","line":1`) ||
+		!strings.Contains(given[1], `"source":"review","text":"Objection 2","file":"api/greet.go","line":2`) {
+		t.Errorf("the reworks were given the findings files %q, want one with the first objection and one with the second", given)
+	}
+
+	if code, _, stderr := r.nightshift("decide", id, "--option", review.OptionImplementer); code != 0 {
+		t.Fatalf("decide exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+	itemReaches(t, r, n, item.StateLanding)
+
+	owned := "passed: passed by the owner's decision: side_with_implementer"
+	if got, want := checksOf(f.hub, rec.Change, review.CheckName), (map[int]string{2: failed + "1", 3: failed + "2", 4: owned}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the hub holds the results %v of the check %s, want %v", got, review.CheckName, want)
+	}
+	if c, _ := f.hub.Change("demo", rec.Change); c.State != "open" || c.Version != 4 {
+		t.Errorf("the hub's change is %s at version %d, want open at version 4", c.State, c.Version)
+	}
+	if _, shown, _ := r.nightshift("decision", "show", id); !strings.Contains(shown, "decision "+id+" ("+review.KindDisagreement+") answered\n") ||
+		!strings.Contains(shown, ": "+review.OptionImplementer+"\n") {
+		t.Errorf("decision show printed\n%s\nwant the decision answered with %s", shown, review.OptionImplementer)
+	}
+	lines := threadLines(t, r, thread)
+	var replies, answers []string
+	for _, line := range lines {
+		switch kind, text, _ := strings.Cut(line, " "); kind {
+		case "reply":
+			replies = append(replies, text)
+		case "decision_answered":
+			answers = append(answers, text)
+		}
+	}
+	wantReplies := []string{
+		fmt.Sprintf("review-%d-2-1 fixed: Fixed objection 1", rec.Change),
+		fmt.Sprintf("review-%d-3-1 fixed: Fixed objection 2", rec.Change),
+	}
+	if !slices.Equal(replies, wantReplies) {
+		t.Errorf("the thread's replies are %q, want %q", replies, wantReplies)
+	}
+	if len(answers) != 1 || !strings.Contains(answers[0], review.OptionImplementer) {
+		t.Errorf("the thread's answers are %q, want the one that sides with the implementer", answers)
+	}
+	if got := sessionsBy(f.hub); got[session.RoleImplementer] != 3 || got[session.RoleReviewer] != 3 {
+		t.Errorf("the hub holds the sessions %v, want three implementers and three reviewers", got)
+	}
+	f.noApproval(t, approver)
+}
+
+func TestDaemon_RestoresTheExpiredForkOfABlockedItemAndReworksIt(t *testing.T) {
+	t.Parallel()
+	f := newImplFlow(t, "")
+	f.hub.SetPolicy("demo", hubtest.Policy{Rules: []hubtest.Rule{
+		{Name: "nightshift-1", Paths: []string{"secrets/**"}, Require: hubtest.Requirement{Block: true}}}})
+	// The implementer adds a file on a blocked path, and removes it when
+	// it is sent back. No review of the flow comes to a verdict: the
+	// reviewer's provider has nothing to answer with, so the item stays
+	// where the gate left it.
+	f.leave(t, "first.sh", "mkdir -p secrets\necho key > secrets/key.pem\n")
+	f.reworks(t, `git rm -q secrets/key.pem
+id=$(sed -n 's/.*"id":"\([^"]*\)".*/\1/p' "$findings")
+printf '{"skill":"af-impl","mode":"rework","outcome":"reworked","replies":[{"id":"%s","action":"fixed","text":"Dropped the key file"}],"open_items":[]}' "$id" > "$rec/result"`)
+	r := f.implements(t)
+	n, thread, first := f.ready(t, r)
+
+	id := waitingOn(t, r, n, impl.KindBlocked)
+	_, shown, _ := r.nightshift("decision", "show", id)
+	for _, want := range []string{"rule nightshift-1 blocks", "evidence: rule nightshift-1: secrets/key.pem\n"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("decision show printed\n%s\nwant it to hold %q", shown, want)
+		}
+	}
+	if checks, runs := f.hub.Checks("demo", first.Change), f.speca.Runs(t); len(checks) != 0 || len(runs) != 0 {
+		t.Errorf("the blocked version has the check results %+v and the gate ran %d times, want neither", checks, len(runs))
+	}
+
+	f.hub.ExpireFork(t, first.Fork)
+	if code, _, stderr := r.nightshift("decide", id, "--option", impl.OptionRevise, "--comment", "drop the key file"); code != 0 {
+		t.Fatalf("decide exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+	itemReaches(t, r, n, item.StateReviewing)
+
+	now, err := r.d.Changes().Get(t.Context(), n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now.Fork != forkOf(n)+"-2" || now.Change == first.Change || now.Change == 0 {
+		t.Fatalf("the item has the fork %s and the change %d, want the fork %s-2 and a change that is not %d", now.Fork, now.Change, forkOf(n), first.Change)
+	}
+	if old, _ := f.hub.Change("demo", first.Change); old.State != "abandoned" || len(f.hub.Checks("demo", first.Change)) != 0 {
+		t.Errorf("the first change is %s with the check results %+v, want it abandoned with none", old.State, f.hub.Checks("demo", first.Change))
+	}
+	c, _ := f.hub.Change("demo", now.Change)
+	if c.State != "open" || c.Source.WorkspaceSlug != now.Fork {
+		t.Errorf("the new change is %s from %s, want it open from %s", c.State, c.Source.WorkspaceSlug, now.Fork)
+	}
+	if got, want := checksOf(f.hub, now.Change, gate.CheckName), (map[int]string{c.Version: "passed: " + gateSummary}); !reflect.DeepEqual(got, want) || c.Version != 2 {
+		t.Errorf("the new change is at version %d with the results %v of the check %s, want %v on its version 2", c.Version, got, gate.CheckName, want)
+	}
+	if runs := f.speca.Runs(t); len(runs) != 1 || runs[0].Head != c.HeadSHA {
+		t.Errorf("the fake speca ran as %+v, want one run at the head %s of the reworked version", runs, c.HeadSHA)
+	}
+	lines := threadLines(t, r, thread)
+	restored := fmt.Sprintf("fork_restored fork expired: change demo#%d continues as demo#%d", first.Change, now.Change)
+	answered := false
+	for _, line := range lines {
+		answered = answered || strings.HasPrefix(line, "decision_answered ") && strings.Contains(line, impl.OptionRevise) && strings.Contains(line, "drop the key file")
+	}
+	if !slices.Contains(lines, restored) || !answered {
+		t.Errorf("thread show printed the entries\n%s\nwant the answer revise with its comment and %q", strings.Join(lines, "\n"), restored)
+	}
+	if _, shown, _ := r.nightshift("decision", "show", id); !strings.Contains(shown, "decision "+id+" ("+impl.KindBlocked+") answered\n") {
+		t.Errorf("decision show printed\n%s\nwant the blocked decision answered", shown)
+	}
+	// The rework was given the person's comment as a binding finding.
+	var given []string
+	for _, call := range f.claude.Calls(t) {
+		if findings := call.Record("findings"); findings != "" {
+			given = append(given, findings)
+		}
+	}
+	want := `[{"id":"blocked-` + id + `","source":"person","text":"drop the key file","binding":true}]`
+	if len(given) != 1 || given[0] != want {
+		t.Errorf("the reworks were given the findings files %q, want the one %s", given, want)
+	}
+	// The key file is gone from the version that was gated.
+	if _, err := r.d.Hub().File(t.Context(), "demo", c.HeadSHA, "secrets/key.pem"); err == nil {
+		t.Error("the reworked version still holds secrets/key.pem")
+	}
+	if it, err := r.d.Items().Get(t.Context(), n); err != nil || it.State != item.StateReviewing {
+		t.Errorf("the item is %s (%v), want it to stay reviewing", it.State, err)
 	}
 }

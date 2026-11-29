@@ -216,21 +216,28 @@ func tree(t testing.TB, pkgs ...pkg) map[string]string {
 	return files
 }
 
-// keptPlans stands in for the plan service: it holds the directory of the
-// package kept for each item that has one.
+// keptPlans stands in for the plan service: it holds the package kept
+// for each item that has one, its directory and, where a test gave them,
+// its files, and the functions registered to prepare a plan's answer.
 type keptPlans struct {
-	mu   sync.Mutex
-	dirs map[int64]string
+	mu       sync.Mutex
+	dirs     map[int64]string
+	files    map[int64]map[string][]byte
+	prepares map[string]func(ctx context.Context, n int64) error
 }
 
 // keep makes dir the directory of the package kept for the item n.
-func (k *keptPlans) keep(n int64, dir string) {
+func (k *keptPlans) keep(n int64, dir string) { k.keepFiles(n, dir, nil) }
+
+// keepFiles makes the package in dir with files, by their path below it,
+// the one kept for the item n.
+func (k *keptPlans) keepFiles(n int64, dir string, files map[string][]byte) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.dirs == nil {
-		k.dirs = map[int64]string{}
+		k.dirs, k.files = map[int64]string{}, map[int64]map[string][]byte{}
 	}
-	k.dirs[n] = dir
+	k.dirs[n], k.files[n] = dir, files
 }
 
 func (k *keptPlans) Kept(_ context.Context, n int64) (plan.Package, error) {
@@ -240,7 +247,24 @@ func (k *keptPlans) Kept(_ context.Context, n int64) (plan.Package, error) {
 	if !ok {
 		return plan.Package{}, fmt.Errorf("item %d: %w", n, plan.ErrNotFound)
 	}
-	return plan.Package{Number: strings.SplitN(strings.TrimPrefix(dir, ".specs/"), "_", 2)[0], Dir: dir}, nil
+	return plan.Package{Number: strings.SplitN(strings.TrimPrefix(dir, ".specs/"), "_", 2)[0], Dir: dir, Files: k.files[n]}, nil
+}
+
+func (k *keptPlans) RegisterPrepare(name string, fn func(ctx context.Context, n int64) error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.prepares == nil {
+		k.prepares = map[string]func(ctx context.Context, n int64) error{}
+	}
+	k.prepares[name] = fn
+}
+
+// prepare is the function registered under name to prepare a plan's
+// answer, nil for none.
+func (k *keptPlans) prepare(name string) func(ctx context.Context, n int64) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.prepares[name]
 }
 
 // fakeScheduler stands in for the scheduler: it records the guards and the

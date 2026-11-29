@@ -2,21 +2,34 @@ package hubtest
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 )
 
-// The routes that read a repository at a revision, which SetError scripts
-// too.
+// The routes that read a repository at a revision, and those that write
+// a branch of it without a push, which SetError scripts too.
 const (
-	RouteFile = "GET /api/v1/workspaces/{slug}/scm/file"
-	RouteTree = "GET /api/v1/workspaces/{slug}/scm/tree"
+	RouteFile      = "GET /api/v1/workspaces/{slug}/scm/file"
+	RouteTree      = "GET /api/v1/workspaces/{slug}/scm/tree"
+	RouteCreateRef = "POST /api/v1/workspaces/{slug}/scm/refs"
+	RouteCommit    = "POST /api/v1/workspaces/{slug}/scm/commits"
 )
+
+// commitID is the form of a full commit id.
+var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// branchName reports whether name can name a branch: it is not empty and
+// is neither an option of git nor a revision expression.
+func branchName(name string) bool {
+	return name != "" && !strings.HasPrefix(name, "-") && !strings.ContainsAny(name, ": ~^")
+}
 
 // treePage is how many entries one page of a directory's list holds.
 const treePage = 100
@@ -148,4 +161,114 @@ func (h *Hub) getTree(w http.ResponseWriter, r *http.Request) {
 		items, next = items[:treePage], strconv.Itoa(start+treePage)
 	}
 	h.answer(w, r, http.StatusOK, "", map[string]any{"items": items, "next_cursor": next})
+}
+
+// createRef creates a branch of the workspace's repository at a commit
+// the repository holds: 409 ref_exists for a branch that is there, 404
+// ref_not_found for a commit that is not.
+func (h *Hub) createRef(w http.ResponseWriter, r *http.Request) {
+	_, ws, ok := h.workspaceAs(w, r, "git:write")
+	if !ok || h.scripted(w, r, RouteCreateRef) {
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+		SHA  string `json:"sha"`
+	}
+	if !h.decode(w, r, &body) {
+		return
+	}
+	repo := h.Repository(ws.OrgSlug, ws.Slug)
+	switch {
+	case repo == nil || !branchName(body.Name) || !commitID.MatchString(body.SHA):
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "name must be a branch and sha a full commit id")
+		return
+	case h.Ref(ws.Slug, body.Name) != "":
+		h.fail(w, r, http.StatusConflict, "ref_exists", "the workspace has the branch "+body.Name)
+		return
+	}
+	if _, err := gitBytes(repo.Dir(), "cat-file", "-e", body.SHA+"^{commit}"); err != nil {
+		h.fail(w, r, http.StatusNotFound, "ref_not_found", "no such commit: "+body.SHA)
+		return
+	}
+	if _, err := runGit(repo.Dir(), nil, "", "update-ref", "refs/heads/"+body.Name, body.SHA); err != nil {
+		h.fail(w, r, http.StatusInternalServerError, "internal", "creating the branch: "+err.Error())
+		return
+	}
+	h.answer(w, r, http.StatusCreated, "", map[string]any{
+		"name": body.Name, "kind": "branch", "sha": body.SHA, "protected": false, "tracking": nil, "change": nil,
+	})
+}
+
+// createCommit makes one commit of the files its operations put on a
+// branch of the workspace's repository, which is created at base_ref when
+// it does not exist.
+func (h *Hub) createCommit(w http.ResponseWriter, r *http.Request) {
+	_, ws, ok := h.workspaceAs(w, r, "git:write")
+	if !ok || h.scripted(w, r, RouteCommit) {
+		return
+	}
+	var body struct {
+		Branch     string `json:"branch"`
+		BaseRef    string `json:"base_ref"`
+		Message    string `json:"message"`
+		Operations []struct {
+			Op            string  `json:"op"`
+			Path          string  `json:"path"`
+			Content       *string `json:"content"`
+			ContentBase64 *string `json:"content_base64"`
+		} `json:"operations"`
+	}
+	if !h.decode(w, r, &body) {
+		return
+	}
+	repo := h.Repository(ws.OrgSlug, ws.Slug)
+	if repo == nil || !branchName(body.Branch) || body.Message == "" || len(body.Operations) == 0 {
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "branch, message and operations are required")
+		return
+	}
+	files := map[string]string{}
+	for _, op := range body.Operations {
+		content := ""
+		switch {
+		case op.Op != "put" || op.Path == "" || (op.Content == nil) == (op.ContentBase64 == nil):
+			h.fail(w, r, http.StatusBadRequest, "invalid_request", "an operation is a put of a path with content or content_base64")
+			return
+		case op.Content != nil:
+			content = *op.Content
+		default:
+			data, err := base64.StdEncoding.DecodeString(*op.ContentBase64)
+			if err != nil {
+				h.fail(w, r, http.StatusBadRequest, "invalid_request", "content_base64 of "+op.Path+" is not base64")
+				return
+			}
+			content = string(data)
+		}
+		files[op.Path] = content
+	}
+	ref := "refs/heads/" + body.Branch
+	if h.Ref(ws.Slug, body.Branch) == "" {
+		if body.BaseRef == "" {
+			h.fail(w, r, http.StatusBadRequest, "invalid_request", "base_ref is required for a branch that does not exist")
+			return
+		}
+		base := ""
+		if branchName(body.BaseRef) {
+			base = h.Ref(ws.Slug, body.BaseRef)
+		}
+		if base == "" {
+			h.fail(w, r, http.StatusNotFound, "ref_not_found", "no such ref: "+body.BaseRef)
+			return
+		}
+		if _, err := runGit(repo.Dir(), nil, "", "update-ref", ref, base); err != nil {
+			h.fail(w, r, http.StatusInternalServerError, "internal", "creating the branch: "+err.Error())
+			return
+		}
+	}
+	sha, err := commitTo(repo.Dir(), ref, files, body.Message)
+	if err != nil {
+		h.fail(w, r, http.StatusInternalServerError, "internal", "committing: "+err.Error())
+		return
+	}
+	h.answer(w, r, http.StatusCreated, "", map[string]any{"sha": sha, "branch": body.Branch})
 }

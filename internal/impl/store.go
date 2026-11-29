@@ -514,3 +514,59 @@ func (s *Service) release(ctx context.Context, decision int64) error {
 		return err
 	})
 }
+
+// restore is the restore of an item's expired fork as far as it got: the
+// fork that expired, the change the item had in it, 0 for none, with its
+// title, its intent and the head of its last version, and the last step
+// that was finished, empty for none.
+type restore struct {
+	fork   string
+	change int64
+	title  string
+	intent string
+	head   string
+	step   string
+}
+
+// readRestore is the restore of the fork of the item n that was begun and
+// is not finished, and whether there is one.
+func (s *Service) readRestore(ctx context.Context, n int64) (restore, bool, error) {
+	var r restore
+	err := s.db.QueryRowContext(ctx, `SELECT fork, change_number, title, intent, head, step FROM impl_restores WHERE item = ?`, n).
+		Scan(&r.fork, &r.change, &r.title, &r.intent, &r.head, &r.step)
+	if errors.Is(err, sql.ErrNoRows) {
+		return restore{}, false, nil
+	}
+	if err != nil {
+		return restore{}, false, fmt.Errorf("item %d: reading the restore of its fork: %w", n, err)
+	}
+	return r, true, nil
+}
+
+// beginRestore stores what the restore r of the fork of the item n
+// starts from, before anything is created.
+func (s *Service) beginRestore(ctx context.Context, n int64, r restore) error {
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO impl_restores (item, fork, change_number, title, intent, head) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT (item) DO NOTHING`, n, r.fork, r.change, r.title, r.intent, r.head)
+		return err
+	})
+}
+
+// setRestoreStep records step as the last step finished of the restore of
+// the fork of the item n.
+func (s *Service) setRestoreStep(ctx context.Context, n int64, step string) error {
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE impl_restores SET step = ? WHERE item = ?`, step, n)
+		return err
+	})
+}
+
+// endRestore forgets the restore of the fork of the item n: it is
+// finished.
+func (s *Service) endRestore(ctx context.Context, n int64) error {
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM impl_restores WHERE item = ?`, n)
+		return err
+	})
+}

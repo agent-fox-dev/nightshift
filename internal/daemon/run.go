@@ -98,8 +98,9 @@ type Env struct {
 	// walks its items through their states by hand.
 	NoPlanSteps bool
 	// NoImplSteps starts the daemon without the steps that implement and
-	// review an item, their start guard and the move to implementing of
-	// an item whose implementer started: a ready item stays ready until
+	// review an item, their start guard, the move to implementing of an
+	// item whose implementer started, and what keeps an item's fork alive
+	// and restores one that expired: a ready item stays ready until
 	// something else moves it, so that a test walks its items through
 	// their states by hand, with steps of its own.
 	NoImplSteps bool
@@ -190,6 +191,7 @@ func Run(args []string, env Env) int {
 	d.startInbox()
 	d.startHubWatch()
 	d.startImplementation()
+	d.startForkPass()
 	d.stopSessionsAtShutdown()
 	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
@@ -410,6 +412,21 @@ func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) error {
 // reads from the newest event of the daemon's start, so that none the
 // scheduler's first pass leads to is missed.
 func (d *Daemon) startImplementation() { d.runUntilShutdown("implementation", d.impl.Follow) }
+
+// startForkPass sets the lifetime of the running items' forks at once
+// and then every impl.ForkInterval, so that the hub removes no fork under
+// running work, until the shutdown step "forks" stops it. A daemon that
+// implements no item by itself keeps no fork alive either.
+func (d *Daemon) startForkPass() {
+	if d.env.NoImplSteps {
+		return
+	}
+	d.runUntilShutdown("forks", func(ctx context.Context) {
+		ticker := time.NewTicker(impl.ForkInterval)
+		defer ticker.Stop()
+		d.impl.KeepForks(ctx, ticker.C)
+	})
+}
 
 // startInbox runs the inbox's loop: at once the answers a stopped daemon
 // left are carried out and the reminders due written, then it goes on

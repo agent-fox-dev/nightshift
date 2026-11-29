@@ -129,6 +129,10 @@ func (keptPlans) Kept(context.Context, int64) (plan.Package, error) {
 	return plan.Package{Number: "12", Dir: packageDir}, nil
 }
 
+// RegisterPrepare takes the function a plan's answer is prepared with,
+// which no test of the review calls.
+func (keptPlans) RegisterPrepare(string, func(context.Context, int64) error) {}
+
 // fakeScheduler stands in for the scheduler: it records every session
 // asked for and answers each with the next scripted one, calling the
 // request's Accept before a session completes, as the session service

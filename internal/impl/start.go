@@ -49,6 +49,10 @@ func (s *Service) start(ctx context.Context, it item.Item) error {
 	if !s.hub.Available(hub.Worker) {
 		return nil
 	}
+	// A daemon that was stopped for longer than a fork lives finds it gone.
+	if err := s.RestoreFork(ctx, it.Number); err != nil {
+		return err
+	}
 	dir, err := s.packageDir(ctx, it)
 	if err != nil {
 		return err
@@ -86,8 +90,9 @@ func (s *Service) start(ctx context.Context, it item.Item) error {
 
 // Follow reads the event log from where it stood when the service was
 // made until ctx ends, and does what an event asks of this package: an
-// item whose implementer session started moves to implementing. A reader
-// the log dropped reads on from the last event it saw.
+// item whose implementer session started moves to implementing, and an
+// item whose decision was answered gets its fork back when it expired. A
+// reader the log dropped reads on from the last event it saw.
 func (s *Service) Follow(ctx context.Context) {
 	last := s.cursor
 	sub := s.sub
@@ -130,8 +135,14 @@ func (s *Service) Follow(ctx context.Context) {
 
 // handle does what the event ev asks of this package.
 func (s *Service) handle(ctx context.Context, ev event.Event) {
-	if ev.Type == "session.started" && s.moves.Load() {
+	if !s.moves.Load() {
+		return
+	}
+	switch ev.Type {
+	case "session.started":
 		s.sessionStarted(ctx, ev)
+	case "decision.answered":
+		s.decisionAnswered(ctx, ev)
 	}
 }
 

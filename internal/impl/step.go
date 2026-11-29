@@ -187,7 +187,3 @@ func (s *Service) evaluated(ctx context.Context, n int64, ch hub.Change) (bool, 
 	v, err := s.version(ctx, n, ch.Number, ch.Version)
 	return v.evaluated, err
 }
-
-// RestoreFork replaces the fork of the item n when the hub no longer has
-// it. Until a fork's lifetime is watched, every fork is taken as there.
-func (s *Service) RestoreFork(context.Context, int64) error { return nil }

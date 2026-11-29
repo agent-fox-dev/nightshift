@@ -74,6 +74,20 @@ func (c *Client) Sync(ctx context.Context, slug string) (SyncResult, error) {
 	return res, nil
 }
 
+// SetForkTTL sets the lifetime of the task fork to ttl, a whole number
+// and m, h or d such as 7d, counted from now, with the worker credential.
+// The hub refuses a repository workspace with 400 invalid_request, and
+// answers 404 for a fork it has removed.
+func (c *Client) SetForkTTL(ctx context.Context, fork, ttl string) error {
+	body := struct {
+		TTL string `json:"ttl"`
+	}{ttl}
+	if err := c.sendJSON(ctx, http.MethodPatch, workspacePath(fork), body, nil); err != nil {
+		return fmt.Errorf("setting the lifetime of the fork %s: %w", fork, err)
+	}
+	return nil
+}
+
 // call sends a request without a body for path with the worker credential
 // and decodes the answer into v.
 func (c *Client) call(ctx context.Context, method, path string, v any) error {

@@ -46,10 +46,13 @@ type Scheduler interface {
 	OnResume(fn func(ctx context.Context, it item.Item) error)
 }
 
-// Plans is what the service reads of the items' plans: the package text
-// kept for an item, whose directory is the item's package.
+// Plans is what the service asks of the items' plans: the package text
+// kept for an item, whose directory is the item's package, and a call
+// before the answer to a plan's decision is carried out, in which a fork
+// that expired while the item waited is restored.
 type Plans interface {
 	Kept(ctx context.Context, n int64) (plan.Package, error)
+	RegisterPrepare(name string, fn func(ctx context.Context, n int64) error)
 }
 
 // Config is what a Service works with.
@@ -133,6 +136,11 @@ type Service struct {
 	sending  sync.Mutex
 	blocking sync.Mutex
 
+	// restoring guards restores, the lock of each item's restore of its
+	// fork.
+	restoring sync.Mutex
+	restores  map[int64]*sync.Mutex
+
 	// guard makes the dependency guard's reads of the hub run one at a
 	// time and guards branches.
 	guard    sync.Mutex
@@ -147,6 +155,7 @@ func New(c Config) *Service {
 		runner: c.Runner, readFile: c.ReadFile, dir: c.SessionsDir, timeout: c.GateTimeout,
 		cursor: c.Log.Newest(), branches: map[string]*branchState{},
 		handlers: map[answerKey]inbox.Handler{}, followers: map[string]Follower{},
+		restores: map[int64]*sync.Mutex{},
 	}
 	s.sub = c.Log.SubscribeNow()
 	s.evaluate, s.gate, s.report = s.evaluation, s.gating, s.reporting
@@ -161,10 +170,13 @@ func New(c Config) *Service {
 }
 
 // RegisterSteps registers the service's step of the states ready and
-// implementing and its start guard with the scheduler, and makes the follower move an item to
-// implementing when its implementer starts. Without it the service does
+// implementing and its start guard with the scheduler and the restore of
+// an item's fork with the plan service, and makes the follower move an
+// item to implementing when its implementer starts and restore the fork
+// of an item whose decision was answered. Without it the service does
 // nothing by itself.
 func (s *Service) RegisterSteps() {
+	s.plans.RegisterPrepare(PrepareName, s.RestoreFork)
 	s.sessions.RegisterGuard(GuardName, s.DependencyGuard)
 	s.sessions.RegisterStep(item.StateReady, s.Step)
 	s.sessions.RegisterStep(item.StateImplementing, s.Step)

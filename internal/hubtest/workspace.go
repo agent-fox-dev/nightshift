@@ -3,10 +3,19 @@ package hubtest
 import (
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
+
+// RouteSetWorkspace is the route that sets a task fork's lifetime, which
+// SetError scripts too.
+const RouteSetWorkspace = "PATCH /api/v1/workspaces/{slug}"
+
+// lifetime is the form of a fork's lifetime: a whole number and m, h or
+// d.
+var lifetime = regexp.MustCompile(`^[1-9][0-9]*[mhd]$`)
 
 // Workspace is a workspace the hub holds, with what its routes answer.
 // AddWorkspace fills the empty members with their defaults.
@@ -27,6 +36,8 @@ type Workspace struct {
 	AutoChange bool
 	// Purpose is the purpose a fork was created with.
 	Purpose string
+	// TTL is the lifetime a fork was last given, empty until one was set.
+	TTL string
 	// DefaultBranch is "main" when empty, the branch of the repository.
 	DefaultBranch string
 	// SyncDisabled turns the setting sync_enabled off; a sync then answers
@@ -233,4 +244,34 @@ func (h *Hub) syncWorkspace(w http.ResponseWriter, r *http.Request) {
 	body := h.workspaceObject(ws, access)
 	body["branches"] = branches
 	h.answer(w, r, http.StatusOK, "", body)
+}
+
+// setWorkspace sets the lifetime of a task fork, from now; a repository
+// workspace has none.
+func (h *Hub) setWorkspace(w http.ResponseWriter, r *http.Request) {
+	ws, access, ok := h.readableWorkspace(w, r, "workspaces:write")
+	if !ok || h.scripted(w, r, RouteSetWorkspace) {
+		return
+	}
+	var body struct {
+		TTL *string `json:"ttl"`
+	}
+	if !h.decode(w, r, &body) {
+		return
+	}
+	switch {
+	case ws.Kind != "fork":
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "a repository workspace has no lifetime")
+		return
+	case body.TTL == nil || !lifetime.MatchString(*body.TTL):
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "ttl must be a whole number and m, h or d")
+		return
+	}
+	h.mu.Lock()
+	if stored, held := h.workspaces[ws.Slug]; held {
+		stored.TTL = *body.TTL
+	}
+	h.mu.Unlock()
+	ws.TTL = *body.TTL
+	h.answer(w, r, http.StatusOK, "", h.workspaceObject(ws, access))
 }
