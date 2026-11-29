@@ -30,6 +30,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/land"
+	"github.com/agent-fox-dev/nightshift/internal/note"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/publish"
@@ -204,6 +205,7 @@ func Run(args []string, env Env) int {
 	d.startInbox()
 	d.startHubWatch()
 	d.startImplementation()
+	d.startNotes()
 	d.startForkPass()
 	d.startLandPass()
 	d.startSyncTries(context.Background())
@@ -359,6 +361,7 @@ func (d *Daemon) open() error {
 		st.Close()
 		return fmt.Errorf("publishing: %w", err)
 	}
+	d.wireNotes(st, log)
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -504,6 +507,25 @@ func (d *Daemon) wirePublishing(st *store.Store, log *event.Log) error {
 	}
 	return nil
 }
+
+// wireNotes builds the service that keeps the notes a person gives an
+// item and hands each to the planner or the implementer, over the
+// services that plan, implement and land an item, and registers its
+// route. It is there with or without the steps: a note is kept and
+// handed over whatever runs the item's next session.
+func (d *Daemon) wireNotes(st *store.Store, log *event.Log) {
+	d.notes = note.New(note.Config{
+		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Hub: d.hub,
+		Planner: d.plans, Implementer: d.impl, Lander: d.land, Clock: d.clock(), Logger: d.stderr,
+	})
+	d.notes.Mount(d.api)
+}
+
+// startNotes runs the reader of the event log through which the notes
+// learn which session they reached, until the shutdown step "notes" stops
+// it, before the store closes. It reads from the newest event of the
+// daemon's start.
+func (d *Daemon) startNotes() { d.runUntilShutdown("notes", d.notes.Follow) }
 
 // startImplementation runs the reader of the event log through which the
 // implementation learns that an item's implementer started, until the
@@ -720,6 +742,7 @@ type Daemon struct {
 	impl       *impl.Service
 	review     *review.Service
 	land       *land.Service
+	notes      *note.Service
 	health     *health.Service
 	publish    *publish.Service
 	notifier   *notify.Notifier
@@ -790,6 +813,9 @@ func (d *Daemon) Review() *review.Service { return d.review }
 // landing policy; the packages built after it add their conditions and
 // land changes of their own through it.
 func (d *Daemon) Land() *land.Service { return d.land }
+
+// Notes is the service that keeps the notes a person gives an item.
+func (d *Daemon) Notes() *note.Service { return d.notes }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

@@ -3,11 +3,181 @@
   "spec_id": "09",
   "spec_name": "notes_and_take_over",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-29T14:40:32Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_HandsTheNoteToThePackageThatRunsTheItemsNextSession",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/note:TestNoteRoute_KeepsTheNoteOfASpecItemForItsImplementation",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/note:TestNoteRoute_KeepsNothingOfANoteWhoseHandOverFailed",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemNote_PrintsTheNoteOrTheRefusal/the_note",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemNote_PrintsTheNoteOrTheRefusal/the_note_with_--json",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_RefusesWhatItCannotTake",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemNote_RefusesAWrongCommandLine",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_RefusesANoteToAnItemThatHasLanded",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemNote_PrintsTheNoteOrTheRefusal/a_note_to_an_item_that_has_landed",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/note:TestPending_AnswersTheUndeliveredNotesOfTheItemInTheirOrder",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/note:TestDelivery_MarksTheNotesACompletedImplementerSessionWasGiven",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/note:TestDelivery_MarksThePlannersNotesOnceNoneOfItsFindingsWaits",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/plan:TestPendingFindings_CountsThePersonsFindingsNoRevisionWasGivenYet",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,

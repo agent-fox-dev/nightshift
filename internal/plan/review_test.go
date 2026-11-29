@@ -372,6 +372,43 @@ func TestAddFinding_TakesAFindingForAPlanThatIsDueAtWorkOrBeforeThePerson(t *tes
 	}
 }
 
+func TestPendingFindings_CountsThePersonsFindingsNoRevisionWasGivenYet(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	it, _ := f.reviewing(t, item.KindDefect)
+	pending := func(n int64) int {
+		t.Helper()
+		count, err := f.svc.PendingFindings(ctx, n)
+		if err != nil {
+			t.Fatalf("PendingFindings(%d): %v", n, err)
+		}
+		return count
+	}
+	if got := pending(it.Number); got != 0 {
+		t.Errorf("before a finding of the person PendingFindings = %d, want 0", got)
+	}
+	for _, text := range []string{"n1", "n2"} {
+		if err := f.svc.AddFinding(ctx, it.Number, text); err != nil {
+			t.Fatalf("AddFinding(%q) = %v", text, err)
+		}
+	}
+	if got := pending(it.Number); got != 2 {
+		t.Errorf("after two findings of the person PendingFindings = %d, want 2", got)
+	}
+	f.thenReview(session.VerdictAgree)
+	f.thenRevision(t, it.Number, nil, reply("p1", "changed", "done"), reply("p2", "changed", "done"))
+
+	f.steps(t, it.Number, 2)
+
+	if got := pending(it.Number); got != 0 {
+		t.Errorf("after the revision that was given them PendingFindings = %d, want 0", got)
+	}
+	if got := pending(999); got != 0 {
+		t.Errorf("for an item with no plan PendingFindings = %d, want 0", got)
+	}
+}
+
 func TestStepPlanning_ShowsALaterReviewEveryEarlierFindingWithItsReply(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

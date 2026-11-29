@@ -1,0 +1,446 @@
+// Package note keeps the notes a person gives a running item and hands
+// each one, as a finding of the person, to the package that runs the
+// item's next session: the planner or the implementer, which queue it for
+// that session (ADR 11). A note interrupts no session, and it is pending
+// until a completed session was given it.
+package note
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/impl"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/plan"
+	"github.com/agent-fox-dev/nightshift/internal/store"
+)
+
+// MaxText is the longest text of a note, in Unicode code points.
+const MaxText = item.MaxText
+
+// The kinds of the thread entries the service writes.
+const (
+	EntryNote      = "note"
+	EntryDelivered = "note_delivered"
+)
+
+// Whom a note was handed to; a note nobody holds yet has neither.
+const (
+	ToPlanner     = "planner"
+	ToImplementer = "implementer"
+)
+
+var (
+	// ErrInvalid is a text outside the bounds of a note.
+	ErrInvalid = errors.New("invalid")
+	// ErrLanded is a note to an item that has landed or ended: what it
+	// says goes into a new item.
+	ErrLanded = errors.New("landed")
+	// ErrConflict is a note to an item in a state that takes none yet.
+	ErrConflict = errors.New("conflict")
+)
+
+// failure is an error of the service: its message, and one of the errors
+// above as what it is.
+type failure struct {
+	is      error
+	message string
+}
+
+func (e *failure) Error() string { return e.message }
+func (e *failure) Unwrap() error { return e.is }
+
+// Planner is what the service asks of the planning: to take a note as a
+// finding of the person for the plan's next revision, and how many such
+// findings no revision was given yet.
+type Planner interface {
+	AddFinding(ctx context.Context, n int64, text string) error
+	PendingFindings(ctx context.Context, n int64) (int, error)
+}
+
+// Implementer is what the service asks of the implementation: to take a
+// note as a finding of a rework, and the findings an accepted rework was
+// given.
+type Implementer interface {
+	Rework(ctx context.Context, n int64, findings []impl.Finding) error
+	History(ctx context.Context, n int64) ([]impl.Answered, error)
+}
+
+// Lander is what the service asks of the landing: to withdraw a landing
+// that has not happened.
+type Lander interface {
+	Withdraw(ctx context.Context, n int64, summary string) error
+}
+
+// Hub is the hub's availability, which tells a failed hand-over the hub
+// is missing for from one that failed otherwise.
+type Hub interface {
+	Available(hub.Credential) bool
+}
+
+// Config is what New builds the service over.
+type Config struct {
+	Store       *store.Store
+	Log         *event.Log
+	Items       *item.Service
+	Inbox       *inbox.Inbox
+	Hub         Hub
+	Planner     Planner
+	Implementer Implementer
+	Lander      Lander
+	// Clock is the time of a note and of its delivery; nil is time.Now.
+	Clock func() time.Time
+	// Logger takes what the follower of the event log could not do;
+	// nil is io.Discard.
+	Logger io.Writer
+}
+
+// Note is a note of an item: its id, the text as the person gave it and
+// when, and the session it reached, nil while it is pending.
+type Note struct {
+	ID        int64
+	Item      int64
+	Text      string
+	Time      time.Time
+	Delivered *Delivery
+}
+
+// Delivery is the completed session a note was given, and when that was
+// found out.
+type Delivery struct {
+	Session string
+	Time    time.Time
+}
+
+// Service is the notes kept in a store. Its methods are safe for
+// concurrent use.
+type Service struct {
+	db          *sql.DB
+	log         *event.Log
+	items       *item.Service
+	inbox       *inbox.Inbox
+	hub         Hub
+	planner     Planner
+	implementer Implementer
+	lander      Lander
+	clock       func() time.Time
+	logger      io.Writer
+
+	// cursor and sub are where the follower starts: the newest event when
+	// the service was made.
+	cursor int64
+	sub    *event.Subscription
+
+	// locks hold one item's notes still while one is added or handed.
+	mu    sync.Mutex
+	locks map[int64]*sync.Mutex
+}
+
+// New returns the service kept in c.Store, and has the notes an item
+// keeps for nobody handed to its implementer when it becomes ready.
+func New(c Config) *Service {
+	s := &Service{
+		db: c.Store.DB(), log: c.Log, items: c.Items, inbox: c.Inbox, hub: c.Hub,
+		planner: c.Planner, implementer: c.Implementer, lander: c.Lander, clock: c.Clock, logger: c.Logger,
+		cursor: c.Log.Newest(), locks: map[int64]*sync.Mutex{},
+	}
+	s.sub = c.Log.SubscribeNow()
+	if s.clock == nil {
+		s.clock = time.Now
+	}
+	if s.logger == nil {
+		s.logger = io.Discard
+	}
+	c.Items.OnChange(s.changed)
+	return s
+}
+
+// lock takes the lock of the item n and returns its release.
+func (s *Service) lock(n int64) func() {
+	s.mu.Lock()
+	l := s.locks[n]
+	if l == nil {
+		l = &sync.Mutex{}
+		s.locks[n] = l
+	}
+	s.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+// Add stores text as a note of the item n with the next id and the
+// clock's time, hands it over as a finding of the person and appends it
+// to the item's thread as an entry of kind note, which does not mark the
+// thread unread. An item in new or planning has it handed to the planner,
+// one in ready, implementing or reviewing to the implementer as the
+// finding note-<id>; a note the planner takes no finding for, as for an
+// item of kind spec, is kept for nobody until the item is ready. It ends
+// no session and closes no decision.
+//
+// A text of 0 or more than MaxText code points is ErrInvalid, an unknown
+// item the item service's ErrNotFound, an item that is verifying,
+// publishing, done or abandoned ErrLanded; each stores nothing. A
+// hand-over that fails otherwise removes the note and returns its error.
+func (s *Service) Add(ctx context.Context, n int64, text string) (Note, error) {
+	if count := utf8.RuneCountInString(text); count < 1 || count > MaxText {
+		return Note{}, &failure{is: ErrInvalid, message: "text must be 1 to 20,000 characters"}
+	}
+	defer s.lock(n)()
+	it, err := s.items.Get(ctx, n)
+	if err != nil {
+		return Note{}, err
+	}
+	var to string
+	switch it.State {
+	case item.StateVerifying, item.StatePublishing, item.StateDone, item.StateAbandoned:
+		return Note{}, &failure{is: ErrLanded, message: fmt.Sprintf("item %d has landed; create a new item", n)}
+	case item.StateNew, item.StatePlanning:
+		to = ToPlanner
+	case item.StateReady, item.StateImplementing, item.StateReviewing:
+		to = ToImplementer
+	default:
+		return Note{}, &failure{is: ErrConflict, message: fmt.Sprintf("item %d is %s and takes no note", n, it.State)}
+	}
+	nt := Note{Item: n, Text: text, Time: s.clock().UTC()}
+	if nt.ID, err = s.insert(ctx, nt); err != nil {
+		return Note{}, err
+	}
+	handed, err := s.hand(ctx, nt, to)
+	if err != nil {
+		if _, rerr := s.db.ExecContext(context.WithoutCancel(ctx), `DELETE FROM notes WHERE id = ?`, nt.ID); rerr != nil {
+			fmt.Fprintf(s.logger, "item %d: removing note %d after its hand-over failed: %v\n", n, nt.ID, rerr)
+		}
+		return Note{}, err
+	}
+	err = s.log.Tx(ctx, func(tx *event.Tx) error {
+		if handed != "" {
+			if _, err := tx.ExecContext(tx.Context(), `UPDATE notes SET handed_to = ? WHERE id = ?`, handed, nt.ID); err != nil {
+				return err
+			}
+		}
+		_, err := s.inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: EntryNote, Text: text})
+		return err
+	})
+	if err != nil {
+		return Note{}, fmt.Errorf("item %d: keeping note %d: %w", n, nt.ID, err)
+	}
+	return nt, nil
+}
+
+// insert stores nt, pending and held by nobody, and returns its id.
+func (s *Service) insert(ctx context.Context, nt Note) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO notes (item, text, time) VALUES (?, ?, ?)`, nt.Item, nt.Text, nt.Time.UnixNano())
+	if err != nil {
+		return 0, fmt.Errorf("item %d: storing a note: %w", nt.Item, err)
+	}
+	return res.LastInsertId()
+}
+
+// hand hands the note nt to the package to and returns whom it was
+// handed to: nobody for a note the planner takes no finding for.
+func (s *Service) hand(ctx context.Context, nt Note, to string) (string, error) {
+	if to == ToPlanner {
+		err := s.planner.AddFinding(ctx, nt.Item, nt.Text)
+		if errors.Is(err, plan.ErrNotPlanning) {
+			return "", nil
+		}
+		return ToPlanner, err
+	}
+	return ToImplementer, s.implementer.Rework(ctx, nt.Item, []impl.Finding{finding(nt)})
+}
+
+// finding is the note nt as a finding of the person for a rework.
+func finding(nt Note) impl.Finding {
+	return impl.Finding{ID: findingID(nt.ID), Source: impl.SourcePerson, Text: nt.Text}
+}
+
+// findingID is the id of the finding of the note id.
+func findingID(id int64) string { return "note-" + strconv.FormatInt(id, 10) }
+
+// changed hands the notes nobody holds of an item that became ready to
+// its implementer, in their order: they were given while the planner took
+// no finding for the item.
+func (s *Service) changed(ctx context.Context, _, after item.Item) error {
+	if after.State != item.StateReady {
+		return nil
+	}
+	defer s.lock(after.Number)()
+	rows, err := s.rows(ctx, after.Number, `AND handed_to = ''`)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	findings := make([]impl.Finding, 0, len(rows))
+	for _, r := range rows {
+		findings = append(findings, finding(r.Note))
+	}
+	if err := s.implementer.Rework(ctx, after.Number, findings); err != nil {
+		return fmt.Errorf("item %d: handing its notes to the implementer: %w", after.Number, err)
+	}
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		for _, r := range rows {
+			if _, err := tx.ExecContext(tx.Context(), `UPDATE notes SET handed_to = ? WHERE id = ? AND handed_to = ''`,
+				ToImplementer, r.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// row is a pending note as stored, with whom it was handed to and the
+// planner session that carries it.
+type row struct {
+	Note
+	handedTo, carrier string
+}
+
+// rows is the pending notes of the item n in ascending order of id, those
+// the condition where, which follows the item's, selects.
+func (s *Service) rows(ctx context.Context, n int64, where string) ([]row, error) {
+	q, err := s.db.QueryContext(ctx, `SELECT id, text, time, handed_to, carrier FROM notes
+		WHERE item = ? AND delivered_session = '' `+where+` ORDER BY id`, n)
+	if err != nil {
+		return nil, fmt.Errorf("item %d: reading its notes: %w", n, err)
+	}
+	defer q.Close()
+	var out []row
+	for q.Next() {
+		r := row{Note: Note{Item: n}}
+		var at int64
+		if err := q.Scan(&r.ID, &r.Text, &at, &r.handedTo, &r.carrier); err != nil {
+			return nil, err
+		}
+		r.Time = time.Unix(0, at).UTC()
+		out = append(out, r)
+	}
+	return out, q.Err()
+}
+
+// Pending is the notes of the item n no completed session was given, in
+// ascending order of id, which is the order they were given in; none for
+// an unknown item.
+func (s *Service) Pending(ctx context.Context, n int64) ([]Note, error) {
+	rows, err := s.rows(ctx, n, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Note, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.Note)
+	}
+	return out, nil
+}
+
+// Notes is every note of the item n, delivered or not, in ascending
+// order of id.
+func (s *Service) Notes(ctx context.Context, n int64) ([]Note, error) {
+	q, err := s.db.QueryContext(ctx, `SELECT id, text, time, delivered_session, delivered_time FROM notes
+		WHERE item = ? ORDER BY id`, n)
+	if err != nil {
+		return nil, fmt.Errorf("item %d: reading its notes: %w", n, err)
+	}
+	defer q.Close()
+	var out []Note
+	for q.Next() {
+		nt := Note{Item: n}
+		var at, deliveredAt int64
+		var session string
+		if err := q.Scan(&nt.ID, &nt.Text, &at, &session, &deliveredAt); err != nil {
+			return nil, err
+		}
+		nt.Time = time.Unix(0, at).UTC()
+		if session != "" {
+			nt.Delivered = &Delivery{Session: session, Time: time.Unix(0, deliveredAt).UTC()}
+		}
+		out = append(out, nt)
+	}
+	return out, q.Err()
+}
+
+// MarkDelivered marks every pending note of the item n whose id is at
+// most through as delivered to session at the clock's time, and appends
+// to the item's thread one entry of kind note_delivered naming them and
+// the session, which does not mark the thread unread, in one
+// transaction. With no note to mark, as for a through of 0, an item with
+// nothing pending or a second call, it writes nothing.
+func (s *Service) MarkDelivered(ctx context.Context, n, through int64, session string) error {
+	if through < 1 {
+		return nil
+	}
+	pending, err := s.rows(ctx, n, "")
+	if err != nil || len(pending) == 0 || pending[0].ID > through {
+		return err
+	}
+	it, err := s.items.Get(ctx, n)
+	if err != nil {
+		return err
+	}
+	now := s.clock().UTC()
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		q, err := tx.QueryContext(tx.Context(), `SELECT id FROM notes WHERE item = ? AND delivered_session = '' AND id <= ? ORDER BY id`,
+			n, through)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for q.Next() {
+			var id int64
+			if err := q.Scan(&id); err != nil {
+				q.Close()
+				return err
+			}
+			ids = append(ids, strconv.FormatInt(id, 10))
+		}
+		q.Close()
+		if err := q.Err(); err != nil || len(ids) == 0 {
+			return err
+		}
+		if _, err := tx.ExecContext(tx.Context(), `UPDATE notes SET delivered_session = ?, delivered_time = ?
+			WHERE item = ? AND delivered_session = '' AND id <= ?`, session, now.UnixNano(), n, through); err != nil {
+			return err
+		}
+		text := fmt.Sprintf("note %s given to session %s", strings.Join(ids, ", "), session)
+		_, err = s.inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: EntryDelivered, Text: text})
+		return err
+	})
+}
+
+// Findings is the findings source over the notes of the service: the
+// notes no completed session was given, and their delivery.
+type Findings struct{ s *Service }
+
+// Source is the findings source over the service's notes.
+func (s *Service) Source() Findings { return Findings{s} }
+
+// Pending is the texts of the pending notes of the item n, in the order
+// they were given, and the id of the last of them, 0 for none.
+func (f Findings) Pending(ctx context.Context, n int64) ([]string, int64, error) {
+	notes, err := f.s.Pending(ctx, n)
+	if err != nil {
+		return nil, 0, err
+	}
+	texts := make([]string, 0, len(notes))
+	var through int64
+	for _, nt := range notes {
+		texts = append(texts, nt.Text)
+		through = nt.ID
+	}
+	return texts, through, nil
+}
+
+// Delivered marks the pending notes of the item n up to through as given
+// to session, as MarkDelivered does.
+func (f Findings) Delivered(ctx context.Context, n, through int64, session string) error {
+	return f.s.MarkDelivered(ctx, n, through, session)
+}

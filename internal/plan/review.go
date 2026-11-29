@@ -358,3 +358,11 @@ func (s *Service) AddFinding(ctx context.Context, n int64, text string) error {
 	})
 	return err
 }
+
+// PendingFindings is the number of the findings of the person of the
+// item n that no revision of its plan was given yet: every pending
+// finding is the person's. An item with no plan has none.
+func (s *Service) PendingFindings(ctx context.Context, n int64) (int, error) {
+	p, err := s.Get(ctx, n)
+	return len(p.Pending), err
+}
