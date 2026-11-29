@@ -200,11 +200,13 @@ func Run(args []string, env Env) int {
 	d.pruneStreams(context.Background())
 	d.removeStrayClones(context.Background())
 	d.recoverSessions(context.Background())
+	d.recoverTips(context.Background())
 	d.startInbox()
 	d.startHubWatch()
 	d.startImplementation()
 	d.startForkPass()
 	d.startLandPass()
+	d.startSyncTries(context.Background())
 	d.stopSessionsAtShutdown()
 	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
@@ -479,28 +481,26 @@ func (d *Daemon) wireHealth(st *store.Store, log *event.Log) error {
 
 // wirePublishing builds the service that pushes a workspace's default
 // branch to origin once what landed on it is verified, over the services
-// that verify and land an item, and registers its decision and its step.
+// that verify and land an item, and registers its decision, the function
+// the landing hands the result of every sync to, and its step.
 func (d *Daemon) wirePublishing(st *store.Store) error {
 	d.publish = publish.New(publish.Config{
 		Store: st, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Changes: d.changes, Sessions: d.sessions,
-		Health: noTips{}, Land: d.land, Hub: d.hub, Notifier: d.notifier, Now: d.clock(),
+		Health: d.health, Land: d.land, Hub: d.hub, Notifier: d.notifier, Now: d.clock(),
 	})
 	// The decision origin is there with or without the step: the inbox
 	// serves one a stopped daemon left.
 	if err := d.publish.RegisterDecisions(); err != nil {
 		return err
 	}
+	// Every sync before a landing is handed to the service, which decides
+	// whether the landing goes on, with or without the steps.
+	d.land.OnSyncResult(d.publish.HandleSync)
 	if !d.env.NoPublishSteps {
 		d.sched.RegisterStep(item.StatePublishing, d.publish.PublishStep)
 	}
 	return nil
 }
-
-// noTips is the answer to whether a tip a sync brought in awaits its
-// health command while nothing records such a tip: none does.
-type noTips struct{}
-
-func (noTips) TipPending(context.Context, string) (bool, error) { return false, nil }
 
 // startImplementation runs the reader of the event log through which the
 // implementation learns that an item's implementer started, until the
@@ -550,6 +550,28 @@ func (d *Daemon) recoverSessions(ctx context.Context) {
 	if err := d.sessions.Recover(ctx); err != nil {
 		fmt.Fprintf(d.stderr, "sessions: %v\n", err)
 	}
+}
+
+// recoverTips runs the health command, before the landing and the
+// scheduler start, on every tip a sync brought in that a stopped daemon
+// left awaiting it; a failure is reported and the daemon goes on, since
+// the tip stays pending, which holds the pushes, and the next sync of its
+// workspace runs it again.
+func (d *Daemon) recoverTips(ctx context.Context) {
+	if err := d.health.Recover(ctx); err != nil {
+		fmt.Fprintf(d.stderr, "health: %v\n", err)
+	}
+}
+
+// startSyncTries begins the tries of the syncs a stopped daemon left
+// counted, and registers the shutdown step "syncs", which stops every try
+// before the store closes; the counts stay in the store for the next
+// start. A failure to read them is reported and the daemon goes on.
+func (d *Daemon) startSyncTries(ctx context.Context) {
+	if err := d.publish.ResumeSyncs(ctx); err != nil {
+		fmt.Fprintf(d.stderr, "publishing: %v\n", err)
+	}
+	d.OnShutdown("syncs", d.publish.StopSyncs)
 }
 
 // stopSessionsAtShutdown registers the shutdown step "sessions", before

@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
+	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/health"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
@@ -49,12 +51,64 @@ func (c *testClock) set(at time.Time) {
 }
 
 // fakeWorkspaces stands in for the workspace service: every workspace is
-// in the state it was last set to, green at first, and every SetState is
-// recorded.
+// in the state it was last set to, green at first, and every SetState and
+// RunHealth is recorded. RunHealth answers as the test scripted it; while
+// block is set it tells started that it runs and waits for a result on
+// block or for the end of its context.
 type fakeWorkspaces struct {
-	mu     sync.Mutex
-	states map[string]workspace.State
-	sets   []workspace.State
+	mu      sync.Mutex
+	states  map[string]workspace.State
+	sets    []workspace.State
+	runs    []healthCall
+	result  command.Result
+	block   chan command.Result
+	started chan struct{}
+}
+
+// healthCall is one call of RunHealth.
+type healthCall struct {
+	Slug, Commit string
+	Tail         int
+}
+
+// answer makes every later RunHealth answer res at once.
+func (w *fakeWorkspaces) answer(res command.Result) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.result, w.block, w.started = res, nil, nil
+}
+
+// hang makes every later RunHealth wait for its result, and returns the
+// channel it says it runs on and the one it takes its result from.
+func (w *fakeWorkspaces) hang() (started <-chan struct{}, release chan<- command.Result) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.block, w.started = make(chan command.Result, 1), make(chan struct{}, 1)
+	return w.started, w.block
+}
+
+// health is every RunHealth call, in order.
+func (w *fakeWorkspaces) health() []healthCall {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.runs)
+}
+
+func (w *fakeWorkspaces) RunHealth(ctx context.Context, slug, commit string, tailLines int) (command.Result, error) {
+	w.mu.Lock()
+	w.runs = append(w.runs, healthCall{slug, commit, tailLines})
+	res, block, started := w.result, w.block, w.started
+	w.mu.Unlock()
+	if block == nil {
+		return res, nil
+	}
+	started <- struct{}{}
+	select {
+	case res := <-block:
+		return res, nil
+	case <-ctx.Done():
+		return command.Result{}, ctx.Err()
+	}
 }
 
 // set gives the workspace slug the state st without recording a call.
@@ -117,10 +171,31 @@ func (c *fakeChanges) Get(_ context.Context, n int64) (change.Record, error) {
 }
 
 // fakeHealth stands in for the health service: a workspace has a tip
-// pending while the test says so.
+// pending while the test says so, and every VerifyTip is recorded and
+// passes.
 type fakeHealth struct {
-	mu      sync.Mutex
-	pending map[string]bool
+	mu       sync.Mutex
+	pending  map[string]bool
+	verifies []string
+}
+
+// verified is "<slug> <commit>" of every VerifyTip call, in order.
+func (h *fakeHealth) verified() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.verifies)
+}
+
+func (h *fakeHealth) PendingTip(ctx context.Context, slug string) (string, bool, error) {
+	pending, err := h.TipPending(ctx, slug)
+	return "", pending, err
+}
+
+func (h *fakeHealth) VerifyTip(_ context.Context, slug, commit string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.verifies = append(h.verifies, slug+" "+commit)
+	return nil
 }
 
 func (h *fakeHealth) set(slug string, pending bool) {
@@ -133,6 +208,70 @@ func (h *fakeHealth) TipPending(_ context.Context, slug string) (bool, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.pending[slug], nil
+}
+
+// fakeTimers stands in for time.AfterFunc: a timer fires when the test
+// fires it.
+type fakeTimers struct {
+	mu     sync.Mutex
+	timers []*fakeTimer
+}
+
+// fakeTimer is one timer of fakeTimers.
+type fakeTimer struct {
+	timers         *fakeTimers
+	d              time.Duration
+	f              func()
+	stopped, fired bool
+}
+
+func (ts *fakeTimers) AfterFunc(d time.Duration, f func()) publish.Timer {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	t := &fakeTimer{timers: ts, d: d, f: f}
+	ts.timers = append(ts.timers, t)
+	return t
+}
+
+func (t *fakeTimer) Stop() bool {
+	t.timers.mu.Lock()
+	defer t.timers.mu.Unlock()
+	was := !t.stopped && !t.fired
+	t.stopped = true
+	return was
+}
+
+// pending is the duration of every timer neither stopped nor fired.
+func (ts *fakeTimers) pending() []time.Duration {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	var out []time.Duration
+	for _, t := range ts.timers {
+		if !t.stopped && !t.fired {
+			out = append(out, t.d)
+		}
+	}
+	return out
+}
+
+// fire runs the function of the one timer neither stopped nor fired, in
+// the test's goroutine, as its time had come.
+func (ts *fakeTimers) fire(t *testing.T) {
+	t.Helper()
+	ts.mu.Lock()
+	var due []*fakeTimer
+	for _, tm := range ts.timers {
+		if !tm.stopped && !tm.fired {
+			due = append(due, tm)
+		}
+	}
+	if len(due) != 1 {
+		ts.mu.Unlock()
+		t.Fatalf("%d timers are pending, want 1", len(due))
+	}
+	due[0].fired = true
+	ts.mu.Unlock()
+	due[0].f()
 }
 
 // fakeNotifier records the events it is given.
@@ -158,7 +297,9 @@ func (n *fakeNotifier) told() []notify.Event {
 // real item service, inbox and session table, the hub client against a
 // fake hub that holds the workspace demo, the real landing's sync, and
 // stand-ins for the workspace service, the change service, the health
-// service's pending tips and the notifier, with a clock the test moves.
+// service's pending tips and the notifier, with a clock the test moves and
+// timers it fires. With real health, the health service is the real one
+// over the same store and stand-ins (tips).
 type fixture struct {
 	hub      *hubtest.Hub
 	client   *hub.Client
@@ -175,6 +316,9 @@ type fixture struct {
 	health   *fakeHealth
 	notifier *fakeNotifier
 	clock    *testClock
+	timers   *fakeTimers
+	real     bool
+	tips     *health.Service
 	svc      *publish.Service
 }
 
@@ -182,12 +326,24 @@ type fixture struct {
 // given.
 func newFixture(t *testing.T, cfg ...func(*publish.Config)) *fixture {
 	t.Helper()
+	return build(t, false, cfg...)
+}
+
+// newHealthFixture is a fixture with the real health service.
+func newHealthFixture(t *testing.T) *fixture {
+	t.Helper()
+	return build(t, true)
+}
+
+// build is a fixture, with the real health service when real is set.
+func build(t *testing.T, real bool, cfg ...func(*publish.Config)) *fixture {
+	t.Helper()
 	h := hubtest.New(t)
 	f := &fixture{
 		hub: h, repo: h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"}), path: storetest.Path(t),
 		ws: &fakeWorkspaces{states: map[string]workspace.State{}}, changes: &fakeChanges{records: map[int64]change.Record{}},
 		health: &fakeHealth{pending: map[string]bool{}}, notifier: &fakeNotifier{}, clock: &testClock{now: t0},
-		cfg: func(*publish.Config) {},
+		timers: &fakeTimers{}, real: real, cfg: func(*publish.Config) {},
 	}
 	if len(cfg) > 0 {
 		f.cfg = cfg[0]
@@ -216,10 +372,19 @@ func (f *fixture) open(t *testing.T) {
 	ws := impltest.Registered{"demo"}
 	f.inbox = inbox.New(st, log, f.clock.Now, ws)
 	f.items = item.New(st, f.inbox, log, ws, f.clock.Now, io.Discard)
+	landing := land.New(land.Config{Hub: f.client})
 	cfg := publish.Config{
 		Store: st, Items: f.items, Inbox: f.inbox, Workspaces: f.ws, Changes: f.changes,
 		Sessions: session.NewService(session.Deps{Store: st}), Health: f.health,
-		Land: land.New(land.Config{Hub: f.client}), Hub: f.client, Notifier: f.notifier, Now: f.clock.Now,
+		Land: landing, Hub: f.client, Notifier: f.notifier, Now: f.clock.Now, AfterFunc: f.timers.AfterFunc,
+	}
+	if f.real {
+		f.tips = health.New(health.Config{Store: st, Log: log, Items: f.items, Inbox: f.inbox, Workspaces: f.ws,
+			Land: landing, Hub: f.client, Notifier: f.notifier, Now: f.clock.Now})
+		if err := f.tips.RegisterDecisions(); err != nil {
+			t.Fatalf("health.RegisterDecisions: %v", err)
+		}
+		cfg.Health = f.tips
 	}
 	f.cfg(&cfg)
 	f.svc = publish.New(cfg)
@@ -373,6 +538,50 @@ func (f *fixture) failedPushes(t *testing.T) int {
 	err := f.store.DB().QueryRow(`SELECT coalesce(max(push_failures), 0) FROM publish_workspaces WHERE workspace = 'demo'`).Scan(&n)
 	if err != nil {
 		t.Fatalf("reading the count of failed pushes: %v", err)
+	}
+	return n
+}
+
+// workspaceThread is the thread of demo.
+func (f *fixture) workspaceThread(t *testing.T) inbox.Thread {
+	t.Helper()
+	th, err := f.inbox.WorkspaceThread(context.Background(), "demo")
+	if err != nil {
+		t.Fatalf("WorkspaceThread: %v", err)
+	}
+	return th
+}
+
+// workspaceDecisions is every open decision on the thread of demo.
+func (f *fixture) workspaceDecisions(t *testing.T) []inbox.Decision {
+	t.Helper()
+	th := f.workspaceThread(t)
+	page, err := f.inbox.Decisions(context.Background(), inbox.DecisionQuery{})
+	if err != nil {
+		t.Fatalf("Decisions: %v", err)
+	}
+	var out []inbox.Decision
+	for _, d := range page.Decisions {
+		if d.Thread == th.ID && d.State == inbox.StateOpen {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// syncs is every sync of demo the hub saw.
+func (f *fixture) syncs() []hubtest.Request {
+	return f.hub.Sent("POST", "/api/v1/workspaces/demo/sync")
+}
+
+// failedSyncs is the count of failed syncs in a row the store keeps for
+// demo, 0 for none.
+func (f *fixture) failedSyncs(t *testing.T) int {
+	t.Helper()
+	var n int
+	err := f.store.DB().QueryRow(`SELECT coalesce(max(sync_failures), 0) FROM publish_workspaces WHERE workspace = 'demo'`).Scan(&n)
+	if err != nil {
+		t.Fatalf("reading the count of failed syncs: %v", err)
 	}
 	return n
 }

@@ -170,21 +170,68 @@ drift from the package.
 - **`non_fast_forward` starts the count of failed pushes again**, as any
   answer but the three that are tried again does, and a sync after it
   that does not let work go on leaves the item `publishing` and the step
-  returns nil: what the sync's result asks of the workspace is the sync's.
-  Until the sync's results are handled, the service's own `Sync` lets
-  work go on for `up_to_date`, `ahead` and `created` alone, so a
-  `diverged` origin leaves the workspace `green`
+  returns nil: what the sync's result asks of the workspace is the sync's,
+  handled as every sync's result is (`HandleSync`), so a `diverged` origin
+  holds the workspace with the decision on the workspace's thread
   (`TestPublishStep_SyncsOnceAndPushesAgainAfterANonFastForward`).
 - **What the `published` entry says is read before the push**: the
   change's number and landed commit and the item's tokens, so that an
   item whose change cannot be read pushes nothing; the pushes of one
   workspace run one at a time, under a lock of the service, so that its
   count stays one count.
-- **The service reads a pending tip through an interface of its own**
-  (`publish.Health`, `TipPending` alone). While nothing records a tip a
-  sync brought in, the daemon passes an answer that none is pending
-  (`noTips` in `internal/daemon/run.go`); the health service takes its
-  place once it records tips.
+- **The service reads and verifies a tip through an interface of its
+  own** (`publish.Health`: `TipPending`, `PendingTip` and `VerifyTip`),
+  which the daemon fills with the health service.
+- **A sync's result is handled under the publishing's lock of the
+  workspace**: `HandleSync`, which the landing is given with
+  `OnSyncResult`, takes it; `Sync` does not, since its callers (the step
+  and a try) hold it already. A try of a sync is pending until it holds
+  the lock, so that a failure the landing hands over meanwhile is not
+  counted, while the try's own failure is (`internal/publish/sync.go`).
+- **Every result of a sync that is not a failure ends the tries**:
+  `up_to_date`, `ahead`, `created`, `fast_forward` and `diverged` stop a
+  pending try and start the count of failed syncs again. A workspace with
+  nothing counted is left as it is in the store, so that a sync that
+  brought nothing in writes nothing
+  (`TestHandleSync_LetsTheCallerGoOnWhenOriginBroughtNothingIn`,
+  `TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds`).
+- **A sync the hub could not be asked for counts nothing**, as a push the
+  hub was not asked for does: no answer, or `401` to the worker token, is
+  the caller's error, and a try under way is started again for the
+  interval without a count; it says nothing of origin
+  (`internal/publish/sync.go`).
+- **The sixth failed sync in a row asks** `The sync of <slug> from origin
+  failed <N> times in a row: <reason>; retry?`, with the evidence `reason`,
+  on the workspace's thread, as a refused push asks on the item's; the
+  criterion gives the reason and not the question. The count starts again
+  after the hold.
+- **The tries run on a timer of the service** (`Config.AfterFunc`,
+  `time.AfterFunc` by default, a fake one in the tests), stopped by the
+  daemon's shutdown step `syncs` (`StopSyncs`), which ends a try under
+  way through its context; at the start `ResumeSyncs` begins a try for
+  every workspace with a count above zero, at the stored `sync_next`, or at
+  once when it has passed (`internal/daemon/run.go`).
+- **A tip still pending is run again by the next sync that brings nothing
+  in**, before its caller goes on, not only by `Recover` at the start: a
+  health command that could not run on the tip leaves the mark, and the
+  landing's next sync, a minute later, reports `up_to_date`; letting it
+  land then would land on an unverified tip
+  (`TestHandleSync_RunsAPendingTipAgainAfterARestart`). `Recover` reports
+  its errors and the daemon goes on, as `recoverSessions` does; an
+  unhealthy tip is no error of it (`health.ErrUnhealthy`).
+- **The incident of an unhealthy tip is stored, with the removal of the
+  tip's mark, in one transaction before the workspace is set `red`**; the
+  person is told once and the `main_red` decision opened on the workspace's
+  thread after it. `Recover` finishes such an incident a stop left before
+  its state, its notification or its decision
+  (`internal/health/tip.go`,
+  `TestRecover_FinishesTheIncidentOfATipAStopLeftBeforeItsDecision`).
+- **A tip is not run while its workspace has an open incident**: the mark
+  is dropped and the caller goes on. The landing syncs a `red` workspace
+  only before the land of a repair item, and the incident's own health
+  runs, on the commits the repair or the revert land on top of the tip,
+  decide; a second incident is not opened (one per workspace) and the
+  repair is not held back by a tip it lands on (`internal/health/tip.go`).
 - **The fake hub keeps an origin head per workspace**, the head of its
   repository's default branch when it was added, and works out a push's
   answer from it (`up_to_date`, `pushed`, which moves it, or `409
@@ -237,8 +284,21 @@ drift from the package.
   `TestClient_PushesTheDefaultBranchToOrigin`
   (`internal/hub/client_test.go`);
   `TestItemTokens_SumsTheCountedTokensOfEverySessionOfTheItem`
-  (`internal/session/session_test.go`).
+  (`internal/session/session_test.go`);
+  `TestHandleSync_LetsTheCallerGoOnWhenOriginBroughtNothingIn`,
+  `TestHandleSync_RunsTheHealthCommandOnAFastForwardedTipBeforeGoingOn`,
+  `TestHandleSync_RunsAPendingTipAgainAfterARestart`,
+  `TestHandleSync_TurnsTheWorkspaceRedWhenAFastForwardedTipIsUnhealthy`,
+  `TestHandleSync_HoldsTheWorkspaceWhenOriginHasDiverged` and
+  `TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds`
+  (`internal/publish/sync_test.go`);
+  `TestRecover_FinishesTheIncidentOfATipAStopLeftBeforeItsDecision`
+  (`internal/health/tip_test.go`).
 - The answer `retry` of an `origin` decision reads the decision's id from
   `publish_workspaces.origin_decision`; the sync's tries are counted in
   `sync_failures` and `sync_next` beside the push's `push_failures` and
-  `push_next`.
+  `push_next`. An `origin` decision of a sync's result is on the
+  workspace's thread (no item), one of a refused push on the item's.
+- The `resume` of a `main_red` decision of a tip finds an incident without
+  an item (`Incident.Item == 0`) whose decision is on the workspace's
+  thread.

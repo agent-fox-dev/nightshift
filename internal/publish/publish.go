@@ -67,9 +67,12 @@ type Sessions interface {
 	ItemTokens(ctx context.Context, n int64) (int64, error)
 }
 
-// Health says whether a tip a sync brought in awaits its health command.
+// Health verifies a tip a sync brought in, and says whether one awaits
+// its health command.
 type Health interface {
 	TipPending(ctx context.Context, slug string) (bool, error)
+	PendingTip(ctx context.Context, slug string) (commit string, pending bool, err error)
+	VerifyTip(ctx context.Context, slug, commit string) error
 }
 
 // Land syncs a workspace from origin.
@@ -109,15 +112,26 @@ type Config struct {
 	// tries are made, DefaultRetries when zero.
 	RetryInterval time.Duration
 	Retries       int
+	// AfterFunc starts the timer of the next try of a sync that failed;
+	// time.AfterFunc when nil.
+	AfterFunc func(d time.Duration, f func()) Timer
 }
 
 // Service publishes the workspaces' default branches to origin.
 type Service struct {
 	cfg Config
 
-	// mu guards locks, one per workspace.
-	mu    sync.Mutex
-	locks map[string]chan struct{}
+	// mu guards locks, one per workspace, the pending tries of the syncs,
+	// one per workspace at most, and whether the tries are stopped.
+	mu      sync.Mutex
+	locks   map[string]chan struct{}
+	tries   map[string]*syncTry
+	stopped bool
+	// triesCtx is the context of every try, which stopTries ends, and
+	// running counts the tries under way.
+	triesCtx  context.Context
+	stopTries context.CancelFunc
+	running   sync.WaitGroup
 }
 
 // New returns a service built from cfg.
@@ -131,7 +145,12 @@ func New(cfg Config) *Service {
 	if cfg.Retries <= 0 {
 		cfg.Retries = DefaultRetries
 	}
-	return &Service{cfg: cfg, locks: map[string]chan struct{}{}}
+	if cfg.AfterFunc == nil {
+		cfg.AfterFunc = afterFunc
+	}
+	s := &Service{cfg: cfg, locks: map[string]chan struct{}{}, tries: map[string]*syncTry{}}
+	s.triesCtx, s.stopTries = context.WithCancel(context.Background())
+	return s
 }
 
 // RegisterDecisions declares the decision kind origin. The daemon calls
@@ -230,6 +249,8 @@ func (s *Service) openOrigin(ctx context.Context, slug string) (inbox.Decision, 
 type workspaceRow struct {
 	pushFailures int
 	pushNext     time.Time
+	syncFailures int
+	syncNext     time.Time
 	decision     int64
 }
 
@@ -237,18 +258,23 @@ type workspaceRow struct {
 // one it keeps nothing for.
 func (s *Service) row(ctx context.Context, slug string) (workspaceRow, error) {
 	var r workspaceRow
-	var next string
-	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT push_failures, push_next, origin_decision FROM publish_workspaces
-		WHERE workspace = ?`, slug).Scan(&r.pushFailures, &next, &r.decision)
+	var pushNext, syncNext string
+	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT push_failures, push_next, sync_failures, sync_next, origin_decision
+		FROM publish_workspaces WHERE workspace = ?`, slug).Scan(&r.pushFailures, &pushNext, &r.syncFailures, &syncNext, &r.decision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return workspaceRow{}, nil
 	}
 	if err != nil {
 		return workspaceRow{}, fmt.Errorf("the publishing of %s: %w", slug, err)
 	}
-	if next != "" {
-		if r.pushNext, err = time.Parse(time.RFC3339Nano, next); err != nil {
+	if pushNext != "" {
+		if r.pushNext, err = time.Parse(time.RFC3339Nano, pushNext); err != nil {
 			return workspaceRow{}, fmt.Errorf("the time of the next push of %s: %w", slug, err)
+		}
+	}
+	if syncNext != "" {
+		if r.syncNext, err = time.Parse(time.RFC3339Nano, syncNext); err != nil {
+			return workspaceRow{}, fmt.Errorf("the time of the next sync of %s: %w", slug, err)
 		}
 	}
 	return r, nil

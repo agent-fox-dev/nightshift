@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/item"
 )
 
 // KindMainRed is the kind of the decision that asks the person to repair
@@ -62,6 +63,20 @@ func (s *Service) openMainRed(ctx context.Context, inc Incident) error {
 	}
 	_, err = s.cfg.Store.DB().ExecContext(ctx, `UPDATE health_incidents SET main_red_decision = ? WHERE id = ?`, d.ID, inc.ID)
 	return err
+}
+
+// mainRedOfTip makes the workspace of the incident inc of a tip red, tells
+// the person once, and opens its main_red decision on the workspace's
+// thread, each skipped where a stop left it done.
+func (s *Service) mainRedOfTip(ctx context.Context, inc Incident) error {
+	th, err := s.cfg.Inbox.WorkspaceThread(ctx, inc.Workspace)
+	if err != nil {
+		return err
+	}
+	if err := s.announce(ctx, inc, item.Item{Workspace: inc.Workspace, Thread: th.ID}); err != nil {
+		return err
+	}
+	return s.openMainRed(ctx, inc)
 }
 
 // openOn is the open decision of kind on the thread, and whether there is

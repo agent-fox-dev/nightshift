@@ -178,24 +178,6 @@ func (s *Service) refused(ctx context.Context, it item.Item, branch string, he *
 	return s.hold(ctx, it.Workspace, it.Number, it.Thread, question, evidence)
 }
 
-// Sync syncs the workspace slug from origin through the landing's
-// SyncOrigin and reports whether work can go on: nil for a default branch
-// the sync left up_to_date, ahead or created, an error for any other
-// result, for one the sync did not report and for a sync that failed.
-func (s *Service) Sync(ctx context.Context, slug string) error {
-	res, err := s.cfg.Land.SyncOrigin(ctx, slug)
-	if err != nil {
-		return err
-	}
-	switch res.Result {
-	case "up_to_date", "ahead", "created":
-		return nil
-	case "":
-		return fmt.Errorf("sync did not report %s", res.Branch)
-	}
-	return fmt.Errorf("sync reported %s", res.Result)
-}
-
 // named reports whether err is an answer of the hub that names name.
 func named(err error, name string) bool {
 	var he *hub.Error

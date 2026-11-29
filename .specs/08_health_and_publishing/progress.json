@@ -3,7 +3,7 @@
   "spec_id": "08",
   "spec_name": "health_and_publishing",
   "schema_version": 3,
-  "updated_at": "2026-11-29T12:30:04Z",
+  "updated_at": "2026-11-29T12:44:17Z",
   "tasks": [
     {
       "id": 1,
@@ -431,7 +431,111 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/publish:TestHandleSync_LetsTheCallerGoOnWhenOriginBroughtNothingIn",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/publish:TestHandleSync_RunsTheHealthCommandOnAFastForwardedTipBeforeGoingOn",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            },
+            {
+              "test": "./internal/publish:TestHandleSync_RunsAPendingTipAgainAfterARestart",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/publish:TestHandleSync_TurnsTheWorkspaceRedWhenAFastForwardedTipIsUnhealthy",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/publish:TestHandleSync_HoldsTheWorkspaceWhenOriginHasDiverged",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            },
+            {
+              "test": "./internal/publish:TestPublishStep_SyncsOnceAndPushesAgainAfterANonFastForward/a_diverged_origin_asks_no_second_push",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/publish:TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 6,

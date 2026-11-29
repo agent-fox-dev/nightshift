@@ -98,14 +98,22 @@ func TestPublishStep_SyncsOnceAndPushesAgainAfterANonFastForward(t *testing.T) {
 			if tc.state != item.StatePublishing {
 				return
 			}
+			if tc.sync == "diverged" {
+				// The sync's result holds the workspace, with the decision
+				// on the workspace's thread.
+				if got := f.ws.state("demo"); got != workspace.Held {
+					t.Errorf("demo is %s, want %s", got, workspace.Held)
+				}
+				if d := f.workspaceDecisions(t); len(d) != 1 || d[0].Kind != publish.KindOrigin || d[0].Item != 0 {
+					t.Errorf("the workspace's thread holds the decisions %+v, want one origin decision", d)
+				}
+				return
+			}
 			if d := f.decisions(t); len(d) != 0 {
 				t.Errorf("the inbox holds the origin decisions %+v, want none", d)
 			}
 			if sets := f.ws.setStates(); len(sets) != 0 {
 				t.Errorf("the workspace's state was set to %v, want it left green", sets)
-			}
-			if tc.sync == "diverged" {
-				return
 			}
 			// Not counted as a failure: the next call pushes at once.
 			f.step(t, it.Number)
