@@ -110,3 +110,26 @@ func (c *Client) call(ctx context.Context, method, path string, v any) error {
 // that authenticates to the hub other than through Do, such as git over
 // HTTP.
 func (c *Client) Secret(cred Credential) string { return c.token(cred) }
+
+// PushResult is the answer of a push of a branch to origin: the branch,
+// the commit origin has for it now, the remote and its URL, and the
+// result, one of pushed, forced and up_to_date.
+type PushResult struct {
+	Branch    string `json:"branch"`
+	SHA       string `json:"sha"`
+	Remote    string `json:"remote"`
+	RemoteURL string `json:"remote_url"`
+	Result    string `json:"result"`
+}
+
+// Push asks the hub to push the branch of the workspace slug to its
+// origin, with the worker credential and without a body, so never with
+// force. An answer of the hub is a *Error in the returned error, origin's
+// refusals among them; a hub that gave no answer is not.
+func (c *Client) Push(ctx context.Context, slug, branch string) (PushResult, error) {
+	var res PushResult
+	if err := c.call(ctx, http.MethodPost, workspacePath(slug)+"/branches/"+url.PathEscape(branch)+"/push", &res); err != nil {
+		return PushResult{}, fmt.Errorf("pushing %s of %s to origin: %w", branch, slug, err)
+	}
+	return res, nil
+}

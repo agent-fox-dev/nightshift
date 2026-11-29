@@ -95,12 +95,17 @@ func (h *Hub) AddWorkspace(t testing.TB, w Workspace) *Repository {
 	}
 	w = cloneWorkspace(w)
 	repo := h.AddRepository(t, w.OrgSlug, w.Slug)
+	// Origin holds what the repository held when the hub cloned it.
+	origin, _ := resolveRef(repo.Dir(), "refs/heads/"+w.DefaultBranch)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.workspaces == nil {
 		h.workspaces = map[string]*Workspace{}
 	}
 	h.workspaces[w.Slug] = &w
+	if w.Kind != "fork" && origin != "" {
+		h.setOrigin(w.Slug, w.DefaultBranch, origin)
+	}
 	return repo
 }
 

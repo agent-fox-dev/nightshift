@@ -6,21 +6,21 @@ Accepted, 2026-11-29, with the health command after a landing.
 
 ## Context
 
-The health command after a landing (`internal/health`) was built from a
-spec package. Its rule is the one of ADRs 07 and 09: what the step of an
-item in `verifying` does follows from the hub's change, the workspace's
-state and the store, not from where the previous call stopped, so that a
-step called again after a pause, an error or a restart goes on where the
-record says. In several places the code does something the package said
+The health command after a landing (`internal/health`) and the push to
+origin (`internal/publish`) were built from a spec package. Their rule is
+the one of ADRs 07 and 09: what the step of an item in `verifying` or
+`publishing` does follows from the hub's change, the workspace's state and
+the store, not from where the previous call stopped, so that a step called
+again after a pause, an error or a restart goes on where the record says. In several places the code does something the package said
 otherwise or left open, each time for that rule or for what the code it
 builds on offers. This record names them, so that the code is not read as
 drift from the package.
 
 ## Decision
 
-- **A daemon can be started without the step of `verifying`**
-  (`daemon.Env.NoPublishSteps`), as `NoLandSteps` before it: an item that
-  landed stays `verifying`. Tests that walk an item up to `verifying` and
+- **A daemon can be started without the steps of `verifying` and
+  `publishing`** (`daemon.Env.NoPublishSteps`), as `NoLandSteps` before it:
+  an item that landed stays `verifying`. Tests that walk an item up to `verifying` and
   look at it there need it, the tests of the landing among them
   (`landsItems` in `internal/daemon/e2e_test.go`); a daemon an operator
   starts never sets it (`internal/daemon/run.go`).
@@ -153,6 +153,45 @@ drift from the package.
   reverting change moves the default branch to it when it is ahead, so
   that a health command run on a clone sees the revert
   (`internal/hubtest/revert.go`, `TestClient_RevertsALandedChange`).
+- **The origin decision is opened before the workspace is held**, and its
+  id is stored per workspace (`publish_workspaces.origin_decision`): a
+  workspace held with no decision open would wait for nobody, while a
+  decision open in a workspace a stop left `green` holds it at the next
+  refusal. A hold while the workspace has an open `origin` decision (its
+  stored id, else one found among the open decisions by kind and
+  workspace) opens no second one and tells nobody; it only sets a `green`
+  workspace `held` again. A `red` workspace stays `red`: red is the
+  health's to lift (`internal/publish/publish.go`,
+  `TestPublishStep_HoldsTheWorkspaceWhenOriginRefusesThePush`).
+- **A push the hub was not asked for counts nothing**: no answer, or `401`
+  to the worker token, is the step's error, and the next call pushes
+  again; every other error answer but `non_fast_forward` and the three
+  that are tried again is a refusal (`internal/publish/push.go`).
+- **`non_fast_forward` starts the count of failed pushes again**, as any
+  answer but the three that are tried again does, and a sync after it
+  that does not let work go on leaves the item `publishing` and the step
+  returns nil: what the sync's result asks of the workspace is the sync's.
+  Until the sync's results are handled, the service's own `Sync` lets
+  work go on for `up_to_date`, `ahead` and `created` alone, so a
+  `diverged` origin leaves the workspace `green`
+  (`TestPublishStep_SyncsOnceAndPushesAgainAfterANonFastForward`).
+- **What the `published` entry says is read before the push**: the
+  change's number and landed commit and the item's tokens, so that an
+  item whose change cannot be read pushes nothing; the pushes of one
+  workspace run one at a time, under a lock of the service, so that its
+  count stays one count.
+- **The service reads a pending tip through an interface of its own**
+  (`publish.Health`, `TipPending` alone). While nothing records a tip a
+  sync brought in, the daemon passes an answer that none is pending
+  (`noTips` in `internal/daemon/run.go`); the health service takes its
+  place once it records tips.
+- **The fake hub keeps an origin head per workspace**, the head of its
+  repository's default branch when it was added, and works out a push's
+  answer from it (`up_to_date`, `pushed`, which moves it, or `409
+  non_fast_forward` for an origin the hub's head does not descend from),
+  unless `ScriptPush` queued answers or `SetError(RoutePush, …)` scripts
+  one for every workspace (`internal/hubtest/push.go`,
+  `TestClient_PushesTheDefaultBranchToOrigin`).
 
 ## Consequences
 
@@ -186,4 +225,20 @@ drift from the package.
   `TestVerifyStep_AsksThePersonWhenTheRevertsDoNotHealMain`
   (`internal/health/mainred_test.go`);
   `TestDaemon_RunsTheHealthCommandOnTheLandedCommitOfAVerifyingItem`
-  (`internal/daemon/e2e_test.go`).
+  (`internal/daemon/e2e_test.go`), whose item the step of `publishing`
+  takes on to `done`;
+  `TestPublishStep_PushesTheDefaultBranchAndFinishesTheItem`,
+  `TestPublishStep_SyncsOnceAndPushesAgainAfterANonFastForward`,
+  `TestPublishStep_HoldsTheWorkspaceWhenOriginRefusesThePush`,
+  `TestPublishStep_TriesAFailedPushAgainAMinuteApartAndThenHolds`,
+  `TestPublishStep_KeepsTheCountOfFailedPushesAcrossARestart` and
+  `TestPublishStep_SendsNoPushWhileTheWorkspaceCannotPublish`
+  (`internal/publish/push_test.go`);
+  `TestClient_PushesTheDefaultBranchToOrigin`
+  (`internal/hub/client_test.go`);
+  `TestItemTokens_SumsTheCountedTokensOfEverySessionOfTheItem`
+  (`internal/session/session_test.go`).
+- The answer `retry` of an `origin` decision reads the decision's id from
+  `publish_workspaces.origin_decision`; the sync's tries are counted in
+  `sync_failures` and `sync_next` beside the push's `push_failures` and
+  `push_next`.

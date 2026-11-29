@@ -3136,9 +3136,11 @@ func TestDaemon_RunsTheHealthCommandOnTheLandedCommitOfAVerifyingItem(t *testing
 	}
 	n, thread, _, landed := verifyingItem(t, r, w.hub, map[string]string{"api/greet.go": "package api\n"})
 
-	itemShows(t, r, n, "state: "+item.StatePublishing)
-	if want := "health health command passed on " + landed; !slices.Contains(threadLines(t, r, thread), want) {
-		t.Errorf("thread show printed\n%s\nwant the entry %q", strings.Join(threadLines(t, r, thread), "\n"), want)
+	// The step of publishing goes on with the item at once.
+	itemShows(t, r, n, "state: "+item.StateDone)
+	want := []string{"health health command passed on " + landed, "state verifying -> publishing"}
+	if lines := threadLines(t, r, thread); !inOrder(lines, want) {
+		t.Errorf("thread show printed\n%s\nwant the entries %q", strings.Join(lines, "\n"), want)
 	}
 	if _, shown, _ := r.nightshift("workspace", "show", "demo"); !strings.HasPrefix(shown, "demo: green\n") {
 		t.Errorf("workspace show printed %q, want demo: green", shown)

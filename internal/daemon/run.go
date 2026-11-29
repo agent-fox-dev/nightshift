@@ -32,6 +32,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
+	"github.com/agent-fox-dev/nightshift/internal/publish"
 	"github.com/agent-fox-dev/nightshift/internal/review"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
@@ -110,10 +111,10 @@ type Env struct {
 	// an item in landing stays there until something else moves it, so
 	// that a test that walks an item up to landing finds it there.
 	NoLandSteps bool
-	// NoPublishSteps starts the daemon without the step that verifies an
-	// item: an item in verifying stays there until something else moves
-	// it, so that a test that walks an item up to verifying finds it
-	// there.
+	// NoPublishSteps starts the daemon without the steps that verify an
+	// item and publish it: an item in verifying or publishing stays there
+	// until something else moves it, so that a test that walks an item up
+	// to verifying finds it there.
 	NoPublishSteps bool
 
 	// Stdin is what the session helper reads its command from; nil means
@@ -352,6 +353,10 @@ func (d *Daemon) open() error {
 		st.Close()
 		return fmt.Errorf("health: %w", err)
 	}
+	if err := d.wirePublishing(st); err != nil {
+		st.Close()
+		return fmt.Errorf("publishing: %w", err)
+	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -471,6 +476,31 @@ func (d *Daemon) wireHealth(st *store.Store, log *event.Log) error {
 	}
 	return nil
 }
+
+// wirePublishing builds the service that pushes a workspace's default
+// branch to origin once what landed on it is verified, over the services
+// that verify and land an item, and registers its decision and its step.
+func (d *Daemon) wirePublishing(st *store.Store) error {
+	d.publish = publish.New(publish.Config{
+		Store: st, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Changes: d.changes, Sessions: d.sessions,
+		Health: noTips{}, Land: d.land, Hub: d.hub, Notifier: d.notifier, Now: d.clock(),
+	})
+	// The decision origin is there with or without the step: the inbox
+	// serves one a stopped daemon left.
+	if err := d.publish.RegisterDecisions(); err != nil {
+		return err
+	}
+	if !d.env.NoPublishSteps {
+		d.sched.RegisterStep(item.StatePublishing, d.publish.PublishStep)
+	}
+	return nil
+}
+
+// noTips is the answer to whether a tip a sync brought in awaits its
+// health command while nothing records such a tip: none does.
+type noTips struct{}
+
+func (noTips) TipPending(context.Context, string) (bool, error) { return false, nil }
 
 // startImplementation runs the reader of the event log through which the
 // implementation learns that an item's implementer started, until the
@@ -666,6 +696,7 @@ type Daemon struct {
 	review     *review.Service
 	land       *land.Service
 	health     *health.Service
+	publish    *publish.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
