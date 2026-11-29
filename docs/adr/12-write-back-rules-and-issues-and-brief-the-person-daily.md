@@ -47,7 +47,12 @@ read as drift from the package.
    `Detached`, and `OpenDecisions` leaves out the decisions of a kind
    declared detached; the kind `rule` is (`internal/inbox/registry.go`,
    `internal/inbox/decision.go`,
-   `TestOpenDecisions_LeavesOutTheDecisionsOfADetachedKind`). The person's
+   `TestOpenDecisions_LeavesOutTheDecisionsOfADetachedKind`). Its answers
+   hold nothing either: `NotCarriedOut`, which the scheduler holds an
+   item's sessions on while an answer of its thread is not carried out,
+   leaves out the answers of a detached kind, so that a handler that fails
+   and is retried by the inbox holds no item
+   (`TestNotCarriedOut_LeavesOutTheAnswersOfADetachedKind`). The person's
    lists, `Decisions` (`GET /api/v1/decisions`), `Decision` and a thread's
    open decisions, show such a decision as any other.
 
@@ -85,6 +90,28 @@ read as drift from the package.
    package asks for it; a write holds nothing of the item, so trying it
    again costs only requests, and a forge credential or permission fixed
    on the hub in the meantime lets the write through.
+
+5. **A rule asks the hub nothing from its answer's handler, and a
+   failed step of a rule waits a retry interval.** The handlers of a
+   `rule` decision only record the answer (`approve`, `revise`) or leave
+   it to the pass (`discard`), which reads it from the decision and
+   abandons the change, so that no handler fails on the hub. A handling
+   of a rule that returns an error, such as a fork the hub refuses or an
+   abandon it does not take, is logged and the rule left out of the
+   passes for `rule.Config.Retry`, 30 seconds of the injected clock, so
+   that an error the hub gives for good is asked and logged at most that
+   often, not once a second (`internal/rule/rule.go`,
+   `TestPass_TriesARuleWhoseHandlingFailedAgainOnlyAfterTheRetryInterval`).
+   The rules of a removed workspace are dropped with its threads.
+
+6. **The brief's entry carries the end of its period.** The next brief's
+   period starts at the time of the last `brief` entry, and the entry is
+   appended after the brief was built: what happened in between would be
+   in neither period. So `inbox.Entry.Time`, where a writer sets it, is
+   the entry's time in `AppendTx` (the thread's activity is still the
+   clock's), and the brief's entry carries its period's end
+   (`internal/brief/daily.go`,
+   `TestCheck_StartsTheNextPeriodWhereTheLastBriefEnded`).
 
 ## Consequences
 

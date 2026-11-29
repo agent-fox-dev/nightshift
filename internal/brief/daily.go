@@ -111,7 +111,9 @@ func (s *Service) Check(ctx context.Context) error {
 		if n, err := res.RowsAffected(); err != nil || n == 0 || !worth {
 			return err
 		}
-		e, err := s.c.Inbox.AppendTx(tx, thread.ID, inbox.Entry{Kind: EntryBrief, Text: b.Text, Unread: true})
+		// The entry carries the end of its period, which the next brief
+		// starts at: what happened while this one was made is in that.
+		e, err := s.c.Inbox.AppendTx(tx, thread.ID, inbox.Entry{Kind: EntryBrief, Text: b.Text, Unread: true, Time: now})
 		written = &e
 		return err
 	})

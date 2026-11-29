@@ -3815,7 +3815,10 @@ func TestDaemon_WritesARecordedAnswerAsARuleThatReachesOrigin(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("decision show exit code = %d (stderr %q)", code, stderr)
 	}
-	for _, want := range []string{"rule", "Never cache greetings", "approve", "revise", "discard"} {
+	if header, _, _ := strings.Cut(shown, "\n"); header != fmt.Sprintf("decision %d (rule) open", rd.ID) {
+		t.Errorf("decision show began %q, want the header of the open decision %d of the kind rule", header, rd.ID)
+	}
+	for _, want := range []string{"Never cache greetings", "approve", "revise", "discard"} {
 		if !strings.Contains(shown, want) {
 			t.Errorf("decision show printed %q, want %q in it", shown, want)
 		}

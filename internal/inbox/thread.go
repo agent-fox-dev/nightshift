@@ -188,7 +188,8 @@ func (i *Inbox) ensure(ctx context.Context, kind, slug, title string) (Thread, e
 }
 
 // Append adds an entry to the thread id with the thread's next seq and the
-// clock's time, makes that time the thread's last activity, marks the
+// clock's time, or e.Time where it is set, makes the clock's time the
+// thread's last activity, marks the
 // thread unread when e.Unread says so, and appends the event
 // thread.updated, all in one transaction. It returns the entry as stored.
 // An unknown thread is ErrNotFound; a kind that is not a lower-case name
@@ -226,8 +227,15 @@ func (i *Inbox) AppendTx(tx *event.Tx, id int64, e Entry) (Entry, error) {
 		return Entry{}, err
 	}
 	now := i.now()
+	// A writer whose entry closes a period it read up to, as the brief's
+	// does, gives the entry that time, so that the next period starts
+	// where this one ended.
+	when := now
+	if !e.Time.IsZero() {
+		when = time.Unix(0, e.Time.UnixNano()).UTC()
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO entries (thread_id, seq, time, kind, text) VALUES (?, ?, ?, ?, ?)`,
-		id, seq, now.UnixNano(), e.Kind, e.Text); err != nil {
+		id, seq, when.UnixNano(), e.Kind, e.Text); err != nil {
 		return Entry{}, err
 	}
 	if e.Unread && !first.Valid {
@@ -240,7 +248,7 @@ func (i *Inbox) AppendTx(tx *event.Tx, id int64, e Entry) (Entry, error) {
 	if err := tx.Append("thread.updated", threadUpdated{Thread: id, Unread: first.Valid}); err != nil {
 		return Entry{}, err
 	}
-	return Entry{Seq: seq, Time: now, Kind: e.Kind, Text: e.Text, Unread: first.Valid && seq >= first.Int64}, nil
+	return Entry{Seq: seq, Time: when, Kind: e.Kind, Text: e.Text, Unread: first.Valid && seq >= first.Int64}, nil
 }
 
 func validEntry(e Entry) error {

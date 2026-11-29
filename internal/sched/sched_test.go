@@ -686,33 +686,8 @@ func TestRunSession_RunsAScopedRequestOnTheTermsOfItsWorkspace(t *testing.T) {
 		name string
 		run  func(t *testing.T, ctx context.Context, f *fixture, lim *limits)
 	}{
-		{"it starts after the request of a ready item", func(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
-			f.clock.Set(at(1))
-			f.askScope(t, ctx, "demo", "rule-1")
-			ready := f.in(t, "ready")
-			f.clock.Set(at(2))
-			f.ask(t, ctx, ready.Number, sched.ClassItem)
-			f.runner.endSession(t, 0)
-			f.passUntil(t, "the second session starts", func() bool { return len(f.runner.started()) == 2 })
-			f.runner.endSession(t, 1)
-			f.passUntil(t, "the third session starts", func() bool { return len(f.runner.started()) == 3 })
-			if got := f.runner.startedAs()[1:]; !slices.Equal(got, []string{fmt.Sprintf("item %d", ready.Number), "scope rule-1"}) {
-				t.Errorf("the sessions started for %q, want the ready item's before the scope's", got)
-			}
-		}},
-		{"two scoped requests start in the order asked", func(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
-			f.clock.Set(at(1))
-			f.askScope(t, ctx, "demo", "rule-2")
-			f.clock.Set(at(2))
-			f.askScope(t, ctx, "demo", "rule-1")
-			f.runner.endSession(t, 0)
-			f.passUntil(t, "the second session starts", func() bool { return len(f.runner.started()) == 2 })
-			f.runner.endSession(t, 1)
-			f.passUntil(t, "the third session starts", func() bool { return len(f.runner.started()) == 3 })
-			if got := f.runner.startedAs()[1:]; !slices.Equal(got, []string{"scope rule-2", "scope rule-1"}) {
-				t.Errorf("the sessions started for %q, want the scope asked first first", got)
-			}
-		}},
+		{"it starts after the request of a ready item", scopeAfterReadyItem},
+		{"two scoped requests start in the order asked", scopesInOrderAsked},
 		{"the pause of its workspace holds it until the resume", func(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
 			if _, err := f.sched.PauseWorkspace(ctx, "demo"); err != nil {
 				t.Fatal(err)
@@ -747,41 +722,8 @@ func TestRunSession_RunsAScopedRequestOnTheTermsOfItsWorkspace(t *testing.T) {
 			f.runner.endSession(t, 0)
 			f.passUntil(t, "the scope's session starts", func() bool { return slices.Contains(f.runner.startedAs(), "scope rule-1") })
 		}},
-		{"its failures are not counted", func(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
-			f.runner.mu.Lock()
-			f.runner.script = []session.RunResult{{Outcome: session.Failed, Reason: "stalled"}, {Outcome: session.Failed, Reason: "stalled"}}
-			f.runner.mu.Unlock()
-			f.runner.endSession(t, 0)
-			for range 2 {
-				if err := f.returns(t, "the scope's session returns", f.askScope(t, ctx, "demo", "rule-1")); err != nil {
-					t.Fatalf("RunSession: %v", err)
-				}
-			}
-			if got := f.sched.Failures(0, "rule"); got != 0 {
-				t.Errorf("the scheduler counts %d failures of the scope's step, want none", got)
-			}
-			page, err := f.inbox.Decisions(ctx, inbox.DecisionQuery{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(page.Decisions) != 0 {
-				t.Errorf("open decisions = %+v, want none", page.Decisions)
-			}
-		}},
-		{"its tokens count toward its workspace's day", func(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
-			f.runner.observe = f.sched.ObserveUsage
-			before := f.sched.TokensToday("demo")
-			f.runner.mu.Lock()
-			f.runner.script = []session.RunResult{{Outcome: session.Completed, Tokens: 500}}
-			f.runner.mu.Unlock()
-			f.runner.endSession(t, 0)
-			if err := f.returns(t, "the scope's session returns", f.askScope(t, ctx, "demo", "rule-1")); err != nil {
-				t.Fatalf("RunSession: %v", err)
-			}
-			if got := f.sched.TokensToday("demo") - before; got != 500 {
-				t.Errorf("TokensToday(demo) grew by %d, want the scope's 500", got)
-			}
-		}},
+		{"its failures are not counted", scopeFailuresUncounted},
+		{"its tokens count toward its workspace's day", scopeTokensCounted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -793,6 +735,80 @@ func TestRunSession_RunsAScopedRequestOnTheTermsOfItsWorkspace(t *testing.T) {
 			f.passUntil(t, "the busy item's session starts", func() bool { return len(f.runner.started()) == 1 })
 			tc.run(t, ctx, f, lim)
 		})
+	}
+}
+
+// scopeAfterReadyItem checks that a scoped request starts after the
+// request of a ready item asked after it.
+func scopeAfterReadyItem(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
+	f.clock.Set(at(1))
+	f.askScope(t, ctx, "demo", "rule-1")
+	ready := f.in(t, "ready")
+	f.clock.Set(at(2))
+	f.ask(t, ctx, ready.Number, sched.ClassItem)
+	f.runner.endSession(t, 0)
+	f.passUntil(t, "the second session starts", func() bool { return len(f.runner.started()) == 2 })
+	f.runner.endSession(t, 1)
+	f.passUntil(t, "the third session starts", func() bool { return len(f.runner.started()) == 3 })
+	if got := f.runner.startedAs()[1:]; !slices.Equal(got, []string{fmt.Sprintf("item %d", ready.Number), "scope rule-1"}) {
+		t.Errorf("the sessions started for %q, want the ready item's before the scope's", got)
+	}
+}
+
+// scopesInOrderAsked checks that two scoped requests start in the order
+// they were asked.
+func scopesInOrderAsked(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
+	f.clock.Set(at(1))
+	f.askScope(t, ctx, "demo", "rule-2")
+	f.clock.Set(at(2))
+	f.askScope(t, ctx, "demo", "rule-1")
+	f.runner.endSession(t, 0)
+	f.passUntil(t, "the second session starts", func() bool { return len(f.runner.started()) == 2 })
+	f.runner.endSession(t, 1)
+	f.passUntil(t, "the third session starts", func() bool { return len(f.runner.started()) == 3 })
+	if got := f.runner.startedAs()[1:]; !slices.Equal(got, []string{"scope rule-2", "scope rule-1"}) {
+		t.Errorf("the sessions started for %q, want the scope asked first first", got)
+	}
+}
+
+// scopeFailuresUncounted checks that the failed sessions of a scope count no
+// failure and open no decision.
+func scopeFailuresUncounted(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
+	f.runner.mu.Lock()
+	f.runner.script = []session.RunResult{{Outcome: session.Failed, Reason: "stalled"}, {Outcome: session.Failed, Reason: "stalled"}}
+	f.runner.mu.Unlock()
+	f.runner.endSession(t, 0)
+	for range 2 {
+		if err := f.returns(t, "the scope's session returns", f.askScope(t, ctx, "demo", "rule-1")); err != nil {
+			t.Fatalf("RunSession: %v", err)
+		}
+	}
+	if got := f.sched.Failures(0, "rule"); got != 0 {
+		t.Errorf("the scheduler counts %d failures of the scope's step, want none", got)
+	}
+	page, err := f.inbox.Decisions(ctx, inbox.DecisionQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Decisions) != 0 {
+		t.Errorf("open decisions = %+v, want none", page.Decisions)
+	}
+}
+
+// scopeTokensCounted checks that a scope's tokens count toward its
+// workspace's day.
+func scopeTokensCounted(t *testing.T, ctx context.Context, f *fixture, _ *limits) {
+	f.runner.observe = f.sched.ObserveUsage
+	before := f.sched.TokensToday("demo")
+	f.runner.mu.Lock()
+	f.runner.script = []session.RunResult{{Outcome: session.Completed, Tokens: 500}}
+	f.runner.mu.Unlock()
+	f.runner.endSession(t, 0)
+	if err := f.returns(t, "the scope's session returns", f.askScope(t, ctx, "demo", "rule-1")); err != nil {
+		t.Fatalf("RunSession: %v", err)
+	}
+	if got := f.sched.TokensToday("demo") - before; got != 500 {
+		t.Errorf("TokensToday(demo) grew by %d, want the scope's 500", got)
 	}
 }
 

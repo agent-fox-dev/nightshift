@@ -387,3 +387,28 @@ func TestRemoveWorkspace_DropsTheWritesOfItsItems(t *testing.T) {
 		t.Errorf("the hub saw %d comment requests after the workspace was removed, want only the failed one", n)
 	}
 }
+
+func TestPass_NamesTheChangeApprovedInAnApprovalHeldBehindAnEarlierWrite(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	it := f.issueItem(t, 7)
+	f.setChange(it.Number, 41)
+	f.move(t, it.Number, "planning", "ready")
+	f.pass(t, f.w)
+	f.hub.FailNext(hubtest.RouteIssueComment, hubtest.ErrorAnswer{Status: http.StatusBadGateway, Name: "forge_unreachable", Message: "no answer"})
+	f.move(t, it.Number, "implementing", "reviewing", "landing", "verifying", "awaiting_approval")
+	f.pass(t, f.w)
+	// Approved with change 44 while the revert's comment waits for its
+	// next try; the item has another change by the time the approval's
+	// first try comes.
+	f.setChange(it.Number, 44)
+	f.move(t, it.Number, "ready")
+	f.pass(t, f.w)
+	f.setChange(it.Number, 45)
+	f.clock.Add(10 * time.Minute)
+	f.pass(t, f.w)
+
+	if got, want := f.hub.PostedComments("demo", 7), []string{approved(f, "41"), reverted, approved(f, "44")}; !slices.Equal(got, want) {
+		t.Errorf("issue 7 holds the comments %q, want %q", got, want)
+	}
+}

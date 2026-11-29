@@ -276,6 +276,11 @@ grepping for declarations.
   - `internal/store/storetest`: `storetest.Path(t)` and `storetest.Open(t)`
     give a copy of a store migrated once per test process with every
     registered migration.
+  - `internal/stats/statstest`: what the tests of `internal/stats` and
+    `internal/brief` seed, at a time each call gives: `New(t, st, ws,
+    start)` (the real item service, inbox and session records on a
+    settable `Clock`, the kind `test` declared), `Create`, `Walk`, `Move`,
+    `Entry`, `Open`, `Answer` and `Session`.
   - `startDaemon` in `internal/daemon/e2e_test.go`: the daemon run in-process
     on port 0 against a fake hub in a temporary directory, with `status`,
     `nightshift` (any client command against it), `signal`, `stop`,

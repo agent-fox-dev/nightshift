@@ -999,7 +999,15 @@ registers with `Scheduler.OnResume`.
 answer with `record` of a kind other than `rule`, of a thread with a
 workspace, stores one rule per decision in `rules`. A pass, once a second
 and at each `decision.*` and `session.*` event, handles each rule that is
-not `published`, `discarded` or `failed`, one call at a time per rule:
+not `published`, `discarded` or `failed`, nor `landed` and handed over,
+one call at a time per rule; a rule whose handling returned an error is
+logged and left out of the passes for the retry interval (`Config.Retry`,
+30 seconds, on the injected clock), so that an error the hub gives for
+good is asked and logged at most that often. The service subscribes to the
+log at its creation; `Run`'s follower closes the subscription when it
+returns, and `Close`, which `open` calls when a later step fails, for a
+service that never runs. It drops the rules of a removed workspace (`RemoveWorkspace`, registered with
+`workspace.Service.OnRemoved`), removing their scopes' directories:
 
 - `writing`: create the fork `<slug>--rule-<id>` (`CreateFork`, `409
   conflict` taken as there), choose the target once (`Tree` of `docs/adr`,
@@ -1008,9 +1016,15 @@ not `published`, `discarded` or `failed`, one call at a time per rule:
   its branch against the fork's default branch is judged against the
   target; an allowed change opens the change (`OpenChange`) and a `rule`
   decision and makes the rule `proposed`, a refused one or a failed
-  session counts a failure, and the second in a row makes it `failed`.
-- `proposed`: the handlers of `approve`, `revise` and `discard`
-  (`inbox.OnAnswer`) only record the answer; the pass carries it out.
+  session counts a failure, and the second in a row makes it `failed`. A
+  rule with a change whose session left the change's version as it was
+  proposed counts `no rule written`. A branch given up removes the scope's
+  directory (`RemoveScope`), so that the next branch's session clones
+  afresh.
+- `proposed`: the handlers of `approve` and `revise` (`inbox.OnAnswer`)
+  only record the answer, asking nothing of the hub, and that of `discard`
+  does nothing; the pass carries out what the decision holds: `discard`,
+  or a close, abandons the change and writes `rule_discarded`.
 - `approved`: while the workspace is `green`, not paused, the hub is
   available and the sync before a landing (`land.SyncOrigin` handed to
   `publish.Service.HandleSync`, which takes publishing's lock of the
@@ -1021,13 +1035,17 @@ not `published`, `discarded` or `failed`, one call at a time per rule:
   on the landed commit and, when it returned nil,
   `publish.Service.PushTip`: one push of the default branch while the
   workspace is `green`, no item is `verifying`, no tip is pending, the hub
-  is available and its head is a verified commit, opening no decision and
-  trying once (ADR 12). `true` makes the rule `published`.
+  is available and its head is a verified commit, refusing before any
+  request to the hub while the workspace is red or held, a tip is pending
+  or the hub is unavailable, opening no decision and trying once (ADR 12).
+  `true` makes the rule `published`; otherwise the rule stays `landed`, its
+  scope's directory is removed and the passes leave it out.
 
 A `rule` decision's kind is **detached** (`inbox.Kind.Detached`):
 `OpenDecisions` of an item leaves it out, so it is not the item's
 `waiting_on`, holds none of its sessions and is not closed with the item's
-decisions (ADR 12).
+decisions, and `NotCarriedOut` leaves out its answers, so that a handler
+that fails holds none of the item's sessions either (ADR 12).
 
 **The brief.** `internal/brief` builds a period's brief from the items
 (their states, `state_since` and threads: the `published` and `state`
@@ -1037,7 +1055,11 @@ items' `waiting_on`, markers and `waits_for`, the files outside the plan
 (`session.Service.Records`), the workspaces' daily limits and the outcome
 numbers (`stats.Service.Compute` over 30 days). Its runner checks once at
 start, before the API serves, and then once a minute, in the clock's time
-zone; `brief_days` holds the local days made, written or left out.
+zone; `brief_days` holds the local days made, written or left out. The
+`brief` entry is appended with the end of its period as its time
+(`inbox.Entry.Time`, which `AppendTx` stores where it is set), so that the
+next period, which starts at the time of the last `brief` entry, starts
+exactly where it ended.
 
 **The outcome numbers** (`internal/stats`) are counted at each request from
 the same reads; nothing is stored for them.
@@ -1046,9 +1068,11 @@ the same reads; nothing is stored for them.
 for an item whose source is an issue, stores a write in `forge_writes` and
 sends nothing, since the hook runs in the mover. Its loop (each pass, and
 at once after a write was recorded) sends each item's writes in order with
-`hub.Client.CommentIssue` and `CloseIssue`, building a body at its first
-try from `change.Service.Get` (the change) and `land.Service.Landing` (the
-landed commit). At start it records the missing write of every `done` or
+`hub.Client.CommentIssue` and `CloseIssue`. The approval's body is built
+by the hook from `change.Service.Get` (a store read), so that it names the
+change approved; any other body, and an approval whose change the hook
+did not find, is built at the write's first try, from that read or
+`land.Service.Landing` (the landed commit). At start it records the missing write of every `done` or
 `abandoned` issue item; a workspace's removal drops its writes.
 
 ## Workspaces

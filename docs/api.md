@@ -699,7 +699,9 @@ not_found`.
 Once a day, when the time in the daemon's time zone reaches `[brief].at`
 (`08:00` unless configured) and no brief was made for that day, nightshift
 looks back from that moment to the time of the brief thread's last `brief`
-entry, or 24 hours when there is none. When an item of any workspace was
+entry, or 24 hours when there is none. A `brief` entry carries the end of
+its period as its time, so that the next period starts exactly where the
+last one ended. When an item of any workspace was
 created or changed its state in that period, or a decision is open, it
 appends the brief as one entry of the kind `brief` to the brief thread,
 marking it unread, and runs the notification command with the event
@@ -1338,9 +1340,12 @@ decision it came from:
 A session that failed, or a branch whose diff holds no file (`no rule
 written`), another file (`rule change touches <path>`) or the allowed file
 in another form (`rule change alters <path>`), opens no change, and the
-session is started once more, on a new branch while the rule has no
-change; the second failure in a row ends the rule, abandons its change
-where it has one and writes `rule_failed`. An interrupted session is
+session is started once more, on a new branch, cloned afresh, while the
+rule has no change; for a rule with a change, a session that leaves the
+change at the version proposed is `no rule written` too. The second
+failure in a row ends the rule, abandons its change where it has one and
+writes `rule_failed`, and an allowed change sets the failures in a row
+back to none. An interrupted session is
 started again and counts as no failure. A `rule` decision answered with
 `--record` starts no further rule.
 
@@ -1351,12 +1356,18 @@ then it waits and reports nothing. nightshift then reports
 `passed` on the change's current version with the summary `rule approved
 by the owner` and asks the hub to land that version. Once landed, the
 health command runs on the landed commit and, when it passed, the default
-branch is pushed to origin once; a failure of either leaves the rule
-landed, and its commit reaches origin with the next push of the branch.
+branch is pushed to origin once, sent only while no item of the workspace
+is `verifying` and the head of the branch is a commit the health command
+passed on (ADR 12); a failure of either, or a push not sent, leaves the
+rule landed, and its commit reaches origin with the next push of the
+branch.
 Any other answer of the land fails the rule and abandons its change.
 `revise` has the session write the rule again on the change's branch with
 the comment, and a new `rule` decision opens for the new version.
 `discard`, or a `rule` decision closed unanswered, abandons the change.
+A step of a rule the hub refuses, such as the fork's creation or the
+abandon of its change, is asked again 30 seconds later, not before. The
+rules of a workspace that is removed go with it.
 
 The entries of a rule, in the thread of the decision it came from:
 

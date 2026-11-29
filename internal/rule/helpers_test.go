@@ -42,6 +42,25 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+// clock is the service's time, which a test moves by hand; it starts at
+// the wall clock's.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) Add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 // fakeScopes records the scopes whose directory was removed.
 type fakeScopes struct {
 	mu      sync.Mutex
@@ -144,8 +163,8 @@ func (o *outside) calls() []string {
 // fixture is a rule service over a store file it can open again, a real
 // inbox with the decision kind test (yes goes on, no needs a comment), the
 // fake hub holding demo with its repository, the stub scheduler, whose
-// scripted sessions stand for the rules' sessions, a recorder of the
-// scopes removed, and the stand-ins of what lands, verifies and publishes
+// scripted sessions stand for the rules' sessions, the service's clock,
+// which starts at the wall clock's, a recorder of the scopes removed, and the stand-ins of what lands, verifies and publishes
 // a rule, with the real land of package 07 over the fake hub.
 type fixture struct {
 	hub    *hubtest.Hub
@@ -156,6 +175,7 @@ type fixture struct {
 	log    *event.Log
 	inbox  *inbox.Inbox
 	sched  *impltest.Scheduler
+	clock  *clock
 	scopes *fakeScopes
 	out    *outside
 	logged *syncBuffer
@@ -168,7 +188,7 @@ func newFixture(t *testing.T) *fixture {
 	worker, approver := h.GoodTokens()
 	f := &fixture{
 		hub: h, client: hub.New(h.URL(), worker, approver), repo: h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"}),
-		path: storetest.Path(t), sched: &impltest.Scheduler{}, scopes: &fakeScopes{}, out: &outside{},
+		path: storetest.Path(t), sched: &impltest.Scheduler{}, clock: &clock{now: time.Now()}, scopes: &fakeScopes{}, out: &outside{},
 	}
 	f.out.real = land.New(land.Config{Hub: f.client}).LandChange
 	f.open(t)
@@ -204,7 +224,7 @@ func (f *fixture) open(t *testing.T) {
 	f.svc = rule.New(rule.Config{
 		Store: st, Log: log, Inbox: f.inbox, Hub: f.client, Sessions: f.sched, Scopes: f.scopes, Logger: f.logged,
 		Workspaces: f.out, Paused: f.out.WorkspacePaused,
-		Sync: f.out.Sync, Land: f.out.Land, Verify: f.out.VerifyTip, Push: f.out.PushTip,
+		Sync: f.out.Sync, Land: f.out.Land, Verify: f.out.VerifyTip, Push: f.out.PushTip, Clock: f.clock.Now,
 	})
 	if err := f.svc.RegisterDecision(); err != nil {
 		t.Fatalf("RegisterDecision: %v", err)

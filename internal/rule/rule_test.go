@@ -9,10 +9,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/rule"
+	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 )
 
@@ -283,9 +285,6 @@ func TestPass_ProposesTheChangeOfASessionThatWroteTheOneFileItsTargetAllows(t *t
 					t.Errorf("option %d = %+v, want %+v with what it does", i, o, wantOptions[i])
 				}
 			}
-			if k, ok := f.inbox.Kind(rule.KindRule); !ok || !k.Detached {
-				t.Errorf("the kind rule = %+v, want it declared detached", k)
-			}
 		})
 	}
 }
@@ -324,6 +323,11 @@ func TestPass_CountsAFailedOrRefusedSessionAndAsksAgain(t *testing.T) {
 			} else {
 				f.sched.Then(f.writes(t, tc.write))
 			}
+			var removed []string
+			f.sched.Then(func(sched.Request) (session.RunResult, error) {
+				removed = f.scopes.keys()
+				return session.RunResult{Outcome: session.Interrupted, Reason: "interrupted"}, nil
+			})
 
 			f.svc.Pass(ctx)
 
@@ -336,6 +340,9 @@ func TestPass_CountsAFailedOrRefusedSessionAndAsksAgain(t *testing.T) {
 			}
 			if got := f.branches(); !slices.Equal(got, []string{branch(d.ID, 1), branch(d.ID, 2)}) {
 				t.Errorf("sessions were asked on %q, want the second on the next branch", got)
+			}
+			if !slices.Equal(removed, []string{fmt.Sprintf("rule-%d", d.ID)}) {
+				t.Errorf("scopes removed before the session on the next branch = %q, want the rule's, so that it clones afresh", removed)
 			}
 			if got := f.ruleDecisions(t); len(got) != 0 {
 				t.Errorf("rule decisions = %+v, want none", got)
@@ -380,36 +387,69 @@ func TestPass_AsksAgainOnTheSameBranchAfterAnInterruptionOrARestart(t *testing.T
 func TestPass_FailsTheRuleAtTheSecondFailedSessionInARow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	f := newFixture(t)
-	d := f.recorded(t)
-	f.sched.Then(ends(session.Failed, "stalled"))
-	f.sched.Then(f.writes(t, map[string]string{"README.md": "# demo, changed\n"}))
+	for _, tc := range []struct {
+		name string
+		// second is the session after one that failed; then checks the
+		// rule after two passes.
+		second func(t *testing.T, f *fixture) func(sched.Request) (session.RunResult, error)
+		then   func(t *testing.T, f *fixture, d inbox.Decision)
+	}{
+		{"a second failure fails the rule",
+			func(t *testing.T, f *fixture) func(sched.Request) (session.RunResult, error) {
+				return f.writes(t, map[string]string{"README.md": "# demo, changed\n"})
+			},
+			func(t *testing.T, f *fixture, d inbox.Decision) {
+				if got := f.rule(t, d.ID); got.State != rule.StateFailed {
+					t.Errorf("the rule = %+v, want failed", got)
+				}
+				th := f.thread(t)
+				last := f.lastEntry(t, th.ID)
+				want := fmt.Sprintf("rule for decision %d not written: stalled; rule change touches README.md", d.ID)
+				if last.Kind != "rule_failed" || last.Text != want || !last.Unread || !th.Unread {
+					t.Errorf("the thread's last entry = %+v (thread unread %v), want the unread rule_failed %q", last, th.Unread, want)
+				}
+				if got := f.ruleDecisions(t); len(got) != 0 {
+					t.Errorf("rule decisions = %+v, want none", got)
+				}
+				// Once with the first branch, once at the rule's end.
+				key := fmt.Sprintf("rule-%d", d.ID)
+				if got := f.scopes.keys(); !slices.Equal(got, []string{key, key}) {
+					t.Errorf("scopes removed = %q, want the rule's twice", got)
+				}
+				f.svc.Pass(ctx)
+				if got := f.branches(); !slices.Equal(got, []string{branch(d.ID, 1), branch(d.ID, 2)}) {
+					t.Errorf("sessions were asked on %q, want no session after the rule failed", got)
+				}
+			}},
+		{"an allowed change after a failure sets the failures in a row back to none",
+			func(t *testing.T, f *fixture) func(sched.Request) (session.RunResult, error) {
+				return f.writes(t, map[string]string{"docs/decisions/never-cache.md": "Never cache.\n"})
+			},
+			func(t *testing.T, f *fixture, d inbox.Decision) {
+				got := f.rule(t, d.ID)
+				if got.State != rule.StateProposed || len(got.Failures) != 0 || got.Change == 0 {
+					t.Errorf("the rule = %+v, want proposed with a change and no failure", got)
+				}
+				if open := f.ruleDecisions(t); len(open) != 1 || got.RuleDecision != open[0].ID {
+					t.Errorf("rule decisions = %+v, want the one the rule is proposed with", open)
+				}
+				if ch, ok := f.hub.Change("demo", got.Change); !ok || ch.Source.Branch != branch(d.ID, 2) {
+					t.Errorf("the change = %+v, want the one of the second branch %s", ch, branch(d.ID, 2))
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			d := f.recorded(t)
+			f.sched.Then(ends(session.Failed, "stalled"))
+			f.sched.Then(tc.second(t, f))
 
-	f.svc.Pass(ctx)
-	f.svc.Pass(ctx)
+			f.svc.Pass(ctx)
+			f.svc.Pass(ctx)
 
-	if got := f.rule(t, d.ID); got.State != rule.StateFailed {
-		t.Errorf("the rule = %+v, want failed", got)
-	}
-	th := f.thread(t)
-	entries, err := f.inbox.Entries(ctx, th.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	last := entries[len(entries)-1]
-	want := fmt.Sprintf("rule for decision %d not written: stalled; rule change touches README.md", d.ID)
-	if last.Kind != "rule_failed" || last.Text != want || !last.Unread || !th.Unread {
-		t.Errorf("the thread's last entry = %+v (thread unread %v), want the unread rule_failed %q", last, th.Unread, want)
-	}
-	if got := f.ruleDecisions(t); len(got) != 0 {
-		t.Errorf("rule decisions = %+v, want none", got)
-	}
-	if got := f.scopes.keys(); !slices.Equal(got, []string{fmt.Sprintf("rule-%d", d.ID)}) {
-		t.Errorf("scopes removed = %q, want the rule's", got)
-	}
-	f.svc.Pass(ctx)
-	if got := f.branches(); !slices.Equal(got, []string{branch(d.ID, 1), branch(d.ID, 2)}) {
-		t.Errorf("sessions were asked on %q, want no session after the rule failed", got)
+			tc.then(t, f, d)
+		})
 	}
 }
 
@@ -462,5 +502,127 @@ func TestPass_AsksNothingWhileTheHubIsNotAvailable(t *testing.T) {
 	f.svc.Pass(ctx)
 	if got := f.branches(); !slices.Equal(got, []string{branch(d.ID, 1)}) {
 		t.Errorf("sessions asked once the hub is back = %q, want one on %s", got, branch(d.ID, 1))
+	}
+}
+
+func TestClose_EndsTheSubscriptionOfAServiceThatIsNotRun(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	if n := f.log.Subscribers(); n != 1 {
+		t.Fatalf("the service holds %d subscriptions of the log, want its one", n)
+	}
+
+	f.svc.Close()
+
+	if n := f.log.Subscribers(); n != 0 {
+		t.Errorf("a service closed without running holds %d subscriptions of the log, want none", n)
+	}
+}
+
+func TestRun_EndsItsSubscriptionWhenItReturns(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	// The passes ask nothing of a hub that is not available, so that none
+	// is left for the hub to finish once Run returns.
+	f.hub.Lose(t, f.client.Ready)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.svc.Run(ctx)
+	}()
+	d := f.answered(t, f.thread(t).ID, "Should the cache be used?", "yes", "never cache the greeting", true)
+	for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		rules, err := f.svc.Rules(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rules) == 1 && rules[0].Decision == d.ID {
+			break
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatalf("the running service stored the rules %+v, want the rule of decision %d", rules, d.ID)
+		}
+	}
+	cancel()
+	<-done
+	if n := f.log.Subscribers(); n != 0 {
+		t.Errorf("a service whose Run returned holds %d subscriptions of the log, want none", n)
+	}
+}
+
+func TestRemoveWorkspace_DropsTheRulesOfTheWorkspace(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	d := f.recorded(t)
+
+	f.svc.RemoveWorkspace(ctx, "demo")
+	f.svc.Pass(ctx)
+
+	if rules, err := f.svc.Rules(ctx); err != nil || len(rules) != 0 {
+		t.Errorf("Rules = %+v, %v; want none once demo was removed", rules, err)
+	}
+	if got := f.hub.Sent(http.MethodPost, "/forks"); len(got) != 0 {
+		t.Errorf("the hub saw %d fork requests, want none", len(got))
+	}
+	if got := f.sched.Asked(); len(got) != 0 {
+		t.Errorf("sessions asked = %+v, want none", got)
+	}
+	if got := f.scopes.keys(); !slices.Equal(got, []string{fmt.Sprintf("rule-%d", d.ID)}) {
+		t.Errorf("scopes removed = %q, want the rule's", got)
+	}
+}
+
+func TestPass_TriesARuleWhoseHandlingFailedAgainOnlyAfterTheRetryInterval(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		// given makes a rule whose next handling asks the route of the
+		// hub, which refuses it; suffix ends the path of its requests.
+		given  func(t *testing.T, f *fixture)
+		route  string
+		suffix string
+	}{
+		{"a fork the hub refuses", func(t *testing.T, f *fixture) { f.recorded(t) }, hubtest.RouteCreateFork, "/forks"},
+		{"a discarded change the hub does not abandon", func(t *testing.T, f *fixture) {
+			_, rd, _ := f.proposed(t)
+			f.answerRule(t, rd.ID, rule.OptionDiscard, "")
+		}, hubtest.RouteAbandonChange, "/abandon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			tc.given(t, f)
+			f.hub.SetError(tc.route, &hubtest.ErrorAnswer{Status: http.StatusTooManyRequests, Name: "rate_limited", Message: "refused"})
+			sent := func() int { return len(f.hub.Sent(http.MethodPost, tc.suffix)) }
+
+			f.svc.Pass(ctx)
+			f.svc.Pass(ctx)
+			if n := sent(); n != 1 {
+				t.Fatalf("two passes sent %d requests, want 1", n)
+			}
+			f.clock.Add(29 * time.Second)
+			f.svc.Pass(ctx)
+			if n := sent(); n != 1 {
+				t.Errorf("a pass 29 seconds after the failure sent %d requests in all, want still 1", n)
+			}
+			f.clock.Add(time.Second)
+			f.svc.Pass(ctx)
+			if n := sent(); n != 2 {
+				t.Errorf("a pass 30 seconds after the failure sent %d requests in all, want 2", n)
+			}
+			if n := strings.Count(f.logged.String(), "rate_limited"); n != 2 {
+				t.Errorf("the service logged the refusal %d times, want once per try: %q", n, f.logged.String())
+			}
+
+			f.hub.SetError(tc.route, nil)
+			f.clock.Add(30 * time.Second)
+			f.svc.Pass(ctx)
+			if n := sent(); n != 3 {
+				t.Errorf("a pass once the hub takes it sent %d requests in all, want 3", n)
+			}
+		})
 	}
 }

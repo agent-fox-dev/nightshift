@@ -13,24 +13,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/publish"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats"
 	"github.com/agent-fox-dev/nightshift/internal/stats/statsfmt"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/takeover"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
-// DefaultAt is the time of day the brief is made when none is configured,
-// and DefaultInterval how often the runner looks whether it is due.
-const (
-	DefaultAt       = "08:00"
-	DefaultInterval = time.Minute
-)
+// DefaultInterval is how often the runner looks whether the brief is due.
+const DefaultInterval = time.Minute
 
 // Items is what the brief reads of the work items.
 type Items interface {
@@ -70,7 +68,7 @@ type Config struct {
 	OutsidePlan func(ctx context.Context, item int64) ([]string, error)
 	Notifier    inbox.Notifier
 	// At is the time of day, HH:MM in the clock's zone, the brief is made
-	// at; empty is DefaultAt.
+	// at; empty is config.DefaultBriefAt.
 	At string
 	// Clock is the time, in the daemon's zone; nil is time.Now.
 	Clock func() time.Time
@@ -92,7 +90,7 @@ func New(c Config) *Service {
 		c.Clock = time.Now
 	}
 	if c.At == "" {
-		c.At = DefaultAt
+		c.At = config.DefaultBriefAt
 	}
 	if c.Interval <= 0 {
 		c.Interval = DefaultInterval
@@ -168,10 +166,6 @@ type Tokens struct {
 // OutcomeDays is the days the closing numbers of a block count over.
 const OutcomeDays = 30
 
-// revertEntry begins the text of the state entry of a revert: package 03
-// allows that move for the revert alone.
-const revertEntry = item.StateVerifying + " -> " + item.StateAwaitingApproval
-
 // Build makes the brief of the period from since to until: a block for
 // each registered workspace, in order of slug. An item counts in the
 // period when the time it concerns is after since and not after until.
@@ -219,7 +213,7 @@ func (s *Service) block(ctx context.Context, ws workspace.Workspace, items []ite
 			}
 		}
 		if slices.ContainsFunc(entries, func(e inbox.Entry) bool {
-			return e.Kind == "state" && strings.HasPrefix(e.Text, revertEntry) && in(e.Time)
+			return e.Kind == "state" && strings.HasPrefix(e.Text, stats.RevertEntry) && in(e.Time)
 		}) {
 			w.Reverted = append(w.Reverted, Listed{Item: it.Number, Title: it.Title})
 		}

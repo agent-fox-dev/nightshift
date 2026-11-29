@@ -26,8 +26,9 @@ func init() {
 		// One row per write to the issue an item was imported from: the
 		// item, its workspace and thread, the issue's number, what the
 		// write is for (approved, done, reverted or abandoned) and when
-		// the item made the move it is for, in UnixNano; its body, empty
-		// until its first try builds it; whether the hub took its comment,
+		// the item made the move it is for, in UnixNano; its body, built
+		// when it is recorded for an approval, else empty until its first
+		// try builds it; whether the hub took its comment,
 		// whether a close follows and whether the hub took that; the times
 		// of its first try and of its next one, 0 for none, in UnixNano;
 		// and whether it was given up.
@@ -177,7 +178,16 @@ func (s *Service) changed(ctx context.Context, before, after item.Item) error {
 	}
 	// The mover's cancel does not lose the write: it is what tells the
 	// issue.
-	if err := s.record(context.WithoutCancel(ctx), after, purpose, false); err != nil {
+	ctx = context.WithoutCancel(ctx)
+	// The approval names the change approved, which the item has now: a
+	// write held behind an earlier one of the item is tried when the item
+	// may have another. A change not found here is looked up at the first
+	// try.
+	body := ""
+	if purpose == forApproved {
+		body, _ = s.approvedBody(ctx, after.Number, after.Workspace)
+	}
+	if err := s.record(ctx, after, purpose, body, false); err != nil {
 		return fmt.Errorf("forge: recording the %s write of item %d: %w", purpose, after.Number, err)
 	}
 	select {
@@ -188,15 +198,15 @@ func (s *Service) changed(ctx context.Context, before, after item.Item) error {
 }
 
 // record stores the write for purpose of it, which made the move at
-// it.StateSince; once stored for that move, or with once for any move, it
-// stores none.
-func (s *Service) record(ctx context.Context, it item.Item, purpose string, once bool) error {
+// it.StateSince, with its body, empty for one its first try builds; once
+// stored for that move, or with once for any move, it stores none.
+func (s *Service) record(ctx context.Context, it item.Item, purpose, body string, once bool) error {
 	cond := `NOT EXISTS (SELECT 1 FROM forge_writes WHERE item = ? AND purpose = ? AND (? OR moved_at = ?))`
 	movedAt := it.StateSince.UnixNano()
 	return s.c.Log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO forge_writes (item, workspace, thread, issue, purpose, moved_at, closes)
-			SELECT ?, ?, ?, ?, ?, ?, ? WHERE `+cond,
-			it.Number, it.Workspace, it.Thread, it.Source.Issue, purpose, movedAt, purpose == forDone,
+		_, err := tx.ExecContext(ctx, `INSERT INTO forge_writes (item, workspace, thread, issue, purpose, moved_at, body, closes)
+			SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE `+cond,
+			it.Number, it.Workspace, it.Thread, it.Source.Issue, purpose, movedAt, body, purpose == forDone,
 			it.Number, purpose, once, movedAt)
 		return err
 	})
@@ -215,7 +225,7 @@ func (s *Service) Start(ctx context.Context) error {
 			if it.Source.Type != item.SourceIssue {
 				continue
 			}
-			if err := s.record(ctx, it, state, true); err != nil {
+			if err := s.record(ctx, it, state, "", true); err != nil {
 				return fmt.Errorf("forge: recording the %s write of item %d: %w", state, it.Number, err)
 			}
 		}
@@ -358,18 +368,7 @@ func (s *Service) try(ctx context.Context, w *write) error {
 func (s *Service) body(ctx context.Context, w write) (string, error) {
 	switch w.purpose {
 	case forApproved:
-		rec, err := s.c.Change(ctx, w.item)
-		if err != nil {
-			return "", err
-		}
-		if rec.Change == 0 {
-			return "", fmt.Errorf("item %d has no change", w.item)
-		}
-		slug := rec.Workspace
-		if slug == "" {
-			slug = w.workspace
-		}
-		return fmt.Sprintf("nightshift: the plan is approved. The work is change %d of %s on %s.", rec.Change, slug, s.c.Endpoint), nil
+		return s.approvedBody(ctx, w.item, w.workspace)
 	case forDone:
 		rec, err := s.c.Landing(ctx, w.item)
 		if err != nil {
@@ -384,6 +383,22 @@ func (s *Service) body(ctx context.Context, w write) (string, error) {
 	default:
 		return bodyAbandoned, nil
 	}
+}
+
+// approvedBody is the comment of the approval of the item n of the
+// workspace slug: the item's change and the hub.
+func (s *Service) approvedBody(ctx context.Context, n int64, slug string) (string, error) {
+	rec, err := s.c.Change(ctx, n)
+	if err != nil {
+		return "", err
+	}
+	if rec.Change == 0 {
+		return "", fmt.Errorf("item %d has no change", n)
+	}
+	if rec.Workspace != "" {
+		slug = rec.Workspace
+	}
+	return fmt.Sprintf("nightshift: the plan is approved. The work is change %d of %s on %s.", rec.Change, slug, s.c.Endpoint), nil
 }
 
 // store keeps what the try of w at now did: what the hub took, and for a

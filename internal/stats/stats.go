@@ -15,8 +15,16 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statsfmt"
 	"github.com/agent-fox-dev/nightshift/internal/takeover"
 )
+
+// Outcomes is the outcome numbers of one workspace, as statsfmt defines
+// them for the client too.
+type Outcomes = statsfmt.Outcomes
+
+// Stats is the answer of GET /api/v1/stats.
+type Stats = statsfmt.Stats
 
 // DefaultDays is the days counted over when none are asked for, and
 // MaxDays the most that can be.
@@ -65,9 +73,10 @@ func New(c Config) *Service {
 	return &Service{c: c}
 }
 
-// revertEntry begins the text of the state entry of a revert: package 03
-// allows that move for the revert alone.
-const revertEntry = item.StateVerifying + " -> " + item.StateAwaitingApproval
+// RevertEntry begins the text of the state entry of a revert: the items
+// allow that move for the revert alone. The brief lists the reverts by it
+// too.
+const RevertEntry = item.StateVerifying + " -> " + item.StateAwaitingApproval
 
 // Compute counts the outcome numbers of the workspace slug over the days
 // times 24 hours before now. A workspace that is not registered is an
@@ -165,7 +174,7 @@ func (s *Service) marks(ctx context.Context, it item.Item, in func(time.Time) bo
 			continue
 		}
 		switch {
-		case e.Kind == "state" && strings.HasPrefix(e.Text, revertEntry):
+		case e.Kind == "state" && strings.HasPrefix(e.Text, RevertEntry):
 			reverted = true
 		case e.Kind == takeover.EntryTakenOver:
 			takenOver = true

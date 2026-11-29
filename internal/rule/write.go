@@ -210,8 +210,20 @@ func prompt(target, branch string, revised bool) string {
 // check judges the branch of the rule's session that completed against
 // the rule's target, with the diff of the branch against the fork's
 // default branch, and proposes an allowed change. A branch the fork lacks
-// holds no rule. It reports whether a session is to be asked again.
+// holds no rule, and neither does a session of a rule with a change that
+// left the change at the version proposed: the rule's text there is the
+// one the person asked to revise. It reports whether a session is to be
+// asked again.
 func (s *Service) check(ctx context.Context, r Rule) (again bool, err error) {
+	if r.Change != 0 {
+		ch, err := s.c.Hub.Change(ctx, r.Workspace, r.Change)
+		if err != nil {
+			return false, err
+		}
+		if ch.Version == r.Version {
+			return true, s.failed(ctx, r, "no rule written")
+		}
+	}
 	fork, err := s.c.Hub.Workspace(ctx, r.Fork)
 	if err != nil {
 		return false, err
@@ -299,7 +311,9 @@ func addedLines(patch string) (added []string, appended bool) {
 
 // failed counts a failed session, or a refused branch, of the rule r with
 // reason: at the first in a row a rule without a change gives its branch
-// up, and at the second the rule fails.
+// up, and at the second the rule fails. A branch given up takes the
+// scope's directory with it, so that the session on the next branch
+// clones afresh, with nothing left of the refused one.
 func (s *Service) failed(ctx context.Context, r Rule, reason string) error {
 	failures, err := json.Marshal(append(slices.Clone(r.Failures), reason))
 	if err != nil {
@@ -311,7 +325,11 @@ func (s *Service) failed(ctx context.Context, r Rule, reason string) error {
 	}
 	_, err = s.db.ExecContext(ctx, `UPDATE rules SET failures = ?, discarded = ?, checking = 0 WHERE decision = ?`,
 		string(failures), discarded, r.Decision)
-	return err
+	if err != nil || discarded == r.Discarded {
+		return err
+	}
+	s.removeScope(ctx, r)
+	return nil
 }
 
 // fail ends the rule r, whose sessions failed twice in a row: its change,

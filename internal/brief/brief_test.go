@@ -46,55 +46,55 @@ func seeded(t *testing.T) *fixture {
 	const planner, implementer, reviewer = session.RolePlanner, session.RoleImplementer, session.RoleReviewer
 	hours := func(h float64) time.Duration { return time.Duration(h * float64(time.Hour)) }
 
-	greeting := f.create(t, "Add a greeting endpoint", until.Add(-hours(10)))
-	cache := f.create(t, "Cache the greeting", since.Add(-hours(5)))
-	rename := f.create(t, "Rename the endpoint", since.Add(-hours(5)))
-	planned := f.create(t, "Plan the farewell", since.Add(-hours(4)))
-	limited := f.create(t, "Count the visits", since.Add(-hours(4)))
-	paused := f.create(t, "Log the visits", since.Add(-hours(4)))
-	working := f.create(t, "Sort the visits", since.Add(-hours(4)))
-	old := f.create(t, "Fix the typo", since.Add(-hours(3)))
-	taken := f.create(t, "Store the visits", since.Add(-hours(4)))
-	french := f.create(t, "Say hello in French", until.Add(-hours(2)))
+	greeting := f.Create(t, "Add a greeting endpoint", until.Add(-hours(10)))
+	cache := f.Create(t, "Cache the greeting", since.Add(-hours(5)))
+	rename := f.Create(t, "Rename the endpoint", since.Add(-hours(5)))
+	planned := f.Create(t, "Plan the farewell", since.Add(-hours(4)))
+	limited := f.Create(t, "Count the visits", since.Add(-hours(4)))
+	paused := f.Create(t, "Log the visits", since.Add(-hours(4)))
+	working := f.Create(t, "Sort the visits", since.Add(-hours(4)))
+	old := f.Create(t, "Fix the typo", since.Add(-hours(3)))
+	taken := f.Create(t, "Store the visits", since.Add(-hours(4)))
+	french := f.Create(t, "Say hello in French", until.Add(-hours(2)))
 
-	decision := f.open(t, "plan", planned.Thread, "Approve the plan for item 4?", until.Add(-hours(27)))
-	own, err := f.inbox.WorkspaceThread(ctx, "demo")
+	decision := f.Open(t, "plan", planned.Thread, "Approve the plan for item 4?", until.Add(-hours(27)))
+	own, err := f.Inbox.WorkspaceThread(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.open(t, "test", own.ID, "Go on?", until.Add(-hours(0.5)))
-	answered := f.open(t, "test", old.Thread, "Fix it?", since.Add(-hours(2.5)))
-	f.answer(t, answered.ID, since.Add(-hours(1.5)))
+	f.Open(t, "test", own.ID, "Go on?", until.Add(-hours(0.5)))
+	answered := f.Open(t, "test", old.Thread, "Fix it?", since.Add(-hours(2.5)))
+	f.Answer(t, answered.ID, since.Add(-hours(1.5)))
 
-	f.entry(t, greeting.Thread, publish.EntryPublished, "change 40 is on origin as 1111111; 9 tokens spent", until.Add(-hours(6)))
-	f.walk(t, greeting.Number, "done", until.Add(-hours(5)))
-	f.entry(t, greeting.Thread, publish.EntryPublished, "change 41 is on origin as 7c1e9a2; 54200 tokens spent", until.Add(-hours(5)))
+	f.Entry(t, greeting.Thread, publish.EntryPublished, "change 40 is on origin as 1111111; 9 tokens spent", until.Add(-hours(6)))
+	f.Walk(t, greeting.Number, "done", until.Add(-hours(5)))
+	f.Entry(t, greeting.Thread, publish.EntryPublished, "change 41 is on origin as 7c1e9a2; 54200 tokens spent", until.Add(-hours(5)))
 	f.outside[greeting.Number] = []string{"docs/api.md", "internal/api/server.go"}
-	f.sessionOf(t, greeting, planner, 1200, until.Add(-hours(9)))
-	f.sessionOf(t, greeting, implementer, 50000, until.Add(-hours(8)))
-	f.sessionOf(t, greeting, reviewer, 3000, until.Add(-hours(6)))
+	f.Session(t, greeting, planner, session.Completed, 1200, until.Add(-hours(10)))
+	f.Session(t, greeting, implementer, session.Completed, 50000, until.Add(-hours(9)))
+	f.Session(t, greeting, reviewer, session.Completed, 3000, until.Add(-hours(7)))
 
-	f.walk(t, cache.Number, "verifying", since.Add(-hours(1)))
-	f.move(t, cache.Number, "awaiting_approval", "health command failed", until.Add(-hours(4)))
-	f.walk(t, rename.Number, "abandoned", until.Add(-hours(3)))
-	f.walk(t, planned.Number, "awaiting_approval", since.Add(-hours(4)))
-	f.walk(t, limited.Number, "ready", since.Add(-hours(4)))
+	f.Walk(t, cache.Number, "verifying", since.Add(-hours(1)))
+	f.Move(t, cache.Number, "awaiting_approval", "health command failed", until.Add(-hours(4)))
+	f.Walk(t, rename.Number, "abandoned", until.Add(-hours(3)))
+	f.Walk(t, planned.Number, "awaiting_approval", since.Add(-hours(4)))
+	f.Walk(t, limited.Number, "ready", since.Add(-hours(4)))
 	f.waits[limited.Number] = "the daily limit"
-	f.walk(t, paused.Number, "implementing", since.Add(-hours(4)))
+	f.Walk(t, paused.Number, "implementing", since.Add(-hours(4)))
 	f.markers["paused"] = []int64{paused.Number, taken.Number}
 	f.waits[paused.Number] = "the resume"
-	f.walk(t, working.Number, "implementing", since.Add(-hours(4)))
-	f.walk(t, old.Number, "done", since.Add(-hours(1)))
-	f.sessionOf(t, old, implementer, 7000, since.Add(-hours(2)))
-	f.walk(t, taken.Number, "implementing", since.Add(-hours(4)))
+	f.Walk(t, working.Number, "implementing", since.Add(-hours(4)))
+	f.Walk(t, old.Number, "done", since.Add(-hours(1)))
+	f.Session(t, old, implementer, session.Completed, 7000, since.Add(-hours(3)))
+	f.Walk(t, taken.Number, "implementing", since.Add(-hours(4)))
 	f.markers["taken over"] = []int64{taken.Number}
 	f.waits[taken.Number] = "the resume"
-	f.walk(t, french.Number, "done", until.Add(-hours(1)))
+	f.Walk(t, french.Number, "done", until.Add(-hours(1)))
 
 	if decision.ID != 1 {
 		t.Fatalf("the plan decision is %d, want 1", decision.ID)
 	}
-	f.clock.Set(until)
+	f.Clock.Set(until)
 	return f
 }
 

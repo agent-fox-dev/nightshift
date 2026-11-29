@@ -646,3 +646,34 @@ func TestWorkspaceDecisions_ListsEveryDecisionOfTheWorkspacesThreadsOldestFirst(
 		t.Errorf("WorkspaceDecisions(quiet) = %v, %v; want none", none, err)
 	}
 }
+
+func TestNotCarriedOut_LeavesOutTheAnswersOfADetachedKind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.declareTest(t)
+	if err := f.inbox.RegisterKind(inbox.Kind{Name: "aside", Detached: true, Options: []inbox.Option{{Key: "ok", Does: "takes it"}}}); err != nil {
+		t.Fatal(err)
+	}
+	th := f.itemThread(t, 7)
+	held := f.open(t, th.ID, "Go on?")
+	aside, err := f.inbox.Open(ctx, inbox.OpenRequest{Kind: "aside", Thread: th.ID, Question: "Keep this?", Recommended: "ok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.answer(t, aside.ID, inbox.Answer{Option: "ok"})
+	f.answer(t, held.ID, inbox.Answer{Option: "yes"})
+
+	for _, n := range []int64{7, 0} {
+		got, err := f.inbox.NotCarriedOut(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].ID != held.ID {
+			t.Errorf("NotCarriedOut(%d) = %+v, want only decision %d of the kind that holds the item", n, got, held.ID)
+		}
+	}
+	if n := f.pending(t); n != 2 {
+		t.Errorf("Pending = %d, want both answers still to carry out", n)
+	}
+}

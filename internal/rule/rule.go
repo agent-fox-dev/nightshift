@@ -55,8 +55,12 @@ const (
 )
 
 // DefaultInterval is how often Run passes over the rules when nothing woke
-// it.
-const DefaultInterval = time.Second
+// it, and DefaultRetry how long a rule whose handling failed is left
+// before it is handled again.
+const (
+	DefaultInterval = time.Second
+	DefaultRetry    = 30 * time.Second
+)
 
 // Sessions runs the sessions of the rules; *sched.Scheduler is one.
 type Sessions interface {
@@ -114,9 +118,14 @@ type Config struct {
 	Verify func(ctx context.Context, slug, commit string) error
 	Push   func(ctx context.Context, slug string) (bool, error)
 	// Interval is how often Run passes over the rules when nothing woke
-	// it; zero is DefaultInterval.
+	// it; zero is DefaultInterval. Retry is how long after a handling of
+	// a rule that failed the passes leave it, so that an error the hub
+	// gives for good is asked and logged at most that often; zero is
+	// DefaultRetry.
 	Interval time.Duration
-	// Clock is the time of a rule's creation; nil is time.Now.
+	Retry    time.Duration
+	// Clock is the time of a rule's creation and of its retries; nil is
+	// time.Now.
 	Clock func() time.Time
 	// Logger takes what a pass could not do; nil is io.Discard.
 	Logger io.Writer
@@ -198,15 +207,20 @@ type Service struct {
 	wake chan struct{}
 
 	// mu guards busy, the rules being handled, each by one call at a
-	// time.
-	mu   sync.Mutex
-	busy map[int64]bool
+	// time, and retry, when the rules whose last handling failed are
+	// handled again.
+	mu    sync.Mutex
+	busy  map[int64]bool
+	retry map[int64]time.Time
 }
 
 // New returns the service kept in c.Store.
 func New(c Config) *Service {
 	if c.Interval <= 0 {
 		c.Interval = DefaultInterval
+	}
+	if c.Retry <= 0 {
+		c.Retry = DefaultRetry
 	}
 	if c.Clock == nil {
 		c.Clock = time.Now
@@ -217,10 +231,18 @@ func New(c Config) *Service {
 	if c.Paused == nil {
 		c.Paused = func(string) bool { return false }
 	}
-	s := &Service{c: c, db: c.Store.DB(), cursor: c.Log.Newest(), wake: make(chan struct{}, 1), busy: map[int64]bool{}}
+	s := &Service{c: c, db: c.Store.DB(), cursor: c.Log.Newest(), wake: make(chan struct{}, 1),
+		busy: map[int64]bool{}, retry: map[int64]time.Time{}}
+	// Subscribed here, so that the daemon's readers of the log are there
+	// once it is built; Run's follower closes it when it ends, and Close
+	// for a service that is never run.
 	s.sub = c.Log.SubscribeNow()
 	return s
 }
+
+// Close ends the subscription to the event log of a service that is not
+// run, such as one built by a daemon whose start failed after it.
+func (s *Service) Close() { s.sub.Close() }
 
 // RegisterDecision declares the kind rule, with which the person approves,
 // revises or discards a rule's text. It is detached: a rule decision in an
@@ -377,11 +399,15 @@ func (s *Service) follow(ctx context.Context) {
 	}
 }
 
-// Pass handles every rule that is not in a final state and that no other
-// call handles, each in a goroutine of its own, and returns once they
-// have: a rule in writing gets its session (write.go).
+// Pass handles every rule that is not in a final state, nor landed and
+// handed over, which nothing follows but the next push of its branch, and
+// that no other call handles and whose last handling did not fail less
+// than the retry interval ago, each in a goroutine of its own, and returns
+// once they have: a rule in writing gets its session (write.go). A
+// handling that fails is logged, and its rule left for the retry
+// interval.
 func (s *Service) Pass(ctx context.Context) {
-	rules, err := s.list(ctx, `state NOT IN ('published', 'discarded', 'failed')`)
+	rules, err := s.list(ctx, `state NOT IN ('published', 'discarded', 'failed') AND NOT (state = 'landed' AND handed_over = 1)`)
 	if err != nil {
 		if ctx.Err() == nil {
 			fmt.Fprintf(s.c.Logger, "rules: %v\n", err)
@@ -390,17 +416,44 @@ func (s *Service) Pass(ctx context.Context) {
 	}
 	var handling sync.WaitGroup
 	for _, r := range rules {
-		if !s.claim(r.Decision) {
+		if !s.due(r.Decision) || !s.claim(r.Decision) {
 			continue
 		}
 		handling.Go(func() {
 			defer s.release(r.Decision)
-			if err := s.handle(ctx, r.Decision); err != nil && ctx.Err() == nil {
+			err := s.handle(ctx, r.Decision)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
 				fmt.Fprintf(s.c.Logger, "rule of decision %d: %v\n", r.Decision, err)
 			}
+			s.failedAt(r.Decision, err)
 		})
 	}
 	handling.Wait()
+}
+
+// due reports whether the rule of the decision id may be handled now: its
+// last handling did not fail, or failed a retry interval ago or more.
+func (s *Service) due(id int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next, ok := s.retry[id]
+	return !ok || !s.c.Clock().Before(next)
+}
+
+// failedAt keeps, for a handling of the rule of the decision id that
+// ended with err, when the rule is handled again: a retry interval from
+// now after an error, at once after none.
+func (s *Service) failedAt(id int64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		delete(s.retry, id)
+		return
+	}
+	s.retry[id] = s.c.Clock().Add(s.c.Retry)
 }
 
 // claim makes the caller the one handler of the rule of the decision id,
@@ -413,6 +466,32 @@ func (s *Service) claim(id int64) bool {
 	}
 	s.busy[id] = true
 	return true
+}
+
+// RemoveWorkspace drops the rules of the workspace slug, whose threads
+// went with it, and removes the directories of the scopes of those not
+// ended; a failure is written to the logger. It is registered with the
+// workspaces' removal.
+func (s *Service) RemoveWorkspace(ctx context.Context, slug string) {
+	rules, err := s.list(ctx, `workspace = ?`, slug)
+	if err == nil {
+		_, err = s.db.ExecContext(ctx, `DELETE FROM rules WHERE workspace = ?`, slug)
+	}
+	if err != nil {
+		fmt.Fprintf(s.c.Logger, "rules: removing the rules of %s: %v\n", slug, err)
+		return
+	}
+	for _, r := range rules {
+		if final(r.State) {
+			continue
+		}
+		s.mu.Lock()
+		delete(s.retry, r.Decision)
+		s.mu.Unlock()
+		if err := s.c.Scopes.RemoveScope(ctx, r.key()); err != nil {
+			fmt.Fprintf(s.c.Logger, "rule of decision %d: removing its directory: %v\n", r.Decision, err)
+		}
+	}
 }
 
 // release ends the caller's handling of the rule of the decision id.

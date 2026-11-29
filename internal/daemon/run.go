@@ -317,9 +317,12 @@ func (d *Daemon) open() (err error) {
 	}
 	d.store, d.log, d.ln = st, log, ln
 	// A step that fails from here on leaves neither the store nor the
-	// listen address open.
+	// listen address open, nor the rules' subscription to the log.
 	defer func() {
 		if err != nil {
+			if d.rules != nil {
+				d.rules.Close()
+			}
 			ln.Close()
 			st.Close()
 		}
@@ -352,11 +355,6 @@ func (d *Daemon) open() (err error) {
 		Clock: d.clock(), Logger: d.stderr,
 	})
 	d.sessions.Mount(d.api)
-	// The outcome numbers read the items, their threads and decisions and
-	// the session records, and count back from the daemon's clock.
-	d.stats = stats.New(stats.Config{Workspaces: d.workspaces, Items: d.items, Inbox: d.inbox, Sessions: d.sessions,
-		Clock: d.clock()})
-	d.stats.Mount(d.api)
 	// The scheduler runs the sessions through the service, and resends at
 	// each pass the reports the hub has not taken. It counts an item's
 	// sessions in the service's history and each workspace's tokens of the
@@ -380,6 +378,25 @@ func (d *Daemon) open() (err error) {
 	if err := d.wireWork(st, log); err != nil {
 		return err
 	}
+	d.wireReports(st, log)
+	d.sched.Mount(d.api)
+	// A workspace added again after its removal is not paused.
+	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
+	d.workspaces.Decorate(d.sched.DecorateWorkspace)
+	d.sessions.ObserveUsage(d.sched.ObserveUsage)
+	d.workspaces.SetTokensUsed(d.sched.TokensToday)
+	return nil
+}
+
+// wireReports builds what tells the person of the work: the outcome
+// numbers, the daily brief and the write-back to an item's issue, with
+// their routes and hooks.
+func (d *Daemon) wireReports(st *store.Store, log *event.Log) {
+	// The outcome numbers read the items, their threads and decisions and
+	// the session records, and count back from the daemon's clock.
+	d.stats = stats.New(stats.Config{Workspaces: d.workspaces, Items: d.items, Inbox: d.inbox, Sessions: d.sessions,
+		Clock: d.clock()})
+	d.stats.Mount(d.api)
 	// The daily brief reads what the outcome numbers read, and the files
 	// outside an item's plan that its implementation evaluated.
 	d.brief = brief.New(brief.Config{
@@ -397,13 +414,6 @@ func (d *Daemon) open() (err error) {
 	})
 	d.forge.RegisterWith(d.items)
 	d.workspaces.OnRemoved(d.forge.RemoveWorkspace)
-	d.sched.Mount(d.api)
-	// A workspace added again after its removal is not paused.
-	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
-	d.workspaces.Decorate(d.sched.DecorateWorkspace)
-	d.sessions.ObserveUsage(d.sched.ObserveUsage)
-	d.workspaces.SetTokensUsed(d.sched.TokensToday)
-	return nil
 }
 
 // wireWork builds, in order, the services that carry an item from its
@@ -448,6 +458,8 @@ func (d *Daemon) wireRules(st *store.Store, log *event.Log) error {
 		Sync: d.syncBeforeLanding, Land: d.land.LandChange, Verify: d.health.VerifyTip, Push: d.publish.PushTip,
 		Interval: d.env.RuleInterval, Clock: d.clock(), Logger: d.stderr,
 	})
+	// A removed workspace's threads go with it, and its rules with them.
+	d.workspaces.OnRemoved(d.rules.RemoveWorkspace)
 	return d.rules.RegisterDecision()
 }
 

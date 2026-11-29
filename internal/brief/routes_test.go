@@ -62,7 +62,7 @@ func TestBriefRoute_AnswersTheBriefSinceTheLastOneAndStoresNothing(t *testing.T)
 
 	// Later, the period starts at that brief.
 	later := until.Add(2 * time.Hour)
-	f.clock.Set(later)
+	f.Clock.Set(later)
 	status, body = f.get(t, "/api/v1/brief")
 	if err := json.Unmarshal(body, &got); status != 200 || err != nil || !got.Since.Equal(until) || !got.Until.Equal(later) {
 		t.Errorf("GET /api/v1/brief after the daily one = %d %s, want the brief from %v to %v", status, body, until, later)
@@ -72,7 +72,7 @@ func TestBriefRoute_AnswersTheBriefSinceTheLastOneAndStoresNothing(t *testing.T)
 func TestBriefRoute_AnswersTheBlocksOfTheWorkspacesWhenNothingHappened(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.clock.Set(local(28, 9, 0))
+	f.Clock.Set(local(28, 9, 0))
 
 	status, body := f.get(t, "/api/v1/brief")
 

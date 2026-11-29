@@ -5,10 +5,13 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/brief"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 )
 
@@ -21,7 +24,7 @@ func periodOf(since, until time.Time) string {
 // check runs one check of the fixture's runner at the local time at.
 func (f *fixture) check(t *testing.T, at time.Time) {
 	t.Helper()
-	f.clock.Set(at)
+	f.Clock.Set(at)
 	if err := f.brief.Check(context.Background()); err != nil {
 		t.Fatalf("Check at %v: %v", at, err)
 	}
@@ -44,7 +47,7 @@ func TestCheck_WritesOneBriefADayAtItsTimeWhenSomethingHappened(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
-	f.create(t, "Add a greeting", local(27, 12, 0))
+	f.Create(t, "Add a greeting", local(27, 12, 0))
 
 	f.check(t, local(28, 7, 59))
 	if got := f.briefs(t); len(got) != 0 {
@@ -72,11 +75,11 @@ func TestCheck_WritesOneBriefADayAtItsTimeWhenSomethingHappened(t *testing.T) {
 
 	// The next day nothing changed and no decision is open: no brief, the
 	// thread's mark as it was, and none later that day either.
-	if _, err := f.inbox.MarkRead(ctx, th.ID); err != nil {
+	if _, err := f.Inbox.MarkRead(ctx, th.ID); err != nil {
 		t.Fatal(err)
 	}
 	f.check(t, local(29, 8, 0))
-	f.create(t, "Add a farewell", local(29, 9, 0))
+	f.Create(t, "Add a farewell", local(29, 9, 0))
 	f.check(t, local(29, 10, 0))
 	th, _ = f.briefThread(t)
 	if got := f.briefs(t); len(got) != 1 || th.Unread || len(f.notifier.told()) != 1 {
@@ -92,11 +95,11 @@ func TestCheck_WritesOneBriefADayAtItsTimeWhenSomethingHappened(t *testing.T) {
 	}
 
 	// A decision that is open is reason enough.
-	own, err := f.inbox.WorkspaceThread(ctx, "demo")
+	own, err := f.Inbox.WorkspaceThread(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.open(t, "test", own.ID, "Go on?", local(30, 12, 0))
+	f.Open(t, "test", own.ID, "Go on?", local(30, 12, 0))
 	f.check(t, local(31, 8, 0))
 	if got := f.briefs(t); len(got) != 3 || len(f.notifier.told()) != 3 {
 		t.Errorf("with a decision open the thread holds %d briefs and %d notifications, want 3 and 3", len(got), len(f.notifier.told()))
@@ -117,18 +120,18 @@ func TestCheck_MakesTheBriefOfTodayOnlyOnceAcrossARestart(t *testing.T) {
 		{"the day's brief made already", func(t *testing.T, f *fixture) { f.check(t, local(30, 8, 0)) }, 1},
 		{"the last brief three days back", func(t *testing.T, f *fixture) {
 			f.check(t, local(27, 8, 0))
-			f.create(t, "Add a farewell", local(28, 12, 0))
+			f.Create(t, "Add a farewell", local(28, 12, 0))
 		}, 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			f.create(t, "Add a greeting", local(26, 12, 0))
-			f.create(t, "Add a greeting again", local(29, 12, 0))
+			f.Create(t, "Add a greeting", local(26, 12, 0))
+			f.Create(t, "Add a greeting again", local(29, 12, 0))
 			tt.before(t, f)
 
-			f.brief = f.newBrief()
+			f.brief = f.newBrief(f.Items)
 			f.check(t, local(30, 11, 0))
 			f.check(t, local(30, 12, 0))
 
@@ -136,5 +139,50 @@ func TestCheck_MakesTheBriefOfTodayOnlyOnceAcrossARestart(t *testing.T) {
 				t.Errorf("the thread holds %d briefs and %d notifications, want %d and %d", len(got), len(f.notifier.told()), tt.want, tt.want)
 			}
 		})
+	}
+}
+
+// listing is the items of the brief, which run fn, once, before their
+// first List after it is set.
+type listing struct {
+	brief.Items
+	mu sync.Mutex
+	fn func()
+}
+
+func (l *listing) List(ctx context.Context, filter item.Filter) ([]item.Item, error) {
+	l.mu.Lock()
+	fn := l.fn
+	l.fn = nil
+	l.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return l.Items.List(ctx, filter)
+}
+
+func TestCheck_StartsTheNextPeriodWhereTheLastBriefEnded(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	items := &listing{Items: f.Items}
+	f.brief = f.newBrief(items)
+	f.Create(t, "Add a greeting", local(27, 12, 0))
+	late := f.Create(t, "Add a farewell", local(27, 13, 0))
+	// The farewell is abandoned while the first brief is being made, after
+	// the end of its period.
+	items.fn = func() { f.Move(t, late.Number, "abandoned", "", local(28, 8, 1)) }
+
+	f.check(t, local(28, 8, 0))
+	f.check(t, local(29, 8, 0))
+
+	got := f.briefs(t)
+	if len(got) != 2 {
+		t.Fatalf("the brief thread holds %+v, want two briefs, the second for the farewell's abandon", got)
+	}
+	if !got[0].Time.Equal(local(28, 8, 0)) || !strings.HasPrefix(got[1].Text, periodOf(local(28, 8, 0), local(29, 8, 0))) {
+		t.Errorf("the briefs = %+v, want the first at the end of its period and the second from there", got)
+	}
+	if !strings.Contains(got[1].Text, "abandoned:\n    #"+strconv.FormatInt(late.Number, 10)+" Add a farewell") {
+		t.Errorf("the second brief = %q, want the farewell abandoned in it", got[1].Text)
 	}
 }

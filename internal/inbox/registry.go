@@ -12,8 +12,9 @@ type Kind struct {
 	Options []Option
 	// Detached is a kind whose decision holds nothing of the item whose
 	// thread it is opened in: OpenDecisions, which the item's waiting and
-	// what closes an item's decisions read, leaves it out, while the
-	// person's lists show it as any other.
+	// what closes an item's decisions read, and NotCarriedOut, which the
+	// scheduler holds an item on, leave it out, while the person's lists
+	// show it as any other.
 	Detached bool
 }
 

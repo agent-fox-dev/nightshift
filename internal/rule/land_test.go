@@ -279,6 +279,9 @@ func TestPass_LeavesALandedRuleWhoseHealthCommandOrPushFails(t *testing.T) {
 			if got := f.sched.Asked(); len(got) != 1 {
 				t.Errorf("sessions asked = %d, want only the one that wrote the rule", len(got))
 			}
+			if got := f.scopes.keys(); !slices.Equal(got, []string{fmt.Sprintf("rule-%d", d.ID)}) {
+				t.Errorf("scopes removed = %q, want the rule's once, which no session follows", got)
+			}
 		})
 	}
 }
@@ -387,130 +390,181 @@ func TestPass_DiscardsARuleAndAbandonsItsChange(t *testing.T) {
 
 func TestHandleAnswer_CarriesOutTheAnswerOnce(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T, ctx context.Context)
+	}{
+		{"the approve handler called twice", approveHandledTwice},
+		{"a land the hub could not be asked for, asked again", landAskedAgain},
+		{"a stop after the land answered and before the rule was stored as landed", stopBetweenLandAndLanded},
+		{"the discard handler called twice, the change abandoned already", discardHandledTwice},
+		{"a handler for a rule no longer proposed", handledTooLate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.run(t, context.Background())
+		})
+	}
+}
+
+// approveHandledTwice checks that the approve handler called twice has
+// the rule's checks reported, its land asked and its commit handed over once.
+func approveHandledTwice(t *testing.T, ctx context.Context) {
+	f := newFixture(t)
+	d, rd, number := f.proposed(t)
+	answered := f.answerRule(t, rd.ID, rule.OptionApprove, "")
+
+	for range 2 {
+		if err := f.svc.HandleAnswer(ctx, answered); err != nil {
+			t.Fatalf("HandleAnswer: %v", err)
+		}
+	}
+	f.passUntil(t, "the rule is published", func() bool { return f.rule(t, d.ID).State == rule.StatePublished })
+	f.svc.Pass(ctx)
+
+	if got := f.landing(number); !slices.Equal(got, approvedChecks) {
+		t.Errorf("the hub saw %q, want each check once and one land", got)
+	}
+	if got := f.out.calls(); len(got) != 2 {
+		t.Errorf("the health command and the push were called %q, want each once", got)
+	}
+}
+
+// landAskedAgain checks that a land the hub could not be asked for is
+// asked again after the retry interval, with the checks reported once.
+func landAskedAgain(t *testing.T, ctx context.Context) {
+	f := newFixture(t)
+	d, rd, number := f.proposed(t)
+	f.out.set(func(o *outside) {
+		o.land = func(context.Context, land.Request) (land.Outcome, error) {
+			o.set(func(o *outside) { o.land = nil })
+			return land.Outcome{}, errors.New("the hub did not answer")
+		}
+	})
+
+	f.answerRule(t, rd.ID, rule.OptionApprove, "")
+	f.svc.Pass(ctx)
+	f.svc.Pass(ctx)
+	if got := f.hub.LandRequests("demo", number); len(got) != 0 || f.rule(t, d.ID).State != rule.StateApproved {
+		t.Errorf("a pass before the retry interval sent %d land requests, want none and the rule approved", len(got))
+	}
+	f.clock.Add(rule.DefaultRetry)
+	f.passUntil(t, "the rule is published", func() bool { return f.rule(t, d.ID).State == rule.StatePublished })
+
+	if got := f.landing(number); !slices.Equal(got, approvedChecks) {
+		t.Errorf("the hub saw %q, want each check once and one land", got)
+	}
+}
+
+// stopBetweenLandAndLanded checks that a stop after the land answered and
+// before the rule was stored as landed asks for no second land.
+func stopBetweenLandAndLanded(t *testing.T, ctx context.Context) {
+	f := newFixture(t)
+	d, rd, number := f.proposed(t)
+	f.out.set(func(o *outside) {
+		o.land = func(ctx context.Context, req land.Request) (land.Outcome, error) {
+			if _, err := o.real(ctx, req); err != nil {
+				return land.Outcome{}, err
+			}
+			return land.Outcome{}, errors.New("stopped")
+		}
+	})
+	f.answerRule(t, rd.ID, rule.OptionApprove, "")
+	f.svc.Pass(ctx)
+	if got := f.rule(t, d.ID); got.State != rule.StateApproved {
+		t.Fatalf("the rule = %+v, want approved after the stop", got)
+	}
+
+	f.out.set(func(o *outside) { o.land = nil })
+	f.restart(t)
+	if err := f.svc.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	reads := len(f.hub.Sent(http.MethodGet, fmt.Sprintf("/api/v1/workspaces/demo/changes/%d", number)))
+	f.passUntil(t, "the rule is published", func() bool { return f.rule(t, d.ID).State == rule.StatePublished })
+
+	if got := f.hub.LandRequests("demo", number); len(got) != 1 {
+		t.Errorf("the hub saw %d land requests, want 1", len(got))
+	}
+	if got := len(f.hub.Sent(http.MethodGet, fmt.Sprintf("/api/v1/workspaces/demo/changes/%d", number))); got <= reads {
+		t.Errorf("the change was not read after the start")
+	}
+	if got := f.out.calls(); len(got) != 2 || !strings.HasPrefix(got[0], "verify demo ") {
+		t.Errorf("the health command and the push were called %q, want each once", got)
+	}
+}
+
+// discardHandledTwice checks that the discard handler called twice, with
+// the change abandoned already, discards the rule once.
+func discardHandledTwice(t *testing.T, ctx context.Context) {
+	f := newFixture(t)
+	d, rd, number := f.proposed(t)
+	if _, err := f.client.AbandonChange(ctx, "demo", number, "abandoned before a stop"); err != nil {
+		t.Fatal(err)
+	}
+	answered := f.answerRule(t, rd.ID, rule.OptionDiscard, "")
+
+	for range 2 {
+		if err := f.svc.HandleAnswer(ctx, answered); err != nil {
+			t.Fatalf("HandleAnswer: %v", err)
+		}
+	}
+	f.svc.Pass(ctx)
+
+	if got := f.rule(t, d.ID); got.State != rule.StateDiscarded {
+		t.Errorf("the rule = %+v, want discarded", got)
+	}
+	if got := f.entriesOf(t, f.thread(t).ID, "rule_discarded"); len(got) != 1 {
+		t.Errorf("rule_discarded entries = %+v, want one", got)
+	}
+}
+
+// handledTooLate checks that a handler called for a rule no longer
+// proposed leaves it and the hub alone.
+func handledTooLate(t *testing.T, ctx context.Context) {
+	f := newFixture(t)
+	d, rd, _ := f.proposed(t)
+	answered := f.answerRule(t, rd.ID, rule.OptionApprove, "")
+	f.passUntil(t, "the rule is published", func() bool { return f.rule(t, d.ID).State == rule.StatePublished })
+	before, requests := f.rule(t, d.ID), f.hub.APIRequests()
+
+	for _, option := range []string{rule.OptionApprove, rule.OptionRevise, rule.OptionDiscard} {
+		late := answered
+		late.Answer = &inbox.Answer{Option: option, Comment: "late"}
+		if err := f.svc.HandleAnswer(ctx, late); err != nil {
+			t.Errorf("HandleAnswer %s: %v", option, err)
+		}
+	}
+	f.svc.Pass(ctx)
+
+	if got := f.rule(t, d.ID); got.State != before.State || got.Comment != before.Comment {
+		t.Errorf("the rule = %+v, want it as it was: %+v", got, before)
+	}
+	if got := f.hub.APIRequests(); got != requests {
+		t.Errorf("the hub saw %d more requests, want none", got-requests)
+	}
+	if got := f.sched.Asked(); len(got) != 1 {
+		t.Errorf("sessions asked = %d, want only the one that wrote the rule", len(got))
+	}
+}
+
+func TestPass_CountsARevisedRuleWhoseSessionLeftItsChangeAsItWasAsAFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	t.Run("the approve handler called twice", func(t *testing.T) {
-		t.Parallel()
-		f := newFixture(t)
-		d, rd, number := f.proposed(t)
-		answered := f.answerRule(t, rd.ID, rule.OptionApprove, "")
+	f := newFixture(t)
+	d, rd, _ := f.proposed(t)
 
-		for range 2 {
-			if err := f.svc.HandleAnswer(ctx, answered); err != nil {
-				t.Fatalf("HandleAnswer: %v", err)
-			}
-		}
-		f.passUntil(t, "the rule is published", func() bool { return f.rule(t, d.ID).State == rule.StatePublished })
-		f.svc.Pass(ctx)
+	f.answerRule(t, rd.ID, rule.OptionRevise, "shorter")
+	f.sched.Then(f.writes(t, nil))
+	f.svc.Pass(ctx)
 
-		if got := f.landing(number); !slices.Equal(got, approvedChecks) {
-			t.Errorf("the hub saw %q, want each check once and one land", got)
-		}
-		if got := f.out.calls(); len(got) != 2 {
-			t.Errorf("the health command and the push were called %q, want each once", got)
-		}
-	})
-	t.Run("a land the hub could not be asked for, asked again", func(t *testing.T) {
-		t.Parallel()
-		f := newFixture(t)
-		d, rd, number := f.proposed(t)
-		f.out.set(func(o *outside) {
-			o.land = func(context.Context, land.Request) (land.Outcome, error) {
-				o.set(func(o *outside) { o.land = nil })
-				return land.Outcome{}, errors.New("the hub did not answer")
-			}
-		})
-
-		f.answerRule(t, rd.ID, rule.OptionApprove, "")
-		f.passUntil(t, "the rule is published", func() bool { return f.rule(t, d.ID).State == rule.StatePublished })
-
-		if got := f.landing(number); !slices.Equal(got, approvedChecks) {
-			t.Errorf("the hub saw %q, want each check once and one land", got)
-		}
-	})
-	t.Run("a stop after the land answered and before the rule was stored as landed", func(t *testing.T) {
-		t.Parallel()
-		f := newFixture(t)
-		d, rd, number := f.proposed(t)
-		f.out.set(func(o *outside) {
-			o.land = func(ctx context.Context, req land.Request) (land.Outcome, error) {
-				if _, err := o.real(ctx, req); err != nil {
-					return land.Outcome{}, err
-				}
-				return land.Outcome{}, errors.New("stopped")
-			}
-		})
-		f.answerRule(t, rd.ID, rule.OptionApprove, "")
-		f.svc.Pass(ctx)
-		if got := f.rule(t, d.ID); got.State != rule.StateApproved {
-			t.Fatalf("the rule = %+v, want approved after the stop", got)
-		}
-
-		f.out.set(func(o *outside) { o.land = nil })
-		f.restart(t)
-		if err := f.svc.Start(ctx); err != nil {
-			t.Fatalf("Start: %v", err)
-		}
-		reads := len(f.hub.Sent(http.MethodGet, fmt.Sprintf("/api/v1/workspaces/demo/changes/%d", number)))
-		f.passUntil(t, "the rule is published", func() bool { return f.rule(t, d.ID).State == rule.StatePublished })
-
-		if got := f.hub.LandRequests("demo", number); len(got) != 1 {
-			t.Errorf("the hub saw %d land requests, want 1", len(got))
-		}
-		if got := len(f.hub.Sent(http.MethodGet, fmt.Sprintf("/api/v1/workspaces/demo/changes/%d", number))); got <= reads {
-			t.Errorf("the change was not read after the start")
-		}
-		if got := f.out.calls(); len(got) != 2 || !strings.HasPrefix(got[0], "verify demo ") {
-			t.Errorf("the health command and the push were called %q, want each once", got)
-		}
-	})
-	t.Run("the discard handler called twice, the change abandoned already", func(t *testing.T) {
-		t.Parallel()
-		f := newFixture(t)
-		d, rd, number := f.proposed(t)
-		if _, err := f.client.AbandonChange(ctx, "demo", number, "abandoned before a stop"); err != nil {
-			t.Fatal(err)
-		}
-		answered := f.answerRule(t, rd.ID, rule.OptionDiscard, "")
-
-		for range 2 {
-			if err := f.svc.HandleAnswer(ctx, answered); err != nil {
-				t.Fatalf("HandleAnswer: %v", err)
-			}
-		}
-		f.svc.Pass(ctx)
-
-		if got := f.rule(t, d.ID); got.State != rule.StateDiscarded {
-			t.Errorf("the rule = %+v, want discarded", got)
-		}
-		if got := f.entriesOf(t, f.thread(t).ID, "rule_discarded"); len(got) != 1 {
-			t.Errorf("rule_discarded entries = %+v, want one", got)
-		}
-	})
-	t.Run("a handler for a rule no longer proposed", func(t *testing.T) {
-		t.Parallel()
-		f := newFixture(t)
-		d, rd, _ := f.proposed(t)
-		answered := f.answerRule(t, rd.ID, rule.OptionApprove, "")
-		f.passUntil(t, "the rule is published", func() bool { return f.rule(t, d.ID).State == rule.StatePublished })
-		before, requests := f.rule(t, d.ID), f.hub.APIRequests()
-
-		for _, option := range []string{rule.OptionApprove, rule.OptionRevise, rule.OptionDiscard} {
-			late := answered
-			late.Answer = &inbox.Answer{Option: option, Comment: "late"}
-			if err := f.svc.HandleAnswer(ctx, late); err != nil {
-				t.Errorf("HandleAnswer %s: %v", option, err)
-			}
-		}
-		f.svc.Pass(ctx)
-
-		if got := f.rule(t, d.ID); got.State != before.State || got.Comment != before.Comment {
-			t.Errorf("the rule = %+v, want it as it was: %+v", got, before)
-		}
-		if got := f.hub.APIRequests(); got != requests {
-			t.Errorf("the hub saw %d more requests, want none", got-requests)
-		}
-		if got := f.sched.Asked(); len(got) != 1 {
-			t.Errorf("sessions asked = %d, want only the one that wrote the rule", len(got))
-		}
-	})
+	if got := f.rule(t, d.ID); got.State != rule.StateWriting || !slices.Equal(got.Failures, []string{"no rule written"}) || got.Version != 1 {
+		t.Errorf("the rule = %+v, want writing at version 1 with the failure no rule written", got)
+	}
+	if got := f.ruleDecisions(t); len(got) != 0 {
+		t.Errorf("rule decisions = %+v, want none for the version proposed already", got)
+	}
+	if got := f.branches(); !slices.Equal(got, []string{branch(d.ID, 1), branch(d.ID, 1), branch(d.ID, 1)}) {
+		t.Errorf("sessions were asked on %q, want each on the change's branch %s", got, branch(d.ID, 1))
+	}
 }

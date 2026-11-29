@@ -557,21 +557,23 @@ func TestPushTip_PushesTheDefaultBranchOnceAndOnlyAVerifiedHeadOfAWorkspaceThatM
 		given func(t *testing.T, f *fixture)
 		// ok and err are what PushTip returns, err "" for nil; refused
 		// names the hub's error a refused push returns, and pushes how
-		// many pushes the hub saw.
+		// many pushes the hub saw; quiet is a refusal made without a
+		// request to the hub.
 		ok      bool
 		err     string
 		refused string
 		pushes  int
+		quiet   bool
 	}{
 		{name: "a head origin lacks is pushed", given: func(t *testing.T, f *fixture) {
 			f.health.pass("demo", f.repo.AddCommit(t, map[string]string{"rule.md": "Never cache.\n"}, "Add the rule"))
 		}, ok: true, pushes: 1},
 		{name: "a head origin has is up to date", given: func(*testing.T, *fixture) {}, ok: true, pushes: 1},
-		{name: "a red workspace", given: func(t *testing.T, f *fixture) { f.ws.set("demo", workspace.Red) }, err: "workspace red"},
-		{name: "a held workspace", given: func(t *testing.T, f *fixture) { f.ws.set("demo", workspace.Held) }, err: "workspace held"},
-		{name: "a tip awaiting its health command", given: func(t *testing.T, f *fixture) { f.health.set("demo", true) }, err: "tip pending"},
+		{name: "a red workspace", given: func(t *testing.T, f *fixture) { f.ws.set("demo", workspace.Red) }, err: "workspace red", quiet: true},
+		{name: "a held workspace", given: func(t *testing.T, f *fixture) { f.ws.set("demo", workspace.Held) }, err: "workspace held", quiet: true},
+		{name: "a tip awaiting its health command", given: func(t *testing.T, f *fixture) { f.health.set("demo", true) }, err: "tip pending", quiet: true},
 		{name: "a hub not available to the worker token", given: func(t *testing.T, f *fixture) { f.hub.Lose(t, f.client.Ready) },
-			err: "hub unavailable"},
+			err: "hub unavailable", quiet: true},
 		{name: "an item of the workspace verifying", given: func(t *testing.T, f *fixture) { f.walkedItem(t, item.StateVerifying) },
 			err: "item verifying"},
 		{name: "a head no health command passed on", given: func(t *testing.T, f *fixture) {
@@ -589,8 +591,13 @@ func TestPushTip_PushesTheDefaultBranchOnceAndOnlyAVerifiedHeadOfAWorkspaceThatM
 			tc.given(t, f)
 			before := f.workspaceEntries(t)
 			head := f.repo.Head(t)
+			requests := len(f.hub.Requests())
 
 			ok, err := f.svc.PushTip(context.Background(), "demo")
+
+			if sent := f.hub.Requests()[requests:]; tc.quiet && len(sent) != 0 {
+				t.Errorf("the hub saw %d requests, the first %s %s, want none", len(sent), sent[0].Method, sent[0].Path)
+			}
 
 			var he *hub.Error
 			switch {

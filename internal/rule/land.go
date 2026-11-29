@@ -26,14 +26,18 @@ const (
 )
 
 // HandleAnswer is the inbox's handler of every answer to a rule decision.
-// It carries the answer out on the rule the decision was opened for while
-// the rule is proposed with that decision: approve makes it approved,
-// revise has it written again with the comment, and discard abandons its
-// change and discards it. A rule past that point is left as it is, so
-// that a second call does nothing. A rule another call handles is left to
-// it: a pass reads the answer from the decision itself.
+// It records the answer on the rule the decision was opened for while the
+// rule is proposed with that decision, asking nothing of the hub: approve
+// makes it approved and revise has it written again with the comment.
+// Discard is left to the next pass, which abandons the rule's change and
+// discards the rule, reading the answer from the decision itself, as it
+// does for a rule another call handles. A rule past that point is left as
+// it is, so that a second call does nothing.
 func (s *Service) HandleAnswer(ctx context.Context, d inbox.Decision) error {
 	defer s.Wake()
+	if d.Answer != nil && d.Answer.Option == OptionDiscard {
+		return nil
+	}
 	rules, err := s.list(ctx, `rule_decision = ?`, d.ID)
 	if err != nil || len(rules) == 0 {
 		return err
@@ -215,8 +219,9 @@ func (s *Service) landed(ctx context.Context, r Rule, sha string) error {
 // origin, once for a rule: the mark is stored before the calls. A rule
 // whose health command failed (the workspace is red then, with the
 // decision of the health command's own) or whose push did not reach
-// origin stays landed: its commit reaches origin with the next push of
-// the branch.
+// origin stays landed, its scope's directory removed and the passes
+// leaving it out: its commit reaches origin with the next push of the
+// branch.
 func (s *Service) handOver(ctx context.Context, r Rule) error {
 	if r.HandedOver {
 		return nil
@@ -231,6 +236,7 @@ func (s *Service) handOver(ctx context.Context, r Rule) error {
 	}
 	if err := s.c.Verify(ctx, r.Workspace, r.LandedSHA); err != nil {
 		fmt.Fprintf(s.c.Logger, "rule of decision %d: the health command on %s: %v\n", r.Decision, r.LandedSHA, err)
+		s.removeScope(ctx, r)
 		return nil
 	}
 	pushed, err := s.c.Push(ctx, r.Workspace)
@@ -239,6 +245,7 @@ func (s *Service) handOver(ctx context.Context, r Rule) error {
 			err = errors.New("origin does not have it")
 		}
 		fmt.Fprintf(s.c.Logger, "rule of decision %d: the push of %s: %v\n", r.Decision, r.Workspace, err)
+		s.removeScope(ctx, r)
 		return nil
 	}
 	text := fmt.Sprintf("rule for decision %d is on origin", r.Decision)
@@ -277,8 +284,14 @@ func (s *Service) finish(ctx context.Context, r Rule, from, to string, e inbox.E
 	if err != nil {
 		return err
 	}
+	s.removeScope(ctx, r)
+	return nil
+}
+
+// removeScope removes the directory of the scope of the rule r, which no
+// session of it follows; a failure is written to the logger.
+func (s *Service) removeScope(ctx context.Context, r Rule) {
 	if err := s.c.Scopes.RemoveScope(ctx, r.key()); err != nil {
 		fmt.Fprintf(s.c.Logger, "rule of decision %d: removing its directory: %v\n", r.Decision, err)
 	}
-	return nil
 }
