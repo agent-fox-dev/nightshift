@@ -3,7 +3,7 @@
   "spec_id": "08",
   "spec_name": "health_and_publishing",
   "schema_version": 3,
-  "updated_at": "2026-11-29T13:11:24Z",
+  "updated_at": "2026-11-29T13:13:42Z",
   "tasks": [
     {
       "id": 1,
@@ -663,7 +663,48 @@
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the smoke test of a path whose components the tasks built; it runs on the finished tree",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_VerifiesALandedChangeAndPublishesItToOrigin",
+              "passed": {
+                "at": "2026-11-29T13:13:34Z",
+                "tree": "29d2a1d705dd8114bd6c985ac7a5c6ed79fe88b6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "the smoke test of a path whose components the tasks built; it runs on the finished tree",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_RepairsAMainBranchALandingBrokeOnceAndThenRevertsTheLanding",
+              "passed": {
+                "at": "2026-11-29T13:13:34Z",
+                "tree": "29d2a1d705dd8114bd6c985ac7a5c6ed79fe88b6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "no_red": "the smoke test of a path whose components the tasks built; it runs on the finished tree",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_HoldsAWorkspaceWhoseOriginRefusesThePushUntilThePersonRetries",
+              "passed": {
+                "at": "2026-11-29T13:13:34Z",
+                "tree": "29d2a1d705dd8114bd6c985ac7a5c6ed79fe88b6"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
