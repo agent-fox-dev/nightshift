@@ -131,6 +131,20 @@ package is split: the remaining parts become new items, which wait until
 you run `nightshift item plan <N>`. An imported spec package is planned
 already and goes straight to `ready`.
 
+A `ready` item is implemented without you: once the packages its package
+depends on are finished on the default branch, an implementer session
+implements the package with `af-impl` in the item's task fork and pushes.
+nightshift believes the hub, not the session: the change must have a new
+version and the package no open task. It runs the package's gate
+(`speca`'s) on every version and reports it as the check `nightshift-gate`,
+has a reviewer with a fresh context review every gated version and reports
+`nightshift-review`, and sends work back to the implementer as findings
+until both agree; then the item is `landing`. You are asked in two cases: a
+version that touches a path a rule blocks (`blocked`: `revise` or
+`abandon`), and a reviewer who objected three times in a row
+(`review_disagreement`: `side_with_reviewer`, `side_with_implementer` or
+`abandon`). A reviewer's verdict is a check, never an approval.
+
 Where nightshift cannot go on by itself it asks you through a decision with
 fixed options, which waits in the inbox until you answer it; nothing is
 decided for you. `nightshift inbox` shows the decisions waiting for you
@@ -144,7 +158,7 @@ what happens. Set `[notify] command` to be told when you are needed
 - [docs/cli.md](docs/cli.md): both programs, their flags, exit codes and signals
 - [docs/configuration.md](docs/configuration.md): the configuration file and the start checks
 - [docs/api.md](docs/api.md): the HTTP API
-- [docs/architecture.md](docs/architecture.md): packages, the start sequence, work items and the inbox, planning, workspaces and extension points
+- [docs/architecture.md](docs/architecture.md): packages, the start sequence, work items and the inbox, planning, implementation and review, workspaces and extension points
 - [docs/adr/](docs/adr/): the decisions the code follows
 
 ## Development
