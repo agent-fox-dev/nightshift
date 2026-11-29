@@ -134,6 +134,9 @@ func TestRunSession_RefusesASessionAtTheLimitPerItem(t *testing.T) {
 				if _, err := f.inbox.Answer(ctx, d.ID, inbox.Answer{Option: "yes"}); err != nil {
 					t.Fatal(err)
 				}
+				if err := f.inbox.Dispatch(ctx); err != nil {
+					t.Fatal(err)
+				}
 			}
 			runAll(tc.then)
 

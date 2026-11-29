@@ -90,6 +90,14 @@ func (i *Inbox) noteFailure(ctx context.Context, d Decision, failed error) error
 	})
 }
 
+// NotCarriedOut returns the answered decisions of the work item item,
+// with 0 of every item, whose answer is not carried out yet, in the order
+// they were answered.
+func (i *Inbox) NotCarriedOut(ctx context.Context, item int64) ([]Decision, error) {
+	return decisions(ctx, i.db, `d.state = 'answered' AND d.carried_out = 0 AND t.kind = 'item' AND (? = 0 OR t.item = ?) ORDER BY d.answered_at, d.id`,
+		item, item)
+}
+
 // Pending is the number of stored answers not carried out yet.
 func (i *Inbox) Pending(ctx context.Context) (int, error) {
 	var n int

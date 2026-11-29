@@ -183,8 +183,9 @@ session still `running` as interrupted and reports it to the hub.
 `item.*`, `decision.*` and `session.*` event. A pass calls, each in a
 goroutine of its own, the step registered for the state of every item that
 is not done or abandoned or being abandoned, is not paused, waits on no
-decision, has no answer to one of the scheduler's decisions that is not
-carried out yet (stored, or held by a pause) and has no step running; an
+decision, has no answer to one of its decisions that is not carried out
+yet (stored and its handler not returned, or held by a pause), whatever
+the decision's kind, and has no step running; an
 item whose step returned after the pass listed the items is left to the
 next pass, which reads it as that step left it. A step asks for a session
 with `RunSession`, which waits for its turn. A waiting request starts once
@@ -192,9 +193,8 @@ it passes the start checks in order, each asked about the item as it is
 then: the hub is available for the worker token (`the hub`), its item is
 not `done` or `abandoned` (the request returns `sched.ErrNotStarted`), its
 item is not paused (`the resume`), no decision of its item is open
-(`the answer to decision <id>`), no answer to one of the scheduler's
-decisions of its item waits to be carried out
-(`the carrying out of decision <id>`), its workspace is below its daily
+(`the answer to decision <id>`), no answer to a decision of its item
+waits to be carried out (`the carrying out of decision <id>`), its workspace is below its daily
 limit unless it is a repair (`the daily limit`), every guard allows it
 (the guard's reason, `the start guard <name>` for one that gives none,
 `the start guard <name> panicked: <value>` for one that panics), a place
@@ -660,8 +660,9 @@ not pass, make the item, or the workspace, wait 1 minute. Once every
 condition holds, it reports `nightshift-release` through
 `(*impl.Service).ReportCheck`, records the land as sent, and calls
 `LandChange`. The step lands nothing while an answer to the item's
-`approval` or `conflict` decision is not carried out yet: the scheduler
-holds a step back only for the decisions it opened itself (ADR 09).
+`approval` or `conflict` decision is not carried out yet (ADR 09), which
+the scheduler's hold of an item with an answer not carried out covers as
+well.
 
 **`LandChange`** sends `POST …/changes/{number}/land?wait=30` with the
 worker token and the body `{"expected_version"}`, plus `session_id` when it

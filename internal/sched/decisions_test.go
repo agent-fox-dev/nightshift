@@ -419,16 +419,26 @@ func TestPass_HoldsAnItemWhoseAnswerIsNotCarriedOutYet(t *testing.T) {
 	}{
 		{"session_failed answered retry", sched.KindSessionFailed, "retry"},
 		{"session_limit answered continue", sched.KindSessionLimit, "continue"},
+		{"a decision another service opened answered", "test", "yes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t, 3, func(c *sched.Config) { c.MaxSessions = 2 })
-			actions := []action{{step: "implement", record: "a"}, {step: "implement", record: "b"}}
-			if tc.kind == sched.KindSessionLimit {
+			var actions []action
+			switch tc.kind {
+			case sched.KindSessionFailed:
+				actions = []action{{step: "implement", record: "a"}, {step: "implement", record: "b"}}
+			case sched.KindSessionLimit:
 				actions = []action{{step: "implement", result: completed}, {step: "implement", result: completed}, {step: "implement", result: completed}}
 			}
 			newStepper(f, actions)
-			n := f.in(t, item.StateImplementing).Number
+			it := f.in(t, item.StateImplementing)
+			n := it.Number
+			if tc.kind == "test" {
+				if _, err := f.inbox.Open(ctx, inbox.OpenRequest{Kind: tc.kind, Thread: it.Thread, Question: "Go on?", Recommended: "yes"}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for range 10 {
 				if len(f.openDecisions(t, n)) > 0 {
 					break

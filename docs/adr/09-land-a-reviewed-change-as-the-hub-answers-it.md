@@ -67,11 +67,13 @@ names them, so that the code is not read as drift from the package.
   (`TestApprovalAnswers_AreCarriedOutForADecisionOpenedJustBeforeAStop`,
   `TestStep_FindsThePolicyDecisionAStopLeftUnkept`).
 - **The step lands nothing while an answer of the item's own decisions
-  waits to be carried out.** The scheduler holds a step back only for the
-  decisions it opened itself (`internal/sched/decisions.go`), so the step
-  of `landing` may run between the answer to an `approval` or `conflict`
-  decision and its handler; a land then would open a second decision, or
-  land an item the person is abandoning. While the item's `approval`
+  waits to be carried out.** A step of `landing` run between the answer
+  to an `approval` or `conflict` decision and its handler would open a
+  second decision, or land an item the person is abandoning. The scheduler
+  holds an item's step while any answer of the item is not carried out
+  (`internal/sched/decisions.go`, which at first held back only the
+  decisions the scheduler opened itself); the step keeps its own guard,
+  which also reads the land's own record of what an answer carried out. While the item's `approval`
   decision for the version is answered and its answer not stored as
   carried out (the approved version, the rejection's rework), or its
   `conflict` decision is answered and not carried out
