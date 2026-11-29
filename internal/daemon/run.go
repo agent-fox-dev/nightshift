@@ -38,6 +38,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/rule"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/takeover"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
@@ -340,6 +341,11 @@ func (d *Daemon) open() (err error) {
 		Clock: d.clock(), Logger: d.stderr,
 	})
 	d.sessions.Mount(d.api)
+	// The outcome numbers read the items, their threads and decisions and
+	// the session records, and count back from the daemon's clock.
+	d.stats = stats.New(stats.Config{Workspaces: d.workspaces, Items: d.items, Inbox: d.inbox, Sessions: d.sessions,
+		Clock: d.clock()})
+	d.stats.Mount(d.api)
 	// The scheduler runs the sessions through the service, and resends at
 	// each pass the reports the hub has not taken. It counts an item's
 	// sessions in the service's history and each workspace's tokens of the
@@ -858,6 +864,7 @@ type Daemon struct {
 	health     *health.Service
 	publish    *publish.Service
 	rules      *rule.Service
+	stats      *stats.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer

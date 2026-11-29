@@ -538,6 +538,13 @@ func (i *Inbox) OpenDecisions(ctx context.Context, item int64) ([]Decision, erro
 	return decisions(ctx, i.db, where+` ORDER BY d.opened_at, d.id`, args...)
 }
 
+// WorkspaceDecisions returns every decision of the threads of the
+// workspace slug, those of its items and its own, in every state, oldest
+// first.
+func (i *Inbox) WorkspaceDecisions(ctx context.Context, slug string) ([]Decision, error) {
+	return decisions(ctx, i.db, `t.workspace = ? ORDER BY d.opened_at, d.id`, slug)
+}
+
 // openDecisionsOf returns the open decisions of each of the threads ids,
 // oldest first.
 func openDecisionsOf(ctx context.Context, q querier, ids []int64) (map[int64][]Decision, error) {

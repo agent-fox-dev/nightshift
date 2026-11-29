@@ -1359,3 +1359,58 @@ exec sleep 30`)
 	f.svc.InterruptAll(ctx)
 	<-ran
 }
+
+func TestRecords_ListsTheFinishedSessionsOfAnItemOrAWorkspace(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := session.NewService(session.Deps{Store: storetest.Open(t)})
+	at := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
+	records := []session.Record{
+		{ID: "s-1", Item: 12, Workspace: "demo", Role: session.RoleImplementer, Step: "implement", Outcome: session.Failed,
+			Reason: "broken", Tokens: 50, StartedAt: at(0), EndedAt: at(1)},
+		{ID: "s-3", Item: 12, Workspace: "demo", Role: session.RoleReviewer, Step: "review", Outcome: session.Completed,
+			Tokens: 200, StartedAt: at(4), EndedAt: at(5)},
+		{ID: "s-2", Item: 12, Workspace: "demo", Role: session.RoleImplementer, Step: "implement", Outcome: session.Completed,
+			Tokens: 1000, StartedAt: at(2), EndedAt: at(3)},
+		{ID: "s-4", Item: 13, Workspace: "other", Role: session.RolePlanner, Step: "plan", Outcome: session.Interrupted,
+			Tokens: 70, StartedAt: at(1), EndedAt: at(6)},
+		{ID: "s-5", Workspace: "demo", Role: session.RolePlanner, Step: "rule", Outcome: session.Completed,
+			Tokens: 30, StartedAt: at(6), EndedAt: at(7)},
+	}
+	for _, rec := range records {
+		if err := svc.RecordEnded(ctx, rec); err != nil {
+			t.Fatalf("RecordEnded(%s): %v", rec.ID, err)
+		}
+	}
+	// A session that runs is no finished one; it is listed by item and
+	// workspace, and left out by the end.
+	running := session.Record{ID: "s-6", Item: 12, Workspace: "demo", Role: session.RoleImplementer, Step: "implement",
+		Outcome: "running", StartedAt: at(8)}
+	if err := svc.RecordEnded(ctx, running); err == nil {
+		t.Error("RecordEnded(a running session) = nil, want an error")
+	}
+
+	s1, s2, s3, s4, s5 := records[0], records[2], records[1], records[3], records[4]
+	for _, tc := range []struct {
+		name   string
+		filter session.RecordFilter
+		want   []session.Record
+	}{
+		{"the item's, oldest start first", session.RecordFilter{Item: 12}, []session.Record{s1, s2, s3}},
+		{"the workspace's, a scope's among them", session.RecordFilter{Workspace: "demo"}, []session.Record{s1, s2, s3, s5}},
+		{"those ended from the start of the time and before its end", session.RecordFilter{EndedFrom: at(3), EndedTo: at(7)}, []session.Record{s4, s2, s3}},
+		{"the workspace's ended in a time", session.RecordFilter{Workspace: "demo", EndedFrom: at(1), EndedTo: at(4)}, []session.Record{s1, s2}},
+		{"an item with none", session.RecordFilter{Item: 14}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := svc.Records(ctx, tc.filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Records(%+v) =\n%+v\nwant\n%+v", tc.filter, got, tc.want)
+			}
+		})
+	}
+}

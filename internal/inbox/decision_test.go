@@ -596,3 +596,53 @@ func TestOpenDecisions_LeavesOutTheDecisionsOfADetachedKind(t *testing.T) {
 		t.Errorf("Decision(%d) = %+v, want the open decision", aside.ID, d)
 	}
 }
+
+func TestWorkspaceDecisions_ListsEveryDecisionOfTheWorkspacesThreadsOldestFirst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.declareTest(t)
+	threads := f.itemThreads(t, []int64{7, 8}, func(n int64) string {
+		if n == 8 {
+			return "other"
+		}
+		return "demo"
+	}, func(int64) time.Time { return t0 })
+	own, err := f.inbox.WorkspaceThread(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.clock.Set(at(1))
+	answered := f.open(t, threads[0].ID, "Go on with 7?")
+	f.clock.Set(at(2))
+	f.open(t, threads[1].ID, "Go on with 8?")
+	f.clock.Set(at(3))
+	onWorkspace := f.open(t, own.ID, "Go on with demo?")
+	f.clock.Set(at(4))
+	closed := f.open(t, threads[0].ID, "And then?")
+	f.clock.Set(at(5))
+	f.answer(t, answered.ID, inbox.Answer{Option: "yes"})
+	if _, err := f.inbox.Close(ctx, closed.ID, "superseded"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := f.inbox.WorkspaceDecisions(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids, states []string
+	for _, d := range got {
+		ids = append(ids, fmt.Sprint(d.ID))
+		states = append(states, d.State)
+	}
+	wantIDs := []string{fmt.Sprint(answered.ID), fmt.Sprint(onWorkspace.ID), fmt.Sprint(closed.ID)}
+	if !slices.Equal(ids, wantIDs) || !slices.Equal(states, []string{inbox.StateAnswered, inbox.StateOpen, inbox.StateClosed}) {
+		t.Errorf("WorkspaceDecisions(demo) = %v in the states %v, want %v answered, open and closed", ids, states, wantIDs)
+	}
+	if len(got) > 0 && (got[0].Answer == nil || !got[0].Answer.Time.Equal(at(5)) || !got[0].OpenedAt.Equal(at(1))) {
+		t.Errorf("the answered decision = %+v, want it opened at %v and answered at %v", got[0], at(1), at(5))
+	}
+	if none, err := f.inbox.WorkspaceDecisions(ctx, "quiet"); err != nil || len(none) != 0 {
+		t.Errorf("WorkspaceDecisions(quiet) = %v, %v; want none", none, err)
+	}
+}

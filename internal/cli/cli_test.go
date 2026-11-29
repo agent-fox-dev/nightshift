@@ -651,3 +651,97 @@ func TestPauseAndResume_PrintTheirLineOrTheRefusal(t *testing.T) {
 		})
 	}
 }
+
+// statsRow is a workspace's row of GET /api/v1/stats with the members
+// given replacing those of the demo row of 30 days.
+func statsRow(replace ...string) string {
+	members := []string{`"workspace":"demo"`, `"done":2`, `"abandoned":1`, `"first_pass":50`, `"sessions_per_item":4`,
+		`"reverted":1`, `"taken_over":1`, `"decisions_per_done_item":1.5`, `"decision_wait_seconds":7200`,
+		`"creation_to_done_seconds":50400`, `"tokens_per_done_item":1175`}
+	for _, r := range replace {
+		name, _, _ := strings.Cut(r, ":")
+		for i, m := range members {
+			if strings.HasPrefix(m, name+":") {
+				members[i] = r
+			}
+		}
+	}
+	return "{" + strings.Join(members, ",") + "}"
+}
+
+func TestStats_PrintsTheNumbersOfEachWorkspace(t *testing.T) {
+	t.Parallel()
+	const demo = "demo, last 30 days\n  done 2, abandoned 1\n  first pass 50%, sessions per item 4\n  reverted 1, taken over 1\n" +
+		"  decisions per done item 1.5, decision wait 2h 0m\n  creation to done 14h 0m\n  tokens per done item 1175\n"
+	empty := statsRow(`"workspace":"empty"`, `"done":0`, `"abandoned":0`, `"first_pass":null`, `"sessions_per_item":null`,
+		`"reverted":0`, `"taken_over":0`, `"decisions_per_done_item":null`, `"decision_wait_seconds":null`,
+		`"creation_to_done_seconds":null`, `"tokens_per_done_item":null`)
+	tests := []struct {
+		name   string
+		args   []string
+		query  string
+		body   string
+		stdout string
+	}{
+		{"the demo row of 30 days", []string{"stats", "demo", "--days", "30"}, "days=30&workspace=demo",
+			`{"days":30,"workspaces":[` + statsRow() + `]}`, demo},
+		{"the days before the slug", []string{"stats", "--days", "30", "demo"}, "days=30&workspace=demo",
+			`{"days":30,"workspaces":[` + statsRow() + `]}`, demo},
+		{"every workspace, nothing asked", []string{"stats"}, "",
+			`{"days":30,"workspaces":[` + statsRow() + `,` + empty + `]}`,
+			demo + "empty, last 30 days\n  done 0, abandoned 0\n  first pass -, sessions per item -\n  reverted 0, taken over 0\n" +
+				"  decisions per done item -, decision wait -\n  creation to done -\n  tokens per done item -\n"},
+		{"a wait of a day and more", []string{"stats", "demo"}, "workspace=demo",
+			`{"days":30,"workspaces":[` + statsRow(`"decision_wait_seconds":93600`, `"creation_to_done_seconds":540`,
+				`"sessions_per_item":3.5`, `"tokens_per_done_item":1175.5`) + `]}`,
+			"demo, last 30 days\n  done 2, abandoned 1\n  first pass 50%, sessions per item 3.5\n  reverted 1, taken over 1\n" +
+				"  decisions per done item 1.5, decision wait 1d 2h\n  creation to done 9m\n  tokens per done item 1175.5\n"},
+		{"--json", []string{"stats", "demo", "--days", "30", "--json"}, "days=30&workspace=demo",
+			`{"days":30,"workspaces":[` + statsRow() + `]}`, `{"days":30,"workspaces":[` + statsRow() + `]}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			d := newFakeDaemon(t, 200, tt.body)
+
+			code, stdout, stderr := newClient(t).run(append(tt.args, "--addr", d.addr())...)
+
+			if code != 0 || stdout != tt.stdout || stderr != "" {
+				t.Errorf("exit code, stdout, stderr = %d, %q, %q; want 0, %q, nothing", code, stdout, stderr, tt.stdout)
+			}
+			if got := d.seen(); len(got) != 1 || got[0].method != http.MethodGet || got[0].path != "/api/v1/stats" || got[0].query != tt.query {
+				t.Errorf("the daemon saw %+v, want one GET /api/v1/stats?%s", got, tt.query)
+			}
+		})
+	}
+}
+
+func TestStats_RefusesAWrongCommandLine(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"no days", []string{"stats", "--days", "0"}},
+		{"more days than a year", []string{"stats", "--days", "366"}},
+		{"days that are no number", []string{"stats", "--days", "x"}},
+		{"days with a fraction", []string{"stats", "demo", "--days", "1.5"}},
+		{"a second slug", []string{"stats", "a", "b"}},
+		{"an unknown flag", []string{"stats", "--weeks", "2"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			d := newFakeDaemon(t, 200, `{"days":30,"workspaces":[]}`)
+
+			code, stdout, stderr := newClient(t).run(append(tt.args, "--addr", d.addr())...)
+
+			if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: nightshift stats") {
+				t.Errorf("exit code, stdout, stderr = %d, %q, %q; want 2, nothing and the usage of stats", code, stdout, stderr)
+			}
+			if got := d.seen(); len(got) != 0 {
+				t.Errorf("the daemon saw %v, want no request", got)
+			}
+		})
+	}
+}

@@ -217,6 +217,92 @@ type Record struct {
 	Reason    string
 	Tokens    int64
 	StartedAt time.Time
+	// Item, Workspace and EndedAt are filled by Records: the item, 0 for
+	// a session of a scope, the workspace, and the end, zero while it
+	// runs.
+	Item      int64
+	Workspace string
+	EndedAt   time.Time
+}
+
+// RecordFilter selects the records of Records; a member left zero
+// selects nothing out.
+type RecordFilter struct {
+	Item      int64
+	Workspace string
+	// EndedFrom and EndedTo keep the sessions that ended at EndedFrom or
+	// later and before EndedTo; either one set leaves out the sessions
+	// that are running.
+	EndedFrom, EndedTo time.Time
+}
+
+// Records returns the sessions f selects, oldest start first, each with
+// its tokens counted as Usage.Tokens counts them.
+func (s *Service) Records(ctx context.Context, f RecordFilter) ([]Record, error) {
+	where, args := []string{"1"}, []any{}
+	if f.Item != 0 {
+		where, args = append(where, "item = ?"), append(args, f.Item)
+	}
+	if f.Workspace != "" {
+		where, args = append(where, "workspace = ?"), append(args, f.Workspace)
+	}
+	if !f.EndedFrom.IsZero() {
+		where, args = append(where, "ended_at >= ?"), append(args, f.EndedFrom.UnixNano())
+	}
+	if !f.EndedTo.IsZero() {
+		where, args = append(where, "ended_at < ?"), append(args, f.EndedTo.UnixNano())
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, item, workspace, role, step, status, reason,
+			input_tokens + cache_creation_tokens + output_tokens, started_at, ended_at
+		FROM sessions WHERE `+strings.Join(where, " AND ")+` ORDER BY started_at, rowid`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("the session records: %w", err)
+	}
+	defer rows.Close()
+	var out []Record
+	for rows.Next() {
+		var rec Record
+		var started int64
+		var ended sql.NullInt64
+		if err := rows.Scan(&rec.ID, &rec.Item, &rec.Workspace, &rec.Role, &rec.Step, &rec.Outcome, &rec.Reason, &rec.Tokens,
+			&started, &ended); err != nil {
+			return nil, fmt.Errorf("the session records: %w", err)
+		}
+		rec.StartedAt = time.Unix(0, started).UTC()
+		if ended.Valid {
+			rec.EndedAt = time.Unix(0, ended.Int64).UTC()
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("the session records: %w", err)
+	}
+	return out, nil
+}
+
+// RecordEnded stores rec as the record of a session that ended, as the
+// store would keep it had the service run it, its tokens counted as
+// input tokens; it is for a store seeded with sessions that were never
+// run. A record with no id, an outcome that is not one of an end or no
+// end is refused.
+func (s *Service) RecordEnded(ctx context.Context, rec Record) error {
+	switch {
+	case rec.ID == "":
+		return errors.New("a session record needs its id")
+	case rec.Outcome != Completed && rec.Outcome != Failed && rec.Outcome != Interrupted:
+		return fmt.Errorf("session %s: the outcome %q is not one of an ended session", rec.ID, rec.Outcome)
+	case rec.EndedAt.IsZero():
+		return fmt.Errorf("session %s: an ended session needs its end", rec.ID)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, item, workspace, fork, role, model, step, status, reason,
+			input_tokens, started_at, ended_at)
+		VALUES (?, ?, ?, '', ?, '', ?, ?, ?, ?, ?, ?)`,
+		rec.ID, rec.Item, rec.Workspace, rec.Role, rec.Step, rec.Outcome, rec.Reason, rec.Tokens,
+		rec.StartedAt.UnixNano(), rec.EndedAt.UnixNano())
+	if err != nil {
+		return fmt.Errorf("session %s: %w", rec.ID, err)
+	}
+	return nil
 }
 
 // Started returns the sessions of the item n of one of roles that started
