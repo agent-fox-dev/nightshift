@@ -48,8 +48,7 @@ func (a *actions) all() []string {
 func (f *fixture) recorded(t *testing.T) *actions {
 	t.Helper()
 	a := &actions{}
-	f.sessions.mu.Lock()
-	f.sessions.seen = func(req sched.Request) {
+	f.sessions.OnRequest(func(req sched.Request) {
 		mode := "another"
 		for _, m := range []string{"--no-merge", "--rework"} {
 			if strings.Contains(req.Prompt, m) {
@@ -57,8 +56,7 @@ func (f *fixture) recorded(t *testing.T) *actions {
 			}
 		}
 		a.note("session " + mode)
-	}
-	f.sessions.mu.Unlock()
+	})
 	impl.SetEvaluation(f.svc, func(ctx context.Context, n int64, ch hub.Change) error {
 		a.note(fmt.Sprintf("evaluation of version %d", ch.Version))
 		return impl.MarkEvaluated(ctx, f.svc, n, ch)
@@ -239,7 +237,7 @@ func TestStep_AsksForSessionsWithTheClassSetForTheItem(t *testing.T) {
 		class sched.Class
 	}
 	var got []asked
-	for _, req := range f.sessions.asked() {
+	for _, req := range f.sessions.Asked() {
 		got = append(got, asked{req.Item, req.Class})
 	}
 	want := []asked{{repair.Number, sched.ClassRepair}, {plain.Number, sched.ClassItem}, {first.Number, sched.ClassRepair},
@@ -264,17 +262,17 @@ func TestStep_LinksTheOpenItemsOfASessionAcceptedBeforeTheDaemonStopped(t *testi
 	}{
 		{name: "the first session of an item that is still ready", arrange: func(t *testing.T, f *fixture) (item.Item, map[string]string) {
 			it := f.planned(t)
-			f.drafted(t, it.Number, greeting.files(t))
-			return it, implemented(t, greeting.finished())
+			f.drafted(t, it.Number, greeting.Files(t))
+			return it, implemented(t, greeting.Finished())
 		}},
 		{name: "the first session of an implementing item", arrange: func(t *testing.T, f *fixture) (item.Item, map[string]string) {
 			it, _ := f.working(t, false)
-			return it, implemented(t, greeting.finished())
+			return it, implemented(t, greeting.Finished())
 		}},
 		{name: "a rework", arrange: func(t *testing.T, f *fixture) (item.Item, map[string]string) {
 			it, _ := f.working(t, true)
 			f.rework(t, it.Number, impl.Finding{Source: "review", Text: "no test"})
-			files := implemented(t, greeting.finished())
+			files := implemented(t, greeting.Finished())
 			files["greet_test.go"] = "package greet\n"
 			return it, files
 		}},
@@ -288,7 +286,7 @@ func TestStep_LinksTheOpenItemsOfASessionAcceptedBeforeTheDaemonStopped(t *testi
 			defer stop()
 			// The daemon stops once the session was accepted, before the
 			// step that asked for it goes on.
-			f.sessions.then(func(req sched.Request) (session.RunResult, error) {
+			f.sessions.Then(func(req sched.Request) (session.RunResult, error) {
 				res, err := f.pushing(t, files, result)(req)
 				if err != nil {
 					return res, err
@@ -299,7 +297,7 @@ func TestStep_LinksTheOpenItemsOfASessionAcceptedBeforeTheDaemonStopped(t *testi
 				stop()
 				return session.RunResult{}, ctx.Err()
 			})
-			step := f.sessions.step(it.State)
+			step := f.sessions.Step(it.State)
 			if err := step(ctx, it); !errors.Is(err, context.Canceled) {
 				t.Fatalf("the step that was stopped returned %v, want %v", err, context.Canceled)
 			}
@@ -317,7 +315,7 @@ func TestStep_LinksTheOpenItemsOfASessionAcceptedBeforeTheDaemonStopped(t *testi
 			if len(kids) != 1 || kids[0].Title != "Follow-up" || kids[0].Kind != item.KindDefect {
 				t.Errorf("the linked items after the restart are %+v, want one defect titled Follow-up", kids)
 			}
-			if asked := f.sessions.asked(); len(asked) != 1 {
+			if asked := f.sessions.Asked(); len(asked) != 1 {
 				t.Errorf("%d sessions were asked for, want the accepted one alone", len(asked))
 			}
 			if state := f.get(t, it.Number).State; state != item.StateImplementing {
@@ -332,7 +330,7 @@ func TestStep_IsNotHeldUpByAResultWhoseOpenItemsCannotBeRead(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	it, _ := f.working(t, false)
-	f.sessions.then(f.pushing(t, implemented(t, greeting.finished()), `{"outcome": "complete", "open_items": "none"}`))
+	f.sessions.Then(f.pushing(t, implemented(t, greeting.Finished()), `{"outcome": "complete", "open_items": "none"}`))
 
 	if err := f.svc.Step(ctx, it); err == nil || !strings.Contains(err.Error(), "reading the open items") {
 		t.Fatalf("the step of the accepted session returned %v, want the error of its open items", err)
@@ -343,7 +341,7 @@ func TestStep_IsNotHeldUpByAResultWhoseOpenItemsCannotBeRead(t *testing.T) {
 	if kids := f.children(t, it.Number); len(kids) != 0 {
 		t.Errorf("the result made %d linked items, want none", len(kids))
 	}
-	if asked := f.sessions.asked(); len(asked) != 1 {
+	if asked := f.sessions.Asked(); len(asked) != 1 {
 		t.Errorf("%d sessions were asked for, want the accepted one alone", len(asked))
 	}
 }

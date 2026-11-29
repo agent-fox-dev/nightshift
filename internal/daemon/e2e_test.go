@@ -31,6 +31,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
@@ -2396,111 +2397,19 @@ func TestDaemon_SendsAPlanBackForThePersonAndAbandonsItWithItsChange(t *testing.
 	}
 }
 
-// implPackage builds through afspec the active package <id>_<name>,
-// which validates, whose one task touches touches and which depends on
-// the packages deps, and returns its files by their path in a repository.
-// With done every task of it is done.
-func implPackage(id, name string, touches, deps []string, done bool) (map[string]string, error) {
-	root, err := os.MkdirTemp("", "nightshift-impl-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(root)
-	spec := afspec.CreateSpec(id, name)
-	spec.Title, spec.CreatedAt, spec.Source = "Greeting", "2026-11-28T00:00:00Z", "docs/prd/greeting.md"
-	spec.PRDBody = "# Greeting\n\n## Intent\n\n" + planIntent + "\n\n## Goals\n\n- Say hello.\n\n## Non-goals\n\n- Say more.\n"
-	rationale := "a person likes to be greeted"
-	req, err := afspec.AddRequirement(*spec.Requirements, afspec.Requirement{Id: "REQ-1", Title: "Greeting", Rationale: &rationale,
-		Criteria: []afspec.Criterion{afspec.EventDrivenCriterion("REQ-1.1", "a person asks", "greeter", "say hello").
-			WithContract("the text hello").WithCheck(afspec.CheckKindUnit, nil, "assert greet() == 'hello'")}})
-	if err != nil {
-		return nil, err
-	}
-	req, err = afspec.AddExecutionPath(req, afspec.ExecutionPath{Id: "PATH-1", Title: "A greeting",
-		Steps: []afspec.PathStep{{Actor: "person", Action: "asks"}, {Actor: "greeter", Action: "says hello"}},
-		Smoke: afspec.Smoke{RealComponents: []string{"greeter"}, EndState: []string{"hello is printed"}}})
-	if err != nil {
-		return nil, err
-	}
-	tasks, err := afspec.AddTask(*spec.Tasks, afspec.Task{Id: 1, Title: "Greet", Criteria: []string{"REQ-1"},
-		Steps: []string{"write greet"}, Touches: touches})
-	if err != nil {
-		return nil, err
-	}
-	tasks.TestCommands = afspec.TestCommands{AllTests: "go test ./...", Linter: "go vet ./..."}
-	for _, dep := range deps {
-		tasks = afspec.AddDependency(tasks, afspec.Dependency{Spec: dep, Reason: "builds on it"})
-	}
-	spec.Requirements, spec.Tasks = &req, &tasks
-	rel := path.Join(".specs", id+"_"+name)
-	dir := filepath.Join(root, filepath.FromSlash(rel))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	if err := spec.Save(dir); err != nil {
-		return nil, err
-	}
-	active, err := spec.Transition("active", dir)
-	if err != nil {
-		return nil, err
-	}
-	if done {
-		// The task and the integration task a full package has after it.
-		active.Progress = active.CompleteTaskStates([]int{1, 2})
-		if err := active.SaveProgress(dir); err != nil {
-			return nil, err
-		}
-	}
-	files := map[string]string{}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range entries {
-		content, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			return nil, err
-		}
-		files[path.Join(rel, e.Name())] = string(content)
-	}
-	return files, nil
-}
-
 // implDir is the directory of the package the items of an implementing
 // flow implement.
 const implDir = ".specs/12_greeting"
 
-// implPackages are the packages of the implementing flows, built once
-// per test process: under "base" the package 03_base with every task
-// done, under "plan" the package 12_greeting, which depends on it and
-// whose task touches api/, as its plan left it, and under "done" the same
-// package with every task done, as its implementer leaves it.
-var implPackages = sync.OnceValues(func() (map[string]map[string]string, error) {
-	type build struct {
-		key, id, name string
-		touches, deps []string
-		done          bool
-	}
-	builds := []build{
-		{"base", "03", "base", []string{"base.go"}, nil, true},
-		{"plan", "12", "greeting", []string{"api/"}, []string{"03"}, false},
-		{"done", "12", "greeting", []string{"api/"}, []string{"03"}, true},
-	}
-	files, errs := make([]map[string]string, len(builds)), make([]error, len(builds))
-	var wg sync.WaitGroup
-	for i, b := range builds {
-		wg.Go(func() { files[i], errs[i] = implPackage(b.id, b.name, b.touches, b.deps, b.done) })
-	}
-	wg.Wait()
-	out := map[string]map[string]string{}
-	for i, b := range builds {
-		if errs[i] != nil {
-			return nil, errs[i]
-		}
-		out[b.key] = files[i]
-	}
-	return out, nil
-})
+// The packages of the implementing flows: implBase is the package 03_base
+// with every task done, implPlan the package 12_greeting, which depends on
+// it and whose task touches api/, as its plan left it, and implDone the
+// same package with every task done, as its implementer leaves it.
+var (
+	implBase = impltest.Package{ID: "03", Name: "base", Intent: planIntent}.Touching("base.go").Finished()
+	implPlan = impltest.Package{ID: "12", Name: "greeting", Intent: planIntent}.Touching("api/").Needing("03")
+	implDone = implPlan.Finished()
+)
 
 // implementerScript is the fake claude of an implementing flow, which
 // does what af-impl does under a controller, with the files under
@@ -2558,18 +2467,8 @@ type implFlow struct {
 func newImplFlow(t *testing.T, result string) implFlow {
 	t.Helper()
 	f := implFlow{sessionFlow: newSessionFlow(t, 0, ""), speca: gatetest.WriteSpeca(t, t.TempDir()), dir: t.TempDir()}
-	packages, err := implPackages()
-	if err != nil {
-		t.Fatalf("building the implementer's packages: %v", err)
-	}
-	onMain := map[string]string{}
-	for _, key := range []string{"base", "plan"} {
-		for name, content := range packages[key] {
-			onMain[name] = content
-		}
-	}
-	f.repo.AddCommit(t, onMain, "Add the packages 03_base and 12_greeting")
-	for name, content := range packages["done"] {
+	f.repo.AddCommit(t, impltest.Tree(t, implBase, implPlan), "Add the packages 03_base and 12_greeting")
+	for name, content := range implDone.Files(t) {
 		f.leave(t, "tree/"+name, content)
 	}
 	f.leave(t, "tree/api/greet.go", "package api\n\n// Greet greets the person.\nfunc Greet() string { return \"hello\" }\n")

@@ -29,7 +29,7 @@ const disagreement = "review_disagreement"
 func (f *fixture) forked(t *testing.T, state string, versions int) (item.Item, change.Record) {
 	t.Helper()
 	it := f.in(t, state)
-	rec := f.drafted(t, it.Number, greeting.files(t))
+	rec := f.drafted(t, it.Number, greeting.Files(t))
 	for v := 2; v <= versions; v++ {
 		f.push(t, rec, fmt.Sprintf("hello %d", v))
 		// The fake hub counts a version when the change is read.
@@ -142,7 +142,7 @@ func TestExtendForks_SetsTheLifetimeOfTheForkOfEveryRunningItem(t *testing.T) {
 	}
 	f.in(t, item.StateNew)
 	paused, pausedRec := f.forked(t, item.StateReady, 1)
-	f.sessions.pause(paused.Number, true)
+	f.sessions.Pause(paused.Number)
 	gone, goneRec := f.forked(t, item.StateLanding, 1)
 	f.hub.ExpireFork(t, goneRec.Fork)
 

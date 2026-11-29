@@ -9,13 +9,14 @@ import (
 
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 )
 
 func TestDependencyGuard_HoldsAReadyItemUntilItsDependenciesAreFinished(t *testing.T) {
 	t.Parallel()
 	sealed := beta
-	sealed.sealed = true
+	sealed.Sealed = true
 	cases := []struct {
 		name string
 		// item is the package the item implements, and main the packages
@@ -41,33 +42,33 @@ func TestDependencyGuard_HoldsAReadyItemUntilItsDependenciesAreFinished(t *testi
 		// silent is a guard that asks the hub nothing.
 		silent bool
 	}{
-		{name: "a dependency with a pending task", item: greeting.needing("03"), main: []pkg{beta},
+		{name: "a dependency with a pending task", item: greeting.Needing("03"), main: []pkg{beta},
 			reason: "package 03 on main"},
-		{name: "a dependency with every task done", item: greeting.needing("03"), main: []pkg{beta.finished()},
+		{name: "a dependency with every task done", item: greeting.Needing("03"), main: []pkg{beta.Finished()},
 			allowed: true},
-		{name: "a sealed dependency", item: greeting.needing("03"), main: []pkg{sealed}, allowed: true},
-		{name: "a dependency the branch has no directory of", item: greeting.needing("03"), main: []pkg{alpha.finished()},
+		{name: "a sealed dependency", item: greeting.Needing("03"), main: []pkg{sealed}, allowed: true},
+		{name: "a dependency the branch has no directory of", item: greeting.Needing("03"), main: []pkg{alpha.Finished()},
 			reason: "package 03 on main"},
-		{name: "a dependency that does not load", item: greeting.needing("03"), main: []pkg{beta.finished()}, broken: true,
+		{name: "a dependency that does not load", item: greeting.Needing("03"), main: []pkg{beta.Finished()}, broken: true,
 			reason: "package 03 on main"},
-		{name: "the first unfinished of several", item: greeting.needing("02", "03", "04"),
-			main: []pkg{alpha.finished(), beta, gamma}, reason: "package 03 on main"},
+		{name: "the first unfinished of several", item: greeting.Needing("02", "03", "04"),
+			main: []pkg{alpha.Finished(), beta, gamma}, reason: "package 03 on main"},
 		{name: "no dependency", item: greeting, main: []pkg{beta}, allowed: true},
-		{name: "a package read from the item's change", item: greeting.needing("03"), main: []pkg{beta}, branch: true,
+		{name: "a package read from the item's change", item: greeting.Needing("03"), main: []pkg{beta}, branch: true,
 			reason: "package 03 on main"},
 		{name: "an item no package is known of", item: greeting, main: []pkg{beta}, bare: true, allowed: true, silent: true},
-		{name: "an item that is not ready", item: greeting.needing("03"), main: []pkg{beta}, state: item.StateImplementing,
+		{name: "an item that is not ready", item: greeting.Needing("03"), main: []pkg{beta}, state: item.StateImplementing,
 			allowed: true, silent: true},
-		{name: "a hub that gives no answer", item: greeting.needing("03"), main: []pkg{beta.finished()}, stopped: true,
+		{name: "a hub that gives no answer", item: greeting.Needing("03"), main: []pkg{beta.Finished()}, stopped: true,
 			failed: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			main := tree(t, tc.main...)
+			main := impltest.Tree(t, tc.main...)
 			if tc.broken {
-				main[beta.dir()+"/tasks.json"] = "not JSON"
+				main[beta.Dir()+"/tasks.json"] = "not JSON"
 			}
 			var it item.Item
 			switch {
@@ -75,9 +76,9 @@ func TestDependencyGuard_HoldsAReadyItemUntilItsDependenciesAreFinished(t *testi
 				it = f.bare(t)
 			case tc.branch:
 				it = f.planned(t)
-				f.drafted(t, it.Number, tc.item.files(t))
+				f.drafted(t, it.Number, tc.item.Files(t))
 			default:
-				for name, content := range tc.item.files(t) {
+				for name, content := range tc.item.Files(t) {
 					main[name] = content
 				}
 				it = f.imported(t)
@@ -91,7 +92,7 @@ func TestDependencyGuard_HoldsAReadyItemUntilItsDependenciesAreFinished(t *testi
 			}
 			before := len(f.hub.Requests())
 
-			guard := f.sessions.guard(impl.GuardName)
+			guard := f.sessions.Guard(impl.GuardName)
 			if guard == nil {
 				t.Fatalf("the service registered no guard named %s", impl.GuardName)
 			}
@@ -113,7 +114,7 @@ func TestDependencyGuard_HoldsAReadyItemUntilItsDependenciesAreFinished(t *testi
 func TestDependencyGuard_ReadsTheDefaultBranchOnceInThirtySeconds(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	main := tree(t, greeting.needing("03"), beta)
+	main := impltest.Tree(t, greeting.Needing("03"), beta)
 	f.repo.AddCommit(t, main, "Add the packages")
 	it := f.imported(t)
 	ask := func() (bool, string) {
@@ -129,7 +130,7 @@ func TestDependencyGuard_ReadsTheDefaultBranchOnceInThirtySeconds(t *testing.T) 
 	}
 	// The dependency is finished on the default branch; the guard reads
 	// the branch again only once the interval has passed.
-	f.repo.AddCommit(t, beta.finished().files(t), "Finish the package 03")
+	f.repo.AddCommit(t, beta.Finished().Files(t), "Finish the package 03")
 	seen := len(f.hub.Requests())
 
 	f.clock.advance(10 * time.Second)
@@ -162,11 +163,11 @@ func TestDependencyGuard_ReadsTheDefaultBranchOnceInThirtySeconds(t *testing.T) 
 func TestDependencyGuard_IsNotDelayedByAReadForAnotherItemTheHubDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.repo.AddCommit(t, tree(t, beta), "Add the package 03")
+	f.repo.AddCommit(t, impltest.Tree(t, beta), "Add the package 03")
 	slow := f.planned(t)
-	held := f.drafted(t, slow.Number, greeting.needing("03").files(t))
+	held := f.drafted(t, slow.Number, greeting.Needing("03").Files(t))
 	it := f.planned(t)
-	f.drafted(t, it.Number, greeting.needing("03").files(t))
+	f.drafted(t, it.Number, greeting.Needing("03").Files(t))
 	f.holding(t, hubtest.RouteChange, http.MethodGet, fmt.Sprintf("/changes/%d", held.Change), func(ctx context.Context) {
 		f.svc.DependencyGuard(ctx, slow)
 	})
