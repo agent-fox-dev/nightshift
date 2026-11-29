@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/api"
+	"github.com/agent-fox-dev/nightshift/internal/brief"
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/config"
@@ -98,6 +99,9 @@ type Env struct {
 	// RuleInterval is how often the rules are passed over when nothing
 	// woke a pass; zero means rule.DefaultInterval.
 	RuleInterval time.Duration
+	// BriefInterval is how often the daily brief's runner looks whether
+	// the brief is due; zero means brief.DefaultInterval.
+	BriefInterval time.Duration
 	// Wire, when set, is called at each start once every package is wired,
 	// before the inbox carries out the answers a stopped daemon left and
 	// before the API serves, so that a test registers what a later package
@@ -222,6 +226,7 @@ func Run(args []string, env Env) int {
 	d.startLandPass()
 	d.startSyncTries(context.Background())
 	d.startRules()
+	d.startBrief(context.Background())
 	d.stopSessionsAtShutdown()
 	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
@@ -369,6 +374,14 @@ func (d *Daemon) open() (err error) {
 	if err := d.wireWork(st, log); err != nil {
 		return err
 	}
+	// The daily brief reads what the outcome numbers read, and the files
+	// outside an item's plan that its implementation evaluated.
+	d.brief = brief.New(brief.Config{
+		Store: st, Log: log, Workspaces: d.workspaces, Items: d.items, Inbox: d.inbox, Sessions: d.sessions, Stats: d.stats,
+		OutsidePlan: d.impl.OutsidePlan, Notifier: d.notifier, At: d.cfg.Brief.At, Clock: d.clock(),
+		Interval: d.env.BriefInterval, Logger: d.stderr,
+	})
+	d.brief.Mount(d.api)
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -729,6 +742,15 @@ func (d *Daemon) stopSessionsAtShutdown() {
 // returns, and one that runs ends as interrupted, which counts nothing.
 func (d *Daemon) startRules() { d.runUntilShutdown("rules", d.rules.Run) }
 
+// startBrief makes today's brief when its time of the day passed while the
+// daemon was stopped, before the API serves, so that it covers what the
+// store held at the start; then it makes each day's once its time passed,
+// until the shutdown step "brief" stops it, before the notifier stops.
+func (d *Daemon) startBrief(ctx context.Context) {
+	d.brief.Start(ctx)
+	d.runUntilShutdown("brief", d.brief.Run)
+}
+
 // startScheduler runs the scheduler's passes, which the API's listener is
 // open for, until the shutdown step "scheduler" stops them; the steps
 // still running are ended and waited for, before the notifier and the
@@ -865,6 +887,7 @@ type Daemon struct {
 	publish    *publish.Service
 	rules      *rule.Service
 	stats      *stats.Service
+	brief      *brief.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer

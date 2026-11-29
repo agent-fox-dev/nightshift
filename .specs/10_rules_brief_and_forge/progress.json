@@ -3,7 +3,7 @@
   "spec_id": "10",
   "spec_name": "rules_brief_and_forge",
   "schema_version": 3,
-  "updated_at": "2026-11-29T17:59:04Z",
+  "updated_at": "2026-11-29T18:15:05Z",
   "tasks": [
     {
       "id": 1,
@@ -600,7 +600,181 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/brief:TestCheck_WritesOneBriefADayAtItsTimeWhenSomethingHappened",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/brief:TestBuild_ListsWhatEachWorkspaceDidWaitsForAndSpentInThePeriod",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/brief:TestBuild_ListsWhatEachWorkspaceDidWaitsForAndSpentInThePeriod",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/brief:TestBuild_ListsWhatEachWorkspaceDidWaitsForAndSpentInThePeriod",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./internal/brief:TestCheck_WritesOneBriefADayAtItsTimeWhenSomethingHappened",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.6",
+          "tests": [
+            {
+              "test": "./internal/brief:TestCheck_MakesTheBriefOfTodayOnlyOnceAcrossARestart",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            },
+            {
+              "test": "./internal/brief:TestCheck_WritesOneBriefADayAtItsTimeWhenSomethingHappened",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.7",
+          "tests": [
+            {
+              "test": "./internal/brief:TestBriefRoute_AnswersTheBriefSinceTheLastOneAndStoresNothing",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            },
+            {
+              "test": "./internal/brief:TestBriefRoute_AnswersTheBlocksOfTheWorkspacesWhenNothingHappened",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            },
+            {
+              "test": "./internal/cli:TestBrief_PrintsTheServedBrief",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            },
+            {
+              "test": "./internal/cli:TestBrief_RefusesAnArgument",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.8",
+          "tests": [
+            {
+              "test": "./internal/config:TestLoad_TakesTheTimeOfTheBriefAsHoursAndMinutes",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 5,

@@ -745,3 +745,48 @@ func TestStats_RefusesAWrongCommandLine(t *testing.T) {
 		})
 	}
 }
+
+func TestBrief_PrintsTheServedBrief(t *testing.T) {
+	t.Parallel()
+	const body = `{"since":"2026-11-27T07:00:00Z","until":"2026-11-28T07:00:00Z",` +
+		`"text":"brief 2026-11-27T07:00:00Z to 2026-11-28T07:00:00Z\n\ndemo\n  tokens: planner 0, implementer 0, reviewer 0, total 0 of 7000 a day",` +
+		`"workspaces":[]}`
+	tests := []struct {
+		name   string
+		args   []string
+		stdout string
+	}{
+		{"the text", []string{"brief"},
+			"brief 2026-11-27T07:00:00Z to 2026-11-28T07:00:00Z\n\ndemo\n  tokens: planner 0, implementer 0, reviewer 0, total 0 of 7000 a day\n"},
+		{"--json", []string{"brief", "--json"}, body},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			d := newFakeDaemon(t, 200, body)
+
+			code, stdout, stderr := newClient(t).run(append(tt.args, "--addr", d.addr())...)
+
+			if code != 0 || stdout != tt.stdout || stderr != "" {
+				t.Errorf("exit code, stdout, stderr = %d, %q, %q; want 0, %q, nothing", code, stdout, stderr, tt.stdout)
+			}
+			if got := d.seen(); len(got) != 1 || got[0].method != http.MethodGet || got[0].path != "/api/v1/brief" || got[0].query != "" {
+				t.Errorf("the daemon saw %+v, want one GET /api/v1/brief", got)
+			}
+		})
+	}
+}
+
+func TestBrief_RefusesAnArgument(t *testing.T) {
+	t.Parallel()
+	d := newFakeDaemon(t, 200, `{"text":"brief"}`)
+
+	code, stdout, stderr := newClient(t).run("brief", "extra", "--addr", d.addr())
+
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: nightshift brief") {
+		t.Errorf("exit code, stdout, stderr = %d, %q, %q; want 2, nothing and the usage of brief", code, stdout, stderr)
+	}
+	if got := d.seen(); len(got) != 0 {
+		t.Errorf("the daemon saw %v, want no request", got)
+	}
+}

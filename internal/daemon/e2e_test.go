@@ -3861,3 +3861,107 @@ func TestDaemon_WritesARecordedAnswerAsARuleThatReachesOrigin(t *testing.T) {
 		t.Errorf("the hub's sessions = %+v, want one planner of the scope rule-%s", f.hub.Sessions(), id)
 	}
 }
+
+// testClock is a daemon's time that the test sets, in the zone it was
+// made in, which is the daemon's.
+type testClock struct {
+	now  atomic.Int64
+	zone *time.Location
+}
+
+func newTestClock(at time.Time) *testClock {
+	c := &testClock{zone: at.Location()}
+	c.Set(at)
+	return c
+}
+
+func (c *testClock) Now() time.Time   { return time.Unix(0, c.now.Load()).In(c.zone) }
+func (c *testClock) Set(at time.Time) { c.now.Store(at.UnixNano()) }
+
+func TestDaemon_WritesTheMorningsBriefAndAnswersTheNumbers(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	table, docs := notifyScript(t)
+	w := withWorkspaceConfig(t, "demo", table)
+	zone := time.FixedZone("", 2*3600)
+	morning := func(h, m int) time.Time { return time.Date(2026, 11, 28, h, m, 0, 0, zone) }
+	c := newTestClock(morning(7, 59))
+	r := startDaemon(t, w.files, daemon.Env{Clock: c.Now, BriefInterval: 10 * time.Millisecond, Wire: wireTestKind(t),
+		NoPlanSteps: true, NoImplSteps: true, NoLandSteps: true, NoPublishSteps: true})
+	registerWorkspace(t, r, "demo")
+
+	done, err := r.d.Items().Create(ctx, item.NewItem{Workspace: "demo", Text: "Add a greeting"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []string{"ready", "implementing", "reviewing", "landing", "verifying", "publishing", "done"} {
+		if _, err := r.d.Items().Transition(ctx, done.Number, to, ""); err != nil {
+			t.Fatalf("Transition(%s): %v", to, err)
+		}
+	}
+	for n, s := range []struct {
+		role   string
+		tokens int64
+	}{{session.RoleImplementer, 1000}, {session.RoleReviewer, 200}} {
+		end := morning(7, 0).Add(time.Duration(n) * time.Minute)
+		if err := r.d.Sessions().RecordEnded(ctx, session.Record{ID: "s-" + strconv.Itoa(n), Item: done.Number, Workspace: "demo",
+			Role: s.role, Step: "implement", Outcome: session.Completed, Tokens: s.tokens, StartedAt: end.Add(-time.Hour), EndedAt: end}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waiting, err := r.d.Items().Create(ctx, item.NewItem{Workspace: "demo", Text: "Add a farewell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.d.Inbox().Open(ctx, inbox.OpenRequest{Kind: "test", Thread: waiting.Thread, Question: "Say goodbye?", Recommended: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	thread, err := r.d.Inbox().BriefThread(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	briefs := func() int {
+		entries, err := r.d.Inbox().Entries(ctx, thread.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+	if n := briefs(); n != 0 {
+		t.Fatalf("before 08:00 the brief thread holds %d entries, want none", n)
+	}
+	c.Set(morning(8, 0))
+	eventually(t, r, "the morning's brief", func() bool { return briefs() == 1 })
+
+	if code, stdout, _ := r.nightshift("inbox", "--unread"); code != 0 || !strings.Contains(stdout, "daily brief") {
+		t.Errorf("inbox --unread = %d %q, want the brief thread listed", code, stdout)
+	}
+	_, shown, _ := r.nightshift("thread", "show", strconv.FormatInt(thread.ID, 10))
+	for _, want := range []string{"  done:\n    #1 Add a greeting", "  decisions open:\n", ": Say goodbye?",
+		"  tokens: planner 0, implementer 1000, reviewer 200, total 1200 of ", "  last 30 days:\n"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("thread show printed %q, want %q in it", shown, want)
+		}
+	}
+	eventually(t, r, "the brief's notification", func() bool {
+		var told int
+		for _, doc := range notified(t, docs) {
+			if doc["event"] == "brief" && doc["thread"] == "/api/v1/threads/"+strconv.FormatInt(thread.ID, 10) {
+				told++
+			}
+		}
+		return told == 1
+	})
+	if code, stdout, _ := r.nightshift("stats", "demo", "--days", "7"); code != 0 || !strings.HasPrefix(stdout, "demo, last 7 days\n  done 1, abandoned 0\n") {
+		t.Errorf("stats demo --days 7 = %d %q, want the seven lines of demo with one item done", code, stdout)
+	}
+	c.Set(morning(11, 0))
+	if code, stdout, _ := r.nightshift("brief"); code != 0 || !strings.HasPrefix(stdout, "brief ") {
+		t.Errorf("nightshift brief = %d %q, want the brief since the morning's", code, stdout)
+	}
+	if n := briefs(); n != 1 {
+		t.Errorf("after nightshift brief the brief thread holds %d entries, want still 1", n)
+	}
+}

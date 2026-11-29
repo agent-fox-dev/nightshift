@@ -64,6 +64,9 @@ daily_tokens = 7000
 
 [gate]
 timeout = "20m"
+
+[brief]
+at = "06:30"
 ` + hubKeys
 
 	tests := []struct {
@@ -112,6 +115,7 @@ timeout = "20m"
 				Items:  config.ItemsConfig{MaxSessions: 20},
 				Limits: config.LimitsConfig{DailyTokens: 7000},
 				Gate:   config.GateConfig{Timeout: 20 * time.Minute},
+				Brief:  config.BriefConfig{At: "06:30"},
 			}
 			if cfg != want {
 				t.Errorf("Load = %+v, want %+v", cfg, want)
@@ -187,6 +191,47 @@ func TestLoad_RejectsBadConfiguration(t *testing.T) {
 			}
 			if got != want {
 				t.Errorf("Load error = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestLoad_TakesTheTimeOfTheBriefAsHoursAndMinutes(t *testing.T) {
+	t.Parallel()
+	const refused = "brief.at must be HH:MM"
+	tests := []struct {
+		name  string
+		lines string
+		// want is the error's text; empty when the file loads.
+		want string
+		// at is the time loaded, when the file loads.
+		at string
+	}{
+		{name: "one digit of hours", lines: "[brief]\nat = \"8:00\"\n", want: refused},
+		{name: "hour 24", lines: "[brief]\nat = \"24:00\"\n", want: refused},
+		{name: "minute 60", lines: "[brief]\nat = \"08:60\"\n", want: refused},
+		{name: "no colon", lines: "[brief]\nat = \"0800\"\n", want: refused},
+		{name: "a word", lines: "[brief]\nat = \"noon\"\n", want: refused},
+		{name: "empty", lines: "[brief]\nat = \"\"\n", want: refused},
+		{name: "seconds", lines: "[brief]\nat = \"08:00:00\"\n", want: refused},
+		{name: "midnight", lines: "[brief]\nat = \"00:00\"\n", at: "00:00"},
+		{name: "the last minute", lines: "[brief]\nat = \"23:59\"\n", at: "23:59"},
+		{name: "absent", at: "08:00"},
+		{name: "an empty table", lines: "[brief]\n", at: "08:00"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			path := filepath.Join(home, "config.toml")
+			writeFile(t, path, hubKeys+tt.lines)
+
+			cfg, err := config.Load(path, home)
+			switch {
+			case tt.want != "" && (err == nil || err.Error() != tt.want):
+				t.Errorf("Load error = %v, want %q", err, tt.want)
+			case tt.want == "" && (err != nil || cfg.Brief.At != tt.at):
+				t.Errorf("Load = brief.at %q, %v; want %q", cfg.Brief.At, err, tt.at)
 			}
 		})
 	}

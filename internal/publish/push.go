@@ -17,10 +17,11 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
-// The kinds of the entries the service writes to an item's thread.
+// The kinds of the entries the service writes to an item's thread. The
+// brief repeats the text of EntryPublished for each item done.
 const (
 	entryPush      = "push"
-	entryPublished = "published"
+	EntryPublished = "published"
 )
 
 // retried are the error answers of a push that are tried again, after the
@@ -239,7 +240,7 @@ func (s *Service) published(ctx context.Context, it item.Item, branch, result st
 			return err
 		}
 		text := fmt.Sprintf("change %d is on origin as %s; %d tokens spent", number, landed, tokens)
-		if _, err := s.cfg.Inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: entryPublished, Text: text, Unread: true}); err != nil {
+		if _, err := s.cfg.Inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: EntryPublished, Text: text, Unread: true}); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO publish_items (item, written_at) VALUES (?, ?) ON CONFLICT (item) DO NOTHING`,
