@@ -3,7 +3,7 @@
   "spec_id": "06",
   "spec_name": "implementation_and_review",
   "schema_version": 3,
-  "updated_at": "2026-11-29T02:54:09Z",
+  "updated_at": "2026-11-29T02:55:31Z",
   "tasks": [
     {
       "id": 1,
@@ -653,7 +653,45 @@
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_ImplementsGatesAndReviewsAReadyItemUpToLanding",
+              "passed": {
+                "at": "2026-11-29T02:55:24Z",
+                "tree": "60971358c3e1a8928b30b0adce432793c9e76427"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_TakesAThirdObjectionToThePersonWhoSidesWithTheImplementer",
+              "passed": {
+                "at": "2026-11-29T02:55:24Z",
+                "tree": "60971358c3e1a8928b30b0adce432793c9e76427"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_RestoresTheExpiredForkOfABlockedItemAndReworksIt",
+              "passed": {
+                "at": "2026-11-29T02:55:24Z",
+                "tree": "60971358c3e1a8928b30b0adce432793c9e76427"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
