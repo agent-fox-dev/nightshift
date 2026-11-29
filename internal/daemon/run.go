@@ -118,6 +118,10 @@ type Env struct {
 	// until something else moves it, so that a test that walks an item up
 	// to verifying finds it there.
 	NoPublishSteps bool
+	// TakeOverOptions, when set, is given the decision kinds to which the
+	// option take_over is added at each start, and returns those it is
+	// added to, so that a test hides a kind the take-over needs.
+	TakeOverOptions func(takeover.Options) takeover.Options
 
 	// Stdin is what the session helper reads its command from; nil means
 	// the process's standard input.
@@ -273,7 +277,7 @@ func runMode(args []string, env Env) (code int, ran bool) {
 // order, then builds the API with the routes of the packages built on the
 // store. Its error is the line Run prints, named after the step that
 // failed; on an error nothing stays open.
-func (d *Daemon) open() error {
+func (d *Daemon) open() (err error) {
 	st, err := store.Open(d.cfg.Store.Path)
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
@@ -294,6 +298,14 @@ func (d *Daemon) open() error {
 		return fmt.Errorf("listen: %w", err)
 	}
 	d.store, d.log, d.ln = st, log, ln
+	// A step that fails from here on leaves neither the store nor the
+	// listen address open.
+	defer func() {
+		if err != nil {
+			ln.Close()
+			st.Close()
+		}
+	}()
 	d.api = api.New(token, api.HubReporterFunc(d.hubState), api.WithErrorLog(d.stderr))
 	// One runner for every command the daemon runs, so that every one of
 	// them runs through the helper as the session user.
@@ -334,7 +346,6 @@ func (d *Daemon) open() error {
 		Flush: d.sessions.FlushReports, Clock: d.clock(), Logger: d.stderr,
 	})
 	if err != nil {
-		st.Close()
 		return fmt.Errorf("scheduler: %w", err)
 	}
 	// The scheduler's hooks come before the session service's: when an
@@ -344,28 +355,22 @@ func (d *Daemon) open() error {
 	d.sched.RegisterWith(d.items)
 	d.sessions.RegisterWith(d.items)
 	if err := d.wirePlanning(st, log); err != nil {
-		st.Close()
 		return fmt.Errorf("plans: %w", err)
 	}
 	if err := d.wireImplementation(st, log); err != nil {
-		st.Close()
 		return fmt.Errorf("implementation: %w", err)
 	}
 	if err := d.wireLanding(st); err != nil {
-		st.Close()
 		return fmt.Errorf("landing: %w", err)
 	}
 	if err := d.wireHealth(st, log); err != nil {
-		st.Close()
 		return fmt.Errorf("health: %w", err)
 	}
 	if err := d.wirePublishing(st, log); err != nil {
-		st.Close()
 		return fmt.Errorf("publishing: %w", err)
 	}
 	d.wireNotes(st, log)
 	if err := d.wireTakeOver(st, log); err != nil {
-		st.Close()
 		return fmt.Errorf("takeover: %w", err)
 	}
 	d.sched.Mount(d.api)
@@ -543,7 +548,13 @@ func (d *Daemon) wireTakeOver(st *store.Store, log *event.Log) error {
 		return err
 	}
 	d.takeover.Mount(d.api)
-	return nil
+	// The option take_over goes to kinds the scheduler, the implementation,
+	// the review and the landing declared, with or without their steps.
+	var opts takeover.Options = d.inbox
+	if d.env.TakeOverOptions != nil {
+		opts = d.env.TakeOverOptions(opts)
+	}
+	return d.takeover.RegisterOption(opts)
 }
 
 // startNotes runs the reader of the event log through which the notes

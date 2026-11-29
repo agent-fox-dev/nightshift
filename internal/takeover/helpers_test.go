@@ -1,6 +1,7 @@
 package takeover_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,8 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/land"
+	"github.com/agent-fox-dev/nightshift/internal/review"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
@@ -30,8 +33,45 @@ import (
 
 const clientToken = "client-token"
 
-// t0 is the time of the fixture's clock.
+// t0 is the time of the fixture's clock when it starts.
 var t0 = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+
+// clock is a time the test moves on.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) time() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+// kinds are the decision kinds that offer the take-over, with the options
+// their packages declare them with, and the kind test, which stands for a
+// kind that offers no take-over.
+var kinds = []inbox.Kind{
+	{Name: sched.KindSessionFailed, Options: []inbox.Option{{Key: "retry", Does: "start the step again"},
+		{Key: "abandon", Does: "end the item without landing"}}},
+	{Name: sched.KindSessionLimit, Options: []inbox.Option{{Key: "continue", Does: "allow the item as many sessions again"},
+		{Key: "abandon", Does: "end the item without landing"}}},
+	{Name: review.KindDisagreement, Options: []inbox.Option{
+		{Key: "side_with_reviewer", Does: "gives the implementer one more session with the findings as binding"},
+		{Key: "side_with_implementer", Does: "passes the review on your word"},
+		{Key: "abandon", Does: "ends the item without landing"}}},
+	{Name: impl.KindBlocked, Options: []inbox.Option{{Key: "revise", Does: "starts the implementer with your comment", CommentRequired: true},
+		{Key: "abandon", Does: "ends the item without landing"}}},
+	{Name: land.KindConflict, Options: []inbox.Option{{Key: "retry", Does: "start the implementer on the conflict once more"},
+		{Key: "abandon", Does: "end the item without landing"}}},
+	{Name: "test", Options: []inbox.Option{{Key: "yes", Does: "goes on"}}},
+}
 
 // waitTimeout bounds how long a test waits for the scheduler's goroutines.
 const waitTimeout = 5 * time.Second
@@ -240,15 +280,17 @@ func (c *counter) get(n int64) int {
 }
 
 // fixture is a take-over service over a copy of the store template, with
-// a real item service and inbox over the workspace demo, an injected
-// clock and stubs of the change source, the version source, the hub, the
-// holder and the lander, mounted on an API server with the item routes.
+// a real item service and inbox over the workspace demo, on which the
+// kinds are declared, an injected clock and stubs of the change source,
+// the version source, the hub, the holder and the lander, mounted on an
+// API server with the item and inbox routes.
 // With a scheduler, a real one over a fake session runner holds the
 // items, its passes run every few milliseconds, its routes are mounted
 // and its step for implementing counts its calls and asks for a session.
 type fixture struct {
 	path      string
 	scheduled bool
+	clock     *clock
 	store     *store.Store
 	log       *event.Log
 	inbox     *inbox.Inbox
@@ -268,7 +310,7 @@ type fixture struct {
 
 func newFixture(t *testing.T, scheduled bool) *fixture {
 	t.Helper()
-	f := &fixture{path: storetest.Path(t), scheduled: scheduled, changes: &changes{}, versions: &versions{number: 3},
+	f := &fixture{path: storetest.Path(t), scheduled: scheduled, clock: &clock{now: t0}, changes: &changes{}, versions: &versions{number: 3},
 		hub: &hubState{}, runner: &runner{}, steps: &counter{}}
 	f.open(t)
 	return f
@@ -283,22 +325,21 @@ func (f *fixture) open(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	log, err := event.Open(st, func() time.Time { return t0 })
+	log, err := event.Open(st, f.clock.time)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ws := registered{"demo"}
 	f.store, f.log = st, log
-	f.inbox = inbox.New(st, log, func() time.Time { return t0 }, ws)
-	f.items = item.New(st, f.inbox, log, ws, func() time.Time { return t0 }, io.Discard)
 	f.srv = api.New(clientToken, api.HubReporterFunc(func() api.HubState { return api.HubState{} }))
+	f.inbox = inbox.New(st, log, f.clock.time, ws)
+	f.inbox.Mount(f.srv)
+	f.items = item.New(st, f.inbox, log, ws, f.clock.time, io.Discard)
 	f.items.Mount(f.srv)
-	// The kind test stands for a kind that offers no take-over.
-	kinds := []string{"test"}
 	f.holder, f.lander = &holder{}, &lander{}
 	if f.scheduled {
 		f.sched, err = sched.New(sched.Config{Log: log, Store: st, Items: f.items, Inbox: f.inbox, Runner: f.runner,
-			Workspaces: ws, MaxParallel: 3, Interval: 2 * time.Millisecond, Clock: func() time.Time { return t0 }, Logger: io.Discard})
+			Workspaces: ws, MaxParallel: 3, Interval: 2 * time.Millisecond, Clock: f.clock.time, Logger: io.Discard})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -310,16 +351,18 @@ func (f *fixture) open(t *testing.T) {
 		})
 		f.sched.Mount(f.srv)
 		f.holder.next = f.sched
-	} else {
-		kinds = append(kinds, sched.KindSessionFailed)
 	}
-	for _, kind := range kinds {
-		if err := f.inbox.RegisterKind(inbox.Kind{Name: kind, Options: []inbox.Option{{Key: "yes", Does: "goes on"}}}); err != nil {
+	for _, k := range kinds {
+		// The scheduler declares its own kinds.
+		if _, ok := f.inbox.Kind(k.Name); ok {
+			continue
+		}
+		if err := f.inbox.RegisterKind(k); err != nil {
 			t.Fatal(err)
 		}
 	}
 	f.svc = takeover.New(takeover.Config{Store: st, Log: log, Items: f.items, Inbox: f.inbox, Changes: f.changes,
-		Versions: f.versions, Hub: f.hub, Holder: f.holder, Clock: func() time.Time { return t0 }})
+		Versions: f.versions, Hub: f.hub, Holder: f.holder, Clock: f.clock.time})
 	f.svc.RegisterMarker()
 	if err := f.svc.RegisterCondition(f.lander); err != nil {
 		t.Fatal(err)
@@ -401,15 +444,15 @@ func (f *fixture) get(t *testing.T, n int64) item.Item {
 	return it
 }
 
-// openKind opens a decision of the kind kind on the thread th.
+// openKind opens a decision of the kind kind on the thread th, with the
+// kind's first option recommended.
 func (f *fixture) openKind(t *testing.T, th int64, kind string) inbox.Decision {
 	t.Helper()
-	options := map[string]string{"test": "yes", sched.KindSessionFailed: "retry"}
-	recommended := options[kind]
-	if !f.scheduled && kind == sched.KindSessionFailed {
-		recommended = "yes"
+	k, ok := f.inbox.Kind(kind)
+	if !ok {
+		t.Fatalf("the decision kind %s is not declared", kind)
 	}
-	d, err := f.inbox.Open(context.Background(), inbox.OpenRequest{Kind: kind, Thread: th, Question: "go on?", Recommended: recommended})
+	d, err := f.inbox.Open(context.Background(), inbox.OpenRequest{Kind: kind, Thread: th, Question: "go on?", Recommended: k.Options[0].Key})
 	if err != nil {
 		t.Fatalf("Open(%s): %v", kind, err)
 	}
@@ -481,10 +524,19 @@ type answer struct {
 	raw    string
 }
 
-// send sends method path as an authenticated client does.
-func (f *fixture) send(t *testing.T, method, path string) answer {
+// send sends method path as an authenticated client does, with body as
+// its JSON body when there is one.
+func (f *fixture) send(t *testing.T, method, path string, body ...any) answer {
 	t.Helper()
-	req := httptest.NewRequest(method, path, nil)
+	var r io.Reader
+	if len(body) > 0 {
+		raw, err := json.Marshal(body[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = bytes.NewReader(raw)
+	}
+	req := httptest.NewRequest(method, path, r)
 	req.Header.Set("Authorization", "Bearer "+clientToken)
 	rec := httptest.NewRecorder()
 	f.srv.ServeHTTP(rec, req)

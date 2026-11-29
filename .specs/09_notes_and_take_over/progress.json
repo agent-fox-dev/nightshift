@@ -3,7 +3,7 @@
   "spec_id": "09",
   "spec_name": "notes_and_take_over",
   "schema_version": 3,
-  "updated_at": "2026-11-29T15:12:46Z",
+  "updated_at": "2026-11-29T15:22:50Z",
   "tasks": [
     {
       "id": 1,
@@ -473,7 +473,100 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestRegisterOption_AddsTheTakeOverAfterTheOptionsOfEachKind",
+              "failed": {
+                "at": "2026-11-29T15:18:42Z",
+                "tree": "308aa44d6d64ca3e523b773a7604b26af986b99d"
+              },
+              "passed": {
+                "at": "2026-11-29T15:22:47Z",
+                "tree": "5eeb0ad7d77873cb3af15ade22fba2e9fd8f8d0c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestRegisterOption_RefusesTheFirstKindNotDeclared",
+              "failed": {
+                "at": "2026-11-29T15:18:42Z",
+                "tree": "308aa44d6d64ca3e523b773a7604b26af986b99d"
+              },
+              "passed": {
+                "at": "2026-11-29T15:22:47Z",
+                "tree": "5eeb0ad7d77873cb3af15ade22fba2e9fd8f8d0c"
+              }
+            },
+            {
+              "test": "./internal/daemon:TestRun_AKindOfTheTakeOverThatIsNotDeclaredEndsTheStart",
+              "failed": {
+                "at": "2026-11-29T15:18:42Z",
+                "tree": "308aa44d6d64ca3e523b773a7604b26af986b99d"
+              },
+              "passed": {
+                "at": "2026-11-29T15:22:47Z",
+                "tree": "5eeb0ad7d77873cb3af15ade22fba2e9fd8f8d0c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOverOption_TakesTheItemOverAndLeavesItsOtherDecisionsOpen",
+              "failed": {
+                "at": "2026-11-29T15:18:42Z",
+                "tree": "308aa44d6d64ca3e523b773a7604b26af986b99d"
+              },
+              "passed": {
+                "at": "2026-11-29T15:22:47Z",
+                "tree": "5eeb0ad7d77873cb3af15ade22fba2e9fd8f8d0c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOverOption_OpensTheDecisionAgainForAnItemWithNoChange",
+              "failed": {
+                "at": "2026-11-29T15:18:42Z",
+                "tree": "308aa44d6d64ca3e523b773a7604b26af986b99d"
+              },
+              "passed": {
+                "at": "2026-11-29T15:22:47Z",
+                "tree": "5eeb0ad7d77873cb3af15ade22fba2e9fd8f8d0c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOverOption_TriesAgainWhileTheVersionCannotBeRead",
+              "failed": {
+                "at": "2026-11-29T15:18:42Z",
+                "tree": "308aa44d6d64ca3e523b773a7604b26af986b99d"
+              },
+              "passed": {
+                "at": "2026-11-29T15:22:47Z",
+                "tree": "5eeb0ad7d77873cb3af15ade22fba2e9fd8f8d0c"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 5,

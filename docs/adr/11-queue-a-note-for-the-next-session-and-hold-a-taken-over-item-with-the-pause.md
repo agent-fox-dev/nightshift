@@ -131,6 +131,42 @@ item and keeps beside it the version of the item's change at that moment.
   hub_unavailable` by the route; another error of the version's read with
   its first line, `502 hub_error`
   (`TestTakeOverRoute_RefusesWhileTheVersionCannotBeRead`).
+- **The option `take_over` is added to the five kinds only once all five
+  are declared.** `takeover.Service.RegisterOption` looks every kind up
+  before it adds anything, and the first one missing, in the order
+  `session_failed`, `session_limit`, `review_disagreement`, `blocked`,
+  `conflict`, ends the start with `take_over: decision kind "<kind>" is not
+  declared` (the inbox's `AddOption` names a kind without quotes). The
+  daemon calls it at the end of `wireTakeOver`, after every package that
+  declares one of them, with or without their steps
+  (`TestRegisterOption_RefusesTheFirstKindNotDeclared`).
+- **The handler of `take_over` is registered with the inbox itself**, not
+  through the scheduler's or the implementation's hold of the answers of a
+  paused item, so that a paused item is taken over at once, and it is a
+  take-over with the via `decision <id>`, which closes no decision. It sets
+  itself no time limit: it reads the hub once and writes the store
+  (`TestTakeOverOption_TakesTheItemOverAndLeavesItsOtherDecisionsOpen`).
+- **A `take_over` answer that cannot be carried out now is asked again;
+  one that never can is only told.** For an item with no change yet the
+  handler writes the unread entry `take_over_refused` and opens a decision
+  of the answered one's kind again, with its question, evidence,
+  recommendation, `blocks` and urgency, unless one of the kind is open for
+  the item, which a second call finds, writing nothing. For an item that
+  is verifying, publishing, done or abandoned it writes `take-over
+  refused: item <N> is <state>` and asks nothing; for an unknown item or one
+  taken over already it does nothing
+  (`TestTakeOverOption_TellsTheThreadOfAnItemThatEndedAndAsksNothing`).
+  Each returns nil, so the answer is carried out; only a version that
+  cannot be read is an error, which the inbox retries at its interval
+  (`TestTakeOverOption_OpensTheDecisionAgainForAnItemWithNoChange`,
+  `TestTakeOverOption_TriesAgainWhileTheVersionCannotBeRead`).
+- **A test hides a kind from the take-over through
+  `daemon.Env.TakeOverOptions`**, which is given the kinds `RegisterOption`
+  adds the option to and returns those it is to use: `Env.Wire` runs once
+  every package is wired, too late to leave a declaration out. And a start
+  that fails after the daemon listened closes the listen address with the
+  store, as `open` says of every failure
+  (`TestRun_AKindOfTheTakeOverThatIsNotDeclaredEndsTheStart`).
 
 ## Consequences
 
@@ -146,8 +182,11 @@ item and keeps beside it the version of the item's change at that moment.
   revised and reviewed once more, past its number of rounds.
 - A taken-over item carries both markers, `paused` and `taken over`, and
   neither a step, a session nor a landing runs for it until `item resume`.
+- Every decision of the five kinds offers `take_over` as its last option,
+  never recommended unless its opener says so.
 - Tests: `internal/note/note_test.go`, `internal/note/routes_test.go`,
   `internal/takeover/takeover_test.go`, `internal/takeover/routes_test.go`,
+  `internal/takeover/decision_test.go`,
   `TestItemTakeOver_PrintsWhereToPushOrTheRefusal` and
   `TestItemTakeOver_RefusesAWrongCommandLine` (`internal/cli/cli_test.go`),
   `TestItemNote_PrintsTheNoteOrTheRefusal` and

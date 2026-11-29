@@ -1466,8 +1466,12 @@ func TestDaemon_AsksAfterTwoFailuresAndARetryCompletes(t *testing.T) {
 		t.Fatalf("open decisions = %+v, want one session_failed", open)
 	}
 	id := strconv.FormatInt(open[0].ID, 10)
-	if keys := []string{open[0].Options[0].Key, open[0].Options[1].Key}; len(open[0].Options) != 2 || !slices.Equal(keys, []string{"retry", "abandon"}) {
-		t.Errorf("the decision's options = %+v, want retry and abandon", open[0].Options)
+	var keys []string
+	for _, o := range open[0].Options {
+		keys = append(keys, o.Key)
+	}
+	if !slices.Equal(keys, []string{"retry", "abandon", "take_over"}) {
+		t.Errorf("the decision's options = %+v, want retry, abandon and take_over", open[0].Options)
 	}
 	_, shown, _ := r.nightshift("decision", "show", id)
 	if strings.Count(shown, "boom") != 2 || strings.Count(shown, ".jsonl") != 2 {
