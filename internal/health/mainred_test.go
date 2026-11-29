@@ -292,6 +292,9 @@ func TestResume_MakesTheWorkspaceGreenWhenTheHeadIsHealthy(t *testing.T) {
 			if inc, ok := f.incident(t); ok {
 				t.Errorf("demo has the open incident %+v, want it closed", inc)
 			}
+			if !f.verified(t, head) {
+				t.Errorf("the head %s is not named verified, want it named", head)
+			}
 			// The item's moves write their entries to its thread too.
 			want := []string{"health health command passed on " + head, "workspace_green workspace demo is green again"}
 			if added := f.threadTexts(t, d.Thread)[before:]; !slices.Equal(slices.DeleteFunc(slices.Clone(added), func(l string) bool {

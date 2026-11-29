@@ -153,6 +153,84 @@ func TestRetry_PublishesOnceOriginIsInOrder(t *testing.T) {
 	}
 }
 
+func TestRetry_LeavesThePushToTheStepWhileTheWorkspaceCannotPublish(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// hold makes the condition hold in the held workspace and returns
+		// what ends it.
+		hold func(t *testing.T, f *fixture) func()
+		// state is the workspace's state after the answer.
+		state workspace.State
+	}{
+		{"an item of the workspace is verifying", func(t *testing.T, f *fixture) func() {
+			other := f.walkedItem(t, item.StateVerifying)
+			return func() {
+				if _, err := f.items.Transition(context.Background(), other.Number, item.StatePublishing, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, workspace.Green},
+		{"the workspace is red", func(t *testing.T, f *fixture) func() {
+			f.ws.set("demo", workspace.Red)
+			return func() { f.ws.set("demo", workspace.Green) }
+		}, workspace.Red},
+		{"the head is a commit no health command passed on", func(t *testing.T, f *fixture) func() {
+			head := f.repo.AddCommit(t, map[string]string{"later.go": "package main\n"}, "Later")
+			return func() { f.health.pass("demo", head) }
+		}, workspace.Green},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newFixture(t)
+			it, d := f.answeredOrigin(t, pushRefused)
+			f.syncReports("ahead")
+			end := tc.hold(t, f)
+			mark, before := len(f.origin()), len(f.threadTexts(t, d.Thread))
+
+			if err := f.svc.Retry(ctx, d); err != nil {
+				t.Fatalf("Retry = %v, want nil", err)
+			}
+
+			if got := f.origin()[mark:]; !slices.Equal(got, []string{"sync"}) {
+				t.Errorf("the hub saw %v, want a sync and no push", got)
+			}
+			if st := f.ws.state("demo"); st != tc.state {
+				t.Errorf("demo is %s, want %s", st, tc.state)
+			}
+			var want []string
+			if tc.state == workspace.Green {
+				want = []string{"workspace_green workspace demo is green again"}
+			}
+			if added := f.threadTexts(t, d.Thread)[before:]; !slices.Equal(added, want) {
+				t.Errorf("the answer added the entries %q to the decision's thread, want %q", added, want)
+			}
+			if open := f.decisions(t); len(open) != 0 {
+				t.Errorf("the inbox holds the open origin decisions %+v, want none", open)
+			}
+			if f.sched.Woken() == 0 {
+				t.Error("the scheduler was not woken")
+			}
+			if p, s := f.failedPushes(t), f.failedSyncs(t); p != 0 || s != 0 {
+				t.Errorf("the store counts %d failed pushes and %d failed syncs, want none", p, s)
+			}
+			if err := f.svc.Retry(ctx, d); err != nil || len(f.origin()) != mark+1 {
+				t.Errorf("Retry called again = %v after the hub saw %v, want nil and nothing more", err, f.origin()[mark:])
+			}
+
+			end()
+			f.step(t, it.Number)
+			if got := f.origin()[mark:]; !slices.Equal(got, []string{"sync", "push"}) {
+				t.Errorf("once the condition ended the hub saw %v, want the step's push", got)
+			}
+			if st := f.get(t, it.Number).State; st != item.StateDone {
+				t.Errorf("after its next step the item is %s, want done", st)
+			}
+		})
+	}
+}
+
 func TestRetry_AsksAgainWhenOriginIsStillNotInOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

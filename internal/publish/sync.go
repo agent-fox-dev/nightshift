@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/health"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/land"
@@ -26,6 +27,24 @@ var syncResults = map[string]bool{"up_to_date": true, "ahead": true, "created": 
 
 // syncTry is the next try of a sync that failed, pending on its timer.
 type syncTry struct{ timer Timer }
+
+// syncStop is the error of a sync whose result stops its caller: a sync
+// that failed, an origin that diverged, or a tip that failed the health
+// command. Any other error of the handling, of the store, of the hub that
+// could not be asked or of a health command that could not run, is not
+// what origin reported and is not one.
+type syncStop struct{ err error }
+
+func (e *syncStop) Error() string { return e.err.Error() }
+func (e *syncStop) Unwrap() error { return e.err }
+
+// stop is err as a sync's result that stops the caller, nil for nil.
+func stop(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &syncStop{err}
+}
 
 // HandleSync handles what a sync from origin reported for the default
 // branch of a workspace, whoever ran it (the landing before a landing, or
@@ -79,7 +98,7 @@ func (s *Service) handle(ctx context.Context, r land.SyncResult) error {
 	}
 	switch r.Result {
 	case "fast_forward":
-		return s.cfg.Health.VerifyTip(ctx, slug, r.LocalSHA)
+		return s.verifyTip(ctx, slug, r.LocalSHA)
 	case "diverged":
 		return s.diverged(ctx, r)
 	}
@@ -89,7 +108,17 @@ func (s *Service) handle(ctx context.Context, r land.SyncResult) error {
 	if err != nil || !pending {
 		return err
 	}
-	return s.cfg.Health.VerifyTip(ctx, slug, commit)
+	return s.verifyTip(ctx, slug, commit)
+}
+
+// verifyTip runs the health command on the tip commit of the workspace
+// slug; a tip that fails it is a result that stops the caller.
+func (s *Service) verifyTip(ctx context.Context, slug, commit string) error {
+	err := s.cfg.Health.VerifyTip(ctx, slug, commit)
+	if errors.Is(err, health.ErrUnhealthy) {
+		return stop(err)
+	}
+	return err
 }
 
 // diverged holds the workspace of the sync r, whose origin and hub have
@@ -105,7 +134,7 @@ func (s *Service) diverged(ctx context.Context, r land.SyncResult) error {
 	if err := s.hold(ctx, r.Workspace, 0, th.ID, question, evidence); err != nil {
 		return err
 	}
-	return fmt.Errorf("origin and the hub have diverged on %s of %s", r.Branch, r.Workspace)
+	return stop(fmt.Errorf("origin and the hub have diverged on %s of %s", r.Branch, r.Workspace))
 }
 
 // syncFailed counts a failed sync of the workspace slug with reason and
@@ -114,6 +143,7 @@ func (s *Service) diverged(ctx context.Context, r land.SyncResult) error {
 // or, past the further tries, the workspace is held and the count starts
 // again.
 func (s *Service) syncFailed(ctx context.Context, slug, reason string, err error) error {
+	err = stop(err)
 	if s.tryPending(slug) {
 		return err
 	}
@@ -197,8 +227,11 @@ func (s *Service) schedule(slug string, d time.Duration) {
 
 // runTry is the try t of the sync of the workspace slug, when its timer
 // fires: under the workspace's lock it stops being pending, so that its
-// own failure is counted, and the sync is run and handled. What it
-// returns is in the store and the inbox already.
+// own failure is counted, and the sync is run and handled. What a sync's
+// result says is in the store and the inbox already; any other error, of
+// the store among them, is written to the logger, and the next try is
+// started for the interval unless the handling started one, so that a
+// count the store did not keep still has a try after it.
 func (s *Service) runTry(slug string, t *syncTry) {
 	s.mu.Lock()
 	if s.stopped || s.tries[slug] != t {
@@ -220,8 +253,17 @@ func (s *Service) runTry(slug string, t *syncTry) {
 		delete(s.tries, slug)
 	}
 	s.mu.Unlock()
-	if current {
-		_ = s.Sync(ctx, slug)
+	if !current {
+		return
+	}
+	err = s.Sync(ctx, slug)
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	fmt.Fprintf(s.cfg.Logger, "workspace %s: a try of the sync from origin: %v\n", slug, err)
+	var stopped *syncStop
+	if !errors.As(err, &stopped) {
+		s.schedule(slug, s.cfg.RetryInterval)
 	}
 }
 

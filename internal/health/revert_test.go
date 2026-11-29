@@ -365,6 +365,14 @@ func TestVerifyStep_MakesTheWorkspaceGreenOnceTheRevertsHealIt(t *testing.T) {
 			if st := f.ws.state("demo"); st != workspace.Green {
 				t.Errorf("demo is %s, want green", st)
 			}
+			// Once the reverts healed main nothing turns it red again.
+			sets := f.ws.setStates()
+			if i := slices.Index(sets, workspace.Green); i < 0 || slices.Contains(sets[i:], workspace.Red) {
+				t.Errorf("demo was set %v, want it never red after green", sets)
+			}
+			if !f.verified(t, "healthy") {
+				t.Error("the commit the last revert landed as is not named verified, want it named")
+			}
 			if inc, ok := f.incident(t); ok {
 				t.Errorf("demo has the incident %+v, want it closed", inc)
 			}
@@ -469,44 +477,82 @@ func TestVerifyStep_GoesOnWithAnIncidentAfterARestart(t *testing.T) {
 	}
 }
 
-func TestVerifyStep_ClosesAnIncidentWhoseRevertedItemLeftVerifying(t *testing.T) {
+func TestVerifyStep_ClosesAnIncidentWhoseItemsLeftVerifying(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	ctx := context.Background()
-	rv := f.endedRepair(t, "", []string{"broken"})
-	other, _ := f.verifyingItem(t)
-	f.others.answerLand(landed("healthy"))
-	f.ws.answer(command.Result{ExitCode: 0}, nil)
-	f.others.failReopen(errors.New("the daemon stopped"))
-	if err := f.svc.VerifyStep(ctx, f.get(t, rv.it.Number)); err == nil {
-		t.Fatal("VerifyStep = nil with a Reopen that fails, want its error")
-	}
-	// The item left verifying, as a Reopen that succeeded moves it, and the
-	// daemon stopped before the incident was closed.
-	f.walk(t, rv.it.Number, item.StateAwaitingApproval)
-	ran := len(f.ws.health())
+	for _, tc := range []struct {
+		name string
+		// stop heals demo's incident and leaves it open with its items out
+		// of verifying, as a stop before its close does; it returns
+		// another item of demo in verifying and what lets the store go on.
+		stop func(t *testing.T, f *fixture) (item.Item, func())
+	}{
+		{"a revert that healed main, its item reopened", func(t *testing.T, f *fixture) (item.Item, func()) {
+			rv := f.endedRepair(t, "", []string{"broken"})
+			other, _ := f.verifyingItem(t)
+			f.others.answerLand(landed("healthy"))
+			f.ws.answer(command.Result{ExitCode: 0}, nil)
+			f.others.failReopen(errors.New("the daemon stopped"))
+			if err := f.svc.VerifyStep(context.Background(), f.get(t, rv.it.Number)); err == nil {
+				t.Fatal("VerifyStep = nil with a Reopen that fails, want its error")
+			}
+			// The item left verifying, as a Reopen that succeeded moves it,
+			// and the daemon stopped before the incident was closed.
+			f.walk(t, rv.it.Number, item.StateAwaitingApproval)
+			return other, func() {}
+		}},
+		{"a repair that healed main, both items publishing", func(t *testing.T, f *fixture) (item.Item, func()) {
+			_, _, inc := f.broken(t, []string{"broken"})
+			other, _ := f.verifyingItem(t)
+			r := inc.RepairItem
+			f.walk(t, r, item.StateImplementing, item.StateReviewing, item.StateLanding, item.StateVerifying)
+			f.hub.LandOnDefault(t, "demo", f.openChange(t, r))
+			f.ws.answer(command.Result{ExitCode: 0}, nil)
+			resume := f.stopAt(t, "UPDATE OF phase ON health_incidents", "NEW.phase = 'closed'")
+			if err := f.svc.VerifyStep(context.Background(), f.get(t, r)); err == nil {
+				t.Fatal("VerifyStep of the repair item = nil with a close the store refused, want its error")
+			}
+			for _, n := range []int64{inc.Item, r} {
+				if st := f.get(t, n).State; st != item.StatePublishing {
+					t.Fatalf("item %d is %s after the stop, want publishing", n, st)
+				}
+			}
+			return other, resume
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			ctx := context.Background()
+			other, resume := tc.stop(t, f)
+			resume()
+			if _, ok := f.incident(t); !ok {
+				t.Fatal("demo has no open incident after the stop, want the one the stop left")
+			}
+			ran := len(f.ws.health())
 
-	if err := f.svc.VerifyStep(ctx, f.get(t, other.Number)); err != nil {
-		t.Fatalf("VerifyStep of another item: %v", err)
-	}
+			if err := f.svc.VerifyStep(ctx, f.get(t, other.Number)); err != nil {
+				t.Fatalf("VerifyStep of another item: %v", err)
+			}
 
-	if inc, ok := f.incident(t); ok {
-		t.Errorf("demo has the incident %+v, want it closed", inc)
-	}
-	if got := f.ws.health()[ran:]; len(got) != 0 {
-		t.Errorf("the other item's step ran the health command %+v, want it to wait one more call", got)
-	}
-	head, err := f.client.Workspace(ctx, "demo")
-	if err != nil {
-		t.Fatalf("Workspace: %v", err)
-	}
-	if err := f.svc.VerifyStep(ctx, f.get(t, other.Number)); err != nil {
-		t.Fatalf("VerifyStep of another item again: %v", err)
-	}
-	if got := f.ws.health()[ran:]; len(got) != 1 || got[0].Commit != head.HeadSHA {
-		t.Errorf("the other item's next step ran the health command %+v, want once on the head %s", got, head.HeadSHA)
-	}
-	if st := f.get(t, other.Number).State; st != item.StatePublishing {
-		t.Errorf("the other item is %s, want publishing", st)
+			if inc, ok := f.incident(t); ok {
+				t.Errorf("demo has the incident %+v, want it closed", inc)
+			}
+			if got := f.ws.health()[ran:]; len(got) != 0 {
+				t.Errorf("the other item's step ran the health command %+v, want it to wait one more call", got)
+			}
+			head, err := f.client.Workspace(ctx, "demo")
+			if err != nil {
+				t.Fatalf("Workspace: %v", err)
+			}
+			if err := f.svc.VerifyStep(ctx, f.get(t, other.Number)); err != nil {
+				t.Fatalf("VerifyStep of another item again: %v", err)
+			}
+			if got := f.ws.health()[ran:]; len(got) != 1 || got[0].Commit != head.HeadSHA {
+				t.Errorf("the other item's next step ran the health command %+v, want once on the head %s", got, head.HeadSHA)
+			}
+			if st := f.get(t, other.Number).State; st != item.StatePublishing {
+				t.Errorf("the other item is %s, want publishing", st)
+			}
+		})
 	}
 }

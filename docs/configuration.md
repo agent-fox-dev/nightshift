@@ -145,8 +145,9 @@ daemon's user, each time a decision opens (`decision_opened`), a decision's
 unreachable for 15 minutes (`hub_unreachable`, once per outage), and a
 workspace is held because its landing policy no longer requires
 nightshift's checks (`workspace_held`, with the workspace and its thread,
-once while its `policy` decision is open, and when origin refused a push
-or diverged from the hub, once while its `origin` decision is open), and a
+once while its `policy` decision is open, and when origin refused a push,
+diverged from the hub or failed its sixth sync in a row, once while its
+`origin` decision is open), and a
 workspace turns `red` because its health command failed on a landed commit
 or on a tip a sync brought in (`workspace_red`, with the workspace, the
 item where there is one, and its thread, once per failure); a later

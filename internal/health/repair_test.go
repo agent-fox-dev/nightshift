@@ -152,6 +152,11 @@ func TestVerifyStep_StartsOneRepairItemForTheFailedLanding(t *testing.T) {
 			if n := f.revertsSent(); n != 0 {
 				t.Errorf("the hub saw %d revert requests, want none", n)
 			}
+			for n, want := range map[int64][]int64{it.Number: {r}, r: nil} {
+				if got, err := f.svc.RepairsOf(ctx, n); err != nil || !slices.Equal(got, want) {
+					t.Errorf("RepairsOf(%d) = %v, %v; want %v", n, got, err, want)
+				}
+			}
 		})
 	}
 }
@@ -165,8 +170,14 @@ func TestVerifyStep_VerifiesTheCommitTheRepairLandedAs(t *testing.T) {
 		// incident goes on to the revert with reason.
 		healed bool
 		reason string
+		// fail makes the first call of the landing of that name fail once
+		// the repair item's step found main healthy, after which the
+		// item's step and the repair item's are called again.
+		fail string
 	}{
 		{name: "a repair that heals main", result: command.Result{ExitCode: 0}, healed: true},
+		{name: "a repair that heals main, with a removal of the repair mark that fails once", result: command.Result{ExitCode: 0},
+			healed: true, fail: "SetRepair"},
 		{name: "a repair whose health command fails", result: command.Result{ExitCode: 2, Tail: []string{"still broken"}}, reason: "health command exited 2"},
 		{name: "a repair whose health command times out", result: command.Result{ExitCode: 137, TimedOut: true, Tail: []string{"slow"}},
 			reason: "health command timed out"},
@@ -197,7 +208,19 @@ func TestVerifyStep_VerifiesTheCommitTheRepairLandedAs(t *testing.T) {
 			}
 
 			f.ws.answer(tc.result, nil)
-			if err := f.svc.VerifyStep(ctx, f.get(t, r)); err != nil {
+			if tc.fail != "" {
+				f.others.failNext(tc.fail, 1)
+				if err := f.svc.VerifyStep(ctx, f.get(t, r)); err == nil {
+					t.Fatalf("VerifyStep of the repair item = nil with a %s that fails, want its error", tc.fail)
+				}
+				for _, n := range []int64{it.Number, r} {
+					if it := f.get(t, n); it.State == item.StateVerifying {
+						if err := f.svc.VerifyStep(ctx, it); err != nil {
+							t.Fatalf("VerifyStep of item %d called again: %v", n, err)
+						}
+					}
+				}
+			} else if err := f.svc.VerifyStep(ctx, f.get(t, r)); err != nil {
 				t.Fatalf("VerifyStep of the repair item: %v", err)
 			}
 			if got, want := f.ws.health()[ran:], []healthCall{{"demo", repaired, health.TailLines}}; !reflect.DeepEqual(got, want) {
@@ -222,7 +245,13 @@ func TestVerifyStep_VerifiesTheCommitTheRepairLandedAs(t *testing.T) {
 						t.Errorf("item %d is %s, want verifying", n, st)
 					}
 				}
+				if f.verified(t, repaired) {
+					t.Errorf("the repair's commit %s is named verified, want it not named", repaired)
+				}
 				return
+			}
+			if !f.verified(t, repaired) {
+				t.Errorf("the repair's commit %s is not named verified, want it named", repaired)
 			}
 			if got, want := f.ws.setStates(), []workspace.State{workspace.Red, workspace.Green}; !reflect.DeepEqual(got, want) {
 				t.Errorf("demo was set %v, want red and then green", got)

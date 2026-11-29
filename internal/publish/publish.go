@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"sync"
 	"time"
@@ -45,6 +46,14 @@ func init() {
 			item INTEGER NOT NULL DEFAULT 0,
 			carried INTEGER NOT NULL DEFAULT 0
 		)`,
+		// Per item whose push origin took: that its entries push and
+		// published were written, in their transaction, before the item
+		// moves to done, so that a step called again after a stop only
+		// moves it.
+		`CREATE TABLE publish_items (
+			item INTEGER PRIMARY KEY,
+			written_at TEXT NOT NULL
+		)`,
 	)
 }
 
@@ -77,12 +86,15 @@ type Sessions interface {
 	ItemTokens(ctx context.Context, n int64) (int64, error)
 }
 
-// Health verifies a tip a sync brought in, and says whether one awaits
-// its health command.
+// Health verifies a tip a sync brought in, says whether one awaits its
+// health command and whether the command passed on a commit, and gives
+// the repair items of an item.
 type Health interface {
 	TipPending(ctx context.Context, slug string) (bool, error)
 	PendingTip(ctx context.Context, slug string) (commit string, pending bool, err error)
 	VerifyTip(ctx context.Context, slug, commit string) error
+	Verified(ctx context.Context, slug, commit string) (bool, error)
+	RepairsOf(ctx context.Context, n int64) ([]int64, error)
 }
 
 // Land syncs a workspace from origin.
@@ -138,6 +150,9 @@ type Config struct {
 	// AfterFunc starts the timer of the next try of a sync that failed;
 	// time.AfterFunc when nil.
 	AfterFunc func(d time.Duration, f func()) Timer
+	// Logger is where the errors of the tries of a sync are written;
+	// io.Discard when nil.
+	Logger io.Writer
 }
 
 // Service publishes the workspaces' default branches to origin.
@@ -170,6 +185,9 @@ func New(cfg Config) *Service {
 	}
 	if cfg.AfterFunc == nil {
 		cfg.AfterFunc = afterFunc
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = io.Discard
 	}
 	s := &Service{cfg: cfg, locks: map[string]chan struct{}{}, tries: map[string]*syncTry{}}
 	s.triesCtx, s.stopTries = context.WithCancel(context.Background())

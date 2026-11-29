@@ -2,9 +2,13 @@ package publish
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
+
+	"github.com/agent-fox-dev/nightshift/internal/event"
 
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
@@ -24,26 +28,35 @@ const (
 var retried = map[string]bool{"origin_unreachable": true, "upstream_error": true, "origin_timeout": true}
 
 // PublishStep is the step of an item in publishing: it pushes the default
-// branch of the item's workspace to origin and, once origin has it, moves
-// the item to done with the entry published. It asks nothing while the
-// workspace is red or held, an item of it is verifying, a tip a sync
-// brought in awaits its health command, the hub is not available to the
-// worker token, or a push that failed is not yet to be tried again: the
-// hub pushes the branch's head, whatever it is, and a push then could
-// publish unverified work. One push per call, and after a
-// non_fast_forward one sync and one more push; an item still not on
+// branch of the item's workspace to origin and, once origin has it, writes
+// the entries push and published and moves the item to done. It asks
+// nothing while the workspace is red or held, an item of it is verifying,
+// a tip a sync brought in awaits its health command, the hub is not
+// available to the worker token, a push that failed is not yet to be
+// tried again, or the head of the branch is not a commit the health
+// command passed on: the hub pushes the branch's head, whatever it is, and
+// a push then could publish unverified work. One push per call, and after
+// a non_fast_forward one sync and one more push; an item still not on
 // origin is tried again at the next call. An answer that is tried again
 // is counted per workspace, and the one after the further tries holds the
 // workspace, as every refusal of origin does, with an origin decision on
 // the item's thread. A push the hub itself could not be asked for counts
-// nothing and is the step's error. Nothing is sent about the item's fork:
-// it is left to expire.
+// nothing and is the step's error, as is a sync whose error is not what
+// origin reported. Nothing is sent about the item's fork: it is left to
+// expire.
 func (s *Service) PublishStep(ctx context.Context, it item.Item) error {
 	unlock, err := s.lock(ctx, it.Workspace)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	// Entries written before a stop leave only the move.
+	if written, err := s.written(ctx, it.Number); err != nil || written {
+		if err != nil {
+			return err
+		}
+		return s.done(ctx, it)
+	}
 	if ok, err := s.mayPush(ctx, it.Workspace); err != nil || !ok {
 		return err
 	}
@@ -53,24 +66,31 @@ func (s *Service) PublishStep(ctx context.Context, it item.Item) error {
 	if err != nil {
 		return err
 	}
-	tokens, err := s.cfg.Sessions.ItemTokens(ctx, it.Number)
+	tokens, err := s.tokens(ctx, it.Number)
 	if err != nil {
 		return err
 	}
-	w, err := s.cfg.Hub.Workspace(ctx, it.Workspace)
-	if err != nil {
-		return fmt.Errorf("item %d: %w", it.Number, err)
+	branch, ok, err := s.verifiedHead(ctx, it.Workspace)
+	if err != nil || !ok {
+		return err
 	}
-	branch := w.DefaultBranch
 	res, err := s.cfg.Hub.Push(ctx, it.Workspace, branch)
 	if named(err, "non_fast_forward") {
 		if err := s.setPushes(ctx, it.Workspace, 0, zeroTime); err != nil {
 			return err
 		}
-		// A sync that does not let the push go on leaves the item as it
-		// is; what its result asks of the workspace is the sync's.
-		if s.Sync(ctx, it.Workspace) != nil {
-			return nil
+		// A sync whose result does not let the push go on leaves the item
+		// as it is; what the result asks of the workspace is the sync's.
+		if err := s.Sync(ctx, it.Workspace); err != nil {
+			var stop *syncStop
+			if errors.As(err, &stop) {
+				return nil
+			}
+			return fmt.Errorf("item %d: %w", it.Number, err)
+		}
+		// The sync may have moved the head, and time has passed.
+		if branch, ok, err = s.verifiedHead(ctx, it.Workspace); err != nil || !ok {
+			return err
 		}
 		if res, err = s.cfg.Hub.Push(ctx, it.Workspace, branch); named(err, "non_fast_forward") {
 			return nil
@@ -116,6 +136,57 @@ func (s *Service) mayPush(ctx context.Context, slug string) (bool, error) {
 	return !s.cfg.Now().Before(row.pushNext), nil
 }
 
+// verifiedHead reads the workspace slug from the hub, the last read before
+// a push, and gives its default branch and whether the branch's head is a
+// commit the health command passed on: the hub pushes the head, whatever
+// it is, and a landing may have moved it since the item was verified.
+func (s *Service) verifiedHead(ctx context.Context, slug string) (string, bool, error) {
+	w, err := s.cfg.Hub.Workspace(ctx, slug)
+	if err != nil {
+		return "", false, fmt.Errorf("workspace %s: %w", slug, err)
+	}
+	ok, err := s.cfg.Health.Verified(ctx, slug, w.HeadSHA)
+	return w.DefaultBranch, ok, err
+}
+
+// tokens is what the sessions of the item n spent, with those of the
+// repair items of its incidents.
+func (s *Service) tokens(ctx context.Context, n int64) (int64, error) {
+	repairs, err := s.cfg.Health.RepairsOf(ctx, n)
+	if err != nil {
+		return 0, err
+	}
+	var sum int64
+	for _, m := range append([]int64{n}, repairs...) {
+		t, err := s.cfg.Sessions.ItemTokens(ctx, m)
+		if err != nil {
+			return 0, err
+		}
+		sum += t
+	}
+	return sum, nil
+}
+
+// written reports whether the entries push and published of the item n
+// were written.
+func (s *Service) written(ctx context.Context, n int64) (bool, error) {
+	var one int
+	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT 1 FROM publish_items WHERE item = ?`, n).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("item %d: its entries: %w", n, err)
+	}
+	return true, nil
+}
+
+// done moves the item it, whose entries are written, to done.
+func (s *Service) done(ctx context.Context, it item.Item) error {
+	_, err := s.cfg.Items.Transition(ctx, it.Number, item.StateDone, "")
+	return err
+}
+
 // landed is the number of the change of the item n and the commit it
 // landed as; a change that cannot be read or has not landed is an error.
 func (s *Service) landed(ctx context.Context, n int64) (int64, string, error) {
@@ -134,23 +205,34 @@ func (s *Service) landed(ctx context.Context, n int64) (int64, string, error) {
 }
 
 // published finishes the item it whose workspace's branch origin now
-// has: the count of failed pushes starts again, the entry push is
-// written, the item moves to done, and the entry published names its
-// change, the commit the change landed as (not the pushed head, which
-// after a repair is another commit) and the tokens its sessions spent.
+// has: the count of failed pushes starts again, and the entry push and
+// the entry published, which names its change, the commit the change
+// landed as (not the pushed head, which after a repair is another commit)
+// and the tokens its sessions spent, are written with the record that
+// they were, in one transaction; then the item moves to done. A stop
+// before the move leaves an item in publishing whose step only moves it,
+// rather than a done item without its entry (ADR 10).
 func (s *Service) published(ctx context.Context, it item.Item, branch, result string, number int64, landed string, tokens int64) error {
-	if err := s.setPushes(ctx, it.Workspace, 0, zeroTime); err != nil {
+	err := s.cfg.Log.Tx(ctx, func(tx *event.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO publish_workspaces (workspace) VALUES (?)
+			ON CONFLICT (workspace) DO UPDATE SET push_failures = 0, push_next = ''`, it.Workspace); err != nil {
+			return err
+		}
+		if _, err := s.cfg.Inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: entryPush, Text: "push of " + branch + " to origin: " + result}); err != nil {
+			return err
+		}
+		text := fmt.Sprintf("change %d is on origin as %s; %d tokens spent", number, landed, tokens)
+		if _, err := s.cfg.Inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: entryPublished, Text: text, Unread: true}); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO publish_items (item, written_at) VALUES (?, ?) ON CONFLICT (item) DO NOTHING`,
+			it.Number, s.cfg.Now().UTC().Format(time.RFC3339Nano))
 		return err
+	})
+	if err != nil {
+		return fmt.Errorf("item %d: writing its entries: %w", it.Number, err)
 	}
-	if _, err := s.cfg.Inbox.Append(ctx, it.Thread, inbox.Entry{Kind: entryPush, Text: "push of " + branch + " to origin: " + result}); err != nil {
-		return err
-	}
-	if _, err := s.cfg.Items.Transition(ctx, it.Number, item.StateDone, ""); err != nil {
-		return err
-	}
-	text := fmt.Sprintf("change %d is on origin as %s; %d tokens spent", number, landed, tokens)
-	_, err := s.cfg.Inbox.Append(ctx, it.Thread, inbox.Entry{Kind: entryPublished, Text: text, Unread: true})
-	return err
+	return s.done(ctx, it)
 }
 
 // failed counts a push answered with an error that is tried again: the

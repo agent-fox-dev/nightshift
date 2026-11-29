@@ -55,11 +55,18 @@ func (s *Service) VerifyTip(ctx context.Context, slug, commit string) error {
 		return err
 	}
 	defer unlock()
-	if _, open, err := s.Incident(ctx, slug); err != nil || open {
+	if inc, open, err := s.Incident(ctx, slug); err != nil {
+		return err
+	} else if open {
+		// An incident a stop left open after it healed the branch is
+		// closed first, so that it does not hold the tip.
+		closed, err := s.settle(ctx, inc)
 		if err != nil {
 			return err
 		}
-		return s.dropTip(ctx, nil, slug, commit)
+		if !closed {
+			return s.dropTip(ctx, nil, slug, commit)
+		}
 	}
 	if _, err := s.cfg.Store.DB().ExecContext(ctx, `INSERT INTO health_tips (workspace, commit_sha, since) VALUES (?, ?, ?)
 		ON CONFLICT (workspace) DO UPDATE SET commit_sha = excluded.commit_sha, since = excluded.since`, slug, commit, s.now()); err != nil {
@@ -76,6 +83,9 @@ func (s *Service) VerifyTip(ctx context.Context, slug, commit string) error {
 	if res.ExitCode == 0 && !res.TimedOut {
 		return s.cfg.Log.Tx(ctx, func(tx *event.Tx) error {
 			if _, err := s.cfg.Inbox.AppendTx(tx, th.ID, inbox.Entry{Kind: entryHealth, Text: "health command passed on " + commit}); err != nil {
+				return err
+			}
+			if err := s.passed(ctx, tx, slug, commit, 0); err != nil {
 				return err
 			}
 			return s.dropTip(ctx, tx, slug, commit)

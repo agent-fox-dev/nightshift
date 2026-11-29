@@ -321,6 +321,11 @@ func TestPublishStep_SendsNoPushWhileTheWorkspaceCannotPublish(t *testing.T) {
 				}
 			}
 		}},
+		{"the head of the default branch is a commit no health command passed on", func(t *testing.T, f *fixture) func() {
+			// A landing moved main after the item was verified.
+			head := f.repo.AddCommit(t, map[string]string{"later.go": "package main\n"}, "Later")
+			return func() { f.health.pass("demo", head) }
+		}},
 		{"a health run on a fast-forwarded tip is pending", func(t *testing.T, f *fixture) func() {
 			f.health.set("demo", true)
 			return func() { f.health.set("demo", false) }
@@ -362,6 +367,113 @@ func TestPublishStep_SendsNoPushWhileTheWorkspaceCannotPublish(t *testing.T) {
 			f.step(t, it.Number)
 			if got := len(f.pushes()); got != 1 {
 				t.Errorf("once the condition ended the hub saw %d pushes, want 1", got)
+			}
+		})
+	}
+}
+
+func TestPublishStep_CountsTheTokensOfTheItemsRepairs(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	it, number, landed := f.publishingItem(t, 1000)
+	repair := f.walkedItem(t, item.StatePublishing)
+	f.spent(t, repair.Number, 200, 50)
+	f.health.repaired(it.Number, repair.Number)
+
+	f.step(t, it.Number)
+
+	want := []string{fmt.Sprintf("published change %d is on origin as %s; 1250 tokens spent", number, landed)}
+	if got := f.texts(t, it.Number, "published"); !reflect.DeepEqual(got, want) {
+		t.Errorf("the thread holds %q, want %q", got, want)
+	}
+}
+
+func TestPublishStep_FinishesAnItemOnceAfterAStop(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// on and when are where the store stops, as a stop of the daemon
+		// there leaves it.
+		on, when string
+		// pushes is how many pushes the hub sees in all, and result what
+		// the push entry says.
+		pushes int
+		result string
+	}{
+		{"a stop before the move to done", "UPDATE OF state ON items", "NEW.state = 'done'", 1, "pushed"},
+		// Nothing was written: the step pushes again, and origin has the
+		// head.
+		{"a stop at the entries", "INSERT ON entries", "NEW.kind = 'published'", 2, "up_to_date"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			it, number, landed := f.publishingItem(t, 700)
+			resume := f.stopAt(t, tc.on, tc.when)
+			if err := f.svc.PublishStep(context.Background(), it); err == nil {
+				t.Fatal("PublishStep = nil with a write the store refused, want its error")
+			}
+			resume()
+			if got := f.get(t, it.Number).State; got != item.StatePublishing {
+				t.Fatalf("after the stop item %d is %s, want publishing, for its step to be called again", it.Number, got)
+			}
+
+			f.step(t, it.Number)
+
+			if got := f.get(t, it.Number).State; got != item.StateDone {
+				t.Errorf("item %d is %s, want done", it.Number, got)
+			}
+			want := []string{
+				"push push of main to origin: " + tc.result,
+				fmt.Sprintf("published change %d is on origin as %s; 700 tokens spent", number, landed),
+			}
+			if got := f.texts(t, it.Number, "push", "published"); !reflect.DeepEqual(got, want) {
+				t.Errorf("the thread holds %q, want %q", got, want)
+			}
+			if got := len(f.pushes()); got != tc.pushes {
+				t.Errorf("the hub saw %d pushes, want %d", got, tc.pushes)
+			}
+		})
+	}
+}
+
+func TestPublishStep_ReturnsTheErrorOfASyncThatSaysNothingOfOrigin(t *testing.T) {
+	t.Parallel()
+	nonFastForward := hubtest.PushAnswer{Error: &hubtest.ErrorAnswer{Status: http.StatusConflict, Name: "non_fast_forward", Message: "origin has commits the hub lacks"}}
+	for _, tc := range []struct {
+		name string
+		// fail makes the sync after the non_fast_forward fail.
+		fail func(t *testing.T, f *fixture)
+	}{
+		{"the hub does not take the worker token", func(t *testing.T, f *fixture) {
+			f.hub.UpdateWorkspace("demo", func(w *hubtest.Workspace) {
+				w.SyncError = &hubtest.ErrorAnswer{Status: http.StatusUnauthorized, Name: "unauthorized", Message: "bad token"}
+			})
+		}},
+		{"the store does not keep the count of the failed sync", func(t *testing.T, f *fixture) {
+			f.hub.UpdateWorkspace("demo", func(w *hubtest.Workspace) { w.Branches = []hubtest.SyncBranch{{Name: "main", Result: "reset"}} })
+			f.stopAt(t, "UPDATE ON publish_workspaces", "NEW.sync_failures > 0")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			it, _, _ := f.publishingItem(t)
+			f.hub.ScriptPush("demo", nonFastForward)
+			tc.fail(t, f)
+
+			if err := f.svc.PublishStep(context.Background(), f.get(t, it.Number)); err == nil {
+				t.Error("PublishStep = nil, want the error of the sync")
+			}
+
+			if got := f.origin(); !reflect.DeepEqual(got, []string{"push", "sync"}) {
+				t.Errorf("the hub saw %v, want a push and a sync", got)
+			}
+			if got := f.get(t, it.Number).State; got != item.StatePublishing {
+				t.Errorf("item %d is %s, want publishing", it.Number, got)
+			}
+			if d := f.decisions(t); len(d) != 0 {
+				t.Errorf("the inbox holds the origin decisions %+v, want none", d)
 			}
 		})
 	}

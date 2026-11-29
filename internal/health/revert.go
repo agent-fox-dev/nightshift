@@ -323,13 +323,22 @@ func (s *Service) verifyReverts(ctx context.Context, inc Incident) error {
 }
 
 // reverted closes the incident inc, whose reverting changes all landed,
-// the last as commit, on which the health command passed: the workspace
-// is green, the repair mark is removed, the entries health and
-// workspace_green are written, a repair item that landed is moved to
+// the last as commit, on which the health command passed: the entries
+// health and workspace_green are written, the workspace is green, the
+// repair mark is removed, a repair item that landed is moved to
 // awaiting_approval and abandoned, the item whose landing failed is given
 // its plan decision again, or told that its package was imported, and
 // the incident is closed, each done again only where it is not done yet.
+// The entries come first, with the record that the branch is healthy
+// again: from there on no step turns the workspace red for the incident.
 func (s *Service) reverted(ctx context.Context, inc Incident, commit string) error {
+	failed, err := s.cfg.Items.Get(ctx, inc.Item)
+	if err != nil {
+		return err
+	}
+	if err := s.greenEntries(ctx, inc, failed.Thread, commit); err != nil {
+		return err
+	}
 	ws, err := s.cfg.Workspaces.Get(ctx, inc.Workspace)
 	if err != nil {
 		return err
@@ -343,13 +352,6 @@ func (s *Service) reverted(ctx context.Context, inc Incident, commit string) err
 		if err := s.cfg.Land.SetRepair(ctx, inc.RepairItem, false); err != nil {
 			return err
 		}
-	}
-	failed, err := s.cfg.Items.Get(ctx, inc.Item)
-	if err != nil {
-		return err
-	}
-	if err := s.greenEntries(ctx, inc, failed.Thread, commit); err != nil {
-		return err
 	}
 	if inc.RepairItem != 0 {
 		if err := s.dropRepair(ctx, inc.RepairItem); err != nil {
@@ -366,13 +368,22 @@ func (s *Service) reverted(ctx context.Context, inc Incident, commit string) err
 }
 
 // greenEntries writes the entries health, for commit, and workspace_green
-// to the thread of the item whose landing failed, once.
+// to the thread, once, with the pass on commit and the record that the
+// incident's branch is healthy again (doneGreen) in the same transaction.
+// The pass is recorded whenever it is not yet, for a resume called again
+// on a head that moved.
 func (s *Service) greenEntries(ctx context.Context, inc Incident, thread int64, commit string) error {
 	done, err := s.repairDone(ctx, inc.ID)
-	if err != nil || slices.Contains(done, doneGreen) {
+	if err != nil {
 		return err
 	}
+	if slices.Contains(done, doneGreen) {
+		return s.passed(ctx, nil, inc.Workspace, commit, 0)
+	}
 	return s.cfg.Log.Tx(ctx, func(tx *event.Tx) error {
+		if err := s.passed(ctx, tx, inc.Workspace, commit, 0); err != nil {
+			return err
+		}
 		if _, err := s.cfg.Inbox.AppendTx(tx, thread, inbox.Entry{Kind: entryHealth, Text: "health command passed on " + commit}); err != nil {
 			return err
 		}
@@ -439,23 +450,28 @@ func (s *Service) reopen(ctx context.Context, inc Incident, it item.Item) error 
 	return err
 }
 
-// settle closes the incident inc, reverting, whose reverts healed the
-// branch and whose item has left verifying, for a stop between the item's
-// move and the incident's close, after which neither the item's step nor
-// its repair item's is called again. It reports whether it closed it.
+// settle closes the incident inc, whose repair or reverts healed the
+// branch and whose item and repair item have both left verifying, for a
+// stop between their moves and the incident's close, after which neither
+// the item's step nor its repair item's is called again: any other step
+// of the workspace closes it. It reports whether it closed it.
 func (s *Service) settle(ctx context.Context, inc Incident) (bool, error) {
-	if inc.Phase != PhaseReverting {
+	if inc.Phase != PhaseReverting && inc.Phase != PhaseRepairing {
 		return false, nil
 	}
-	done, err := s.repairDone(ctx, inc.ID)
-	if err != nil || !slices.Contains(done, doneGreen) {
+	if healthy, err := s.healthy(ctx, inc.ID); err != nil || !healthy {
 		return false, err
 	}
-	it, err := s.cfg.Items.Get(ctx, inc.Item)
-	if err != nil || it.State == item.StateVerifying {
-		return false, err
+	for _, n := range []int64{inc.Item, inc.RepairItem} {
+		if n == 0 {
+			continue
+		}
+		it, err := s.cfg.Items.Get(ctx, n)
+		if err != nil || it.State == item.StateVerifying {
+			return false, err
+		}
 	}
-	_, err = s.cfg.Store.DB().ExecContext(ctx, `UPDATE health_incidents SET phase = ?, closed_at = ? WHERE id = ?`, PhaseClosed, s.now(), inc.ID)
+	_, err := s.cfg.Store.DB().ExecContext(ctx, `UPDATE health_incidents SET phase = ?, closed_at = ? WHERE id = ?`, PhaseClosed, s.now(), inc.ID)
 	return err == nil, err
 }
 

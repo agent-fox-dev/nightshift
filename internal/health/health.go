@@ -77,6 +77,19 @@ func init() {
 			item INTEGER NOT NULL DEFAULT 0,
 			carried INTEGER NOT NULL DEFAULT 0
 		)`,
+		// Every commit of a workspace the health command passed on, with
+		// the item in verifying whose step ran it (0 for the commit of a
+		// tip, a repair, a revert or a resume) and when: a push publishes
+		// only a head named here (ADR 10), and an item named here has its
+		// health entry written.
+		`CREATE TABLE health_passes (
+			workspace TEXT NOT NULL,
+			commit_sha TEXT NOT NULL,
+			item INTEGER NOT NULL DEFAULT 0,
+			at TEXT NOT NULL,
+			PRIMARY KEY (workspace, commit_sha, item)
+		)`,
+		`CREATE INDEX health_passes_item ON health_passes (item) WHERE item <> 0`,
 	)
 }
 

@@ -171,12 +171,41 @@ func (c *fakeChanges) Get(_ context.Context, n int64) (change.Record, error) {
 }
 
 // fakeHealth stands in for the health service: a workspace has a tip
-// pending while the test says so, and every VerifyTip is recorded and
-// passes.
+// pending while the test says so, every VerifyTip is recorded and passes,
+// a commit is verified once the test or a VerifyTip passed it, and an
+// item has the repair items the test gave it.
 type fakeHealth struct {
 	mu       sync.Mutex
 	pending  map[string]bool
 	verifies []string
+	passed   map[string]bool
+	repairs  map[int64][]int64
+}
+
+// pass has the health command pass on commit of the workspace slug.
+func (h *fakeHealth) pass(slug, commit string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.passed[slug+" "+commit] = true
+}
+
+// repaired gives the item n the repair items rs.
+func (h *fakeHealth) repaired(n int64, rs ...int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.repairs[n] = rs
+}
+
+func (h *fakeHealth) Verified(_ context.Context, slug, commit string) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.passed[slug+" "+commit], nil
+}
+
+func (h *fakeHealth) RepairsOf(_ context.Context, n int64) ([]int64, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.repairs[n]), nil
 }
 
 // verified is "<slug> <commit>" of every VerifyTip call, in order.
@@ -195,6 +224,7 @@ func (h *fakeHealth) VerifyTip(_ context.Context, slug, commit string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.verifies = append(h.verifies, slug+" "+commit)
+	h.passed[slug+" "+commit] = true
 	return nil
 }
 
@@ -343,12 +373,14 @@ func build(t *testing.T, real bool, cfg ...func(*publish.Config)) *fixture {
 	f := &fixture{
 		hub: h, repo: h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"}), path: storetest.Path(t),
 		ws: &fakeWorkspaces{states: map[string]workspace.State{}}, changes: &fakeChanges{records: map[int64]change.Record{}},
-		health: &fakeHealth{pending: map[string]bool{}}, notifier: &fakeNotifier{}, clock: &testClock{now: t0},
+		health: &fakeHealth{pending: map[string]bool{}, passed: map[string]bool{}, repairs: map[int64][]int64{}}, notifier: &fakeNotifier{}, clock: &testClock{now: t0},
 		timers: &fakeTimers{}, sched: &impltest.Scheduler{}, real: real, cfg: func(*publish.Config) {},
 	}
 	if len(cfg) > 0 {
 		f.cfg = cfg[0]
 	}
+	// The head demo was added with passed the health command.
+	f.health.pass("demo", f.repo.Head(t))
 	f.open(t)
 	return f
 }
@@ -423,16 +455,26 @@ func (f *fixture) publishingItem(t *testing.T, tokens ...int64) (item.Item, int6
 	f.changes.set(change.Record{Item: it.Number, Workspace: "demo", Fork: fmt.Sprintf("demo--i%d", it.Number), Branch: branch,
 		Change: ch.Number, ChangeRef: ch.Ref})
 	landed := f.hub.LandOnDefault(t, "demo", ch.Number)
-	for i, n := range tokens {
+	// The step of verifying moved it on: the health command passed on it.
+	f.health.pass("demo", landed)
+	f.spent(t, it.Number, tokens...)
+	return it, ch.Number, landed
+}
+
+// spent gives the item n a session for each count of tokens, input,
+// cache-creation and output, with cache reads beside them that are not
+// counted.
+func (f *fixture) spent(t *testing.T, n int64, tokens ...int64) {
+	t.Helper()
+	for _, c := range tokens {
 		if _, err := f.store.DB().Exec(`INSERT INTO sessions (id, item, workspace, fork, role, model, step, status,
 			input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, started_at)
-			VALUES (?, ?, 'demo', ?, 'implementer', 'm', 'implement', 'completed', ?, ?, ?, ?, ?)`,
-			fmt.Sprintf("s-%d-%d", it.Number, i), it.Number, fmt.Sprintf("demo--i%d", it.Number),
-			n-2*(n/10), n/10, n/10, 10*n, t0.UnixNano()); err != nil {
+			SELECT 's-' || ? || '-' || count(*), ?, 'demo', ?, 'implementer', 'm', 'implement', 'completed', ?, ?, ?, ?, ?
+			FROM sessions WHERE item = ?`,
+			n, n, fmt.Sprintf("demo--i%d", n), c-2*(c/10), c/10, c/10, 10*c, t0.UnixNano(), n); err != nil {
 			t.Fatalf("inserting a session: %v", err)
 		}
 	}
-	return it, ch.Number, landed
 }
 
 // walkedItem creates an item of demo and walks it to the state to.
@@ -591,3 +633,21 @@ func (f *fixture) failedSyncs(t *testing.T) int {
 
 // threadPath is the API path of the thread id.
 func threadPath(id int64) string { return fmt.Sprintf("/api/v1/threads/%d", id) }
+
+// stopAt makes the store refuse a statement, as a stop of the daemon
+// there leaves it undone: on is the trigger's event and table, such as
+// "UPDATE OF state ON items", and when its condition. The statement is
+// refused until the function returned is called.
+func (f *fixture) stopAt(t *testing.T, on, when string) (resume func()) {
+	t.Helper()
+	if _, err := f.store.DB().Exec(`CREATE TRIGGER stopped BEFORE ` + on + ` WHEN ` + when + `
+		BEGIN SELECT RAISE(ABORT, 'the daemon stopped here'); END`); err != nil {
+		t.Fatalf("making the store stop at %s: %v", on, err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := f.store.DB().Exec(`DROP TRIGGER stopped`); err != nil {
+			t.Fatalf("letting the store go on: %v", err)
+		}
+	}
+}

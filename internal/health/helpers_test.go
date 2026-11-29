@@ -598,3 +598,32 @@ func (f *fixture) incident(t *testing.T) (health.Incident, bool) {
 
 // threadPath is the API path of the thread id.
 func threadPath(id int64) string { return fmt.Sprintf("/api/v1/threads/%d", id) }
+
+// verified reports whether the service names commit of demo as one the
+// health command passed on.
+func (f *fixture) verified(t *testing.T, commit string) bool {
+	t.Helper()
+	ok, err := f.svc.Verified(context.Background(), "demo", commit)
+	if err != nil {
+		t.Fatalf("Verified(%s): %v", commit, err)
+	}
+	return ok
+}
+
+// stopAt makes the store refuse a statement, as a stop of the daemon
+// there leaves it undone: on is the trigger's event and table, such as
+// "UPDATE OF state ON items", and when its condition. The statement is
+// refused until the function returned is called.
+func (f *fixture) stopAt(t *testing.T, on, when string) (resume func()) {
+	t.Helper()
+	if _, err := f.store.DB().Exec(`CREATE TRIGGER stopped BEFORE ` + on + ` WHEN ` + when + `
+		BEGIN SELECT RAISE(ABORT, 'the daemon stopped here'); END`); err != nil {
+		t.Fatalf("making the store stop at %s: %v", on, err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := f.store.DB().Exec(`DROP TRIGGER stopped`); err != nil {
+			t.Fatalf("letting the store go on: %v", err)
+		}
+	}
+}

@@ -959,9 +959,12 @@ approval, and an approval answered `reject` or `abandon` leave the
 workspace `red` and open a decision of the kind `main_red`.
 
 **Publishing.** A `publishing` item of a `green` workspace, while no item
-of it is `verifying` and no tip awaits its health command, has the
-workspace's default branch pushed to origin (`POST
-…/branches/{name}/push`, never forced):
+of it is `verifying`, no tip awaits its health command and the head of the
+default branch (the hub's `head_sha`) is a commit the health command passed
+on, has the workspace's default branch pushed to origin (`POST
+…/branches/{name}/push`, never forced); a head no health command passed on,
+moved by a landing since the item was verified, leaves the item
+`publishing` until one passes on it:
 
 | The hub's answer | What follows |
 |---|---|
@@ -1024,9 +1027,15 @@ cause:
 
 `retry` syncs once and pushes once, without the tries a minute apart: when
 both succeed a `held` workspace is `green` and every `publishing` item of
-it is pushed at its next step; otherwise a new `origin` decision opens on
-the same thread with the new reason (`The sync of <slug> from origin
-failed: <reason>; retry?` for a failed sync), and nobody is notified again.
+it is pushed at its next step. The push follows a sync that passed only as
+a step's does: while the workspace is `red`, an item of it is `verifying`
+or the head is not a commit the health command passed on, no push is sent,
+a `held` workspace is `green` all the same and the push is left to the
+step of `publishing`; a `red` workspace stays `red` and gets no new
+`origin` decision, its `main_red` decision holds it. Otherwise a new
+`origin` decision opens on the same thread with the new reason (`The sync
+of <slug> from origin failed: <reason>; retry?` for a failed sync), and
+nobody is notified again.
 
 ### Entries of verifying and publishing
 
@@ -1043,7 +1052,9 @@ failed: <reason>; retry?` for a failed sync), and nobody is notified again.
 `<reason>` of `revert` is `session failed twice`, `review disagreement`,
 `repair stopped: <kind>`, `repair abandoned`, `health command exited <N>`
 or `health command timed out`; the tokens are the input, cache-creation and
-output tokens of every session of the item.
+output tokens of every session of the item and of the repair items of its
+incidents. `push` and `published` are written before the item moves to
+`done`.
 
 ### `GET /api/v1/decisions`
 

@@ -99,6 +99,9 @@ func TestHandleSync_RunsTheHealthCommandOnAFastForwardedTipBeforeGoingOn(t *test
 	if pending, err := f.tips.TipPending(ctx, "demo"); err != nil || pending {
 		t.Errorf("TipPending after the pass = %v, %v; want false", pending, err)
 	}
+	if ok, err := f.tips.Verified(ctx, "demo", tipA); err != nil || !ok {
+		t.Errorf("Verified(%s) after the pass = %v, %v; want true", tipA, ok, err)
+	}
 	entries, err := f.inbox.Entries(ctx, f.workspaceThread(t).ID)
 	if err != nil || !slices.ContainsFunc(entries, func(e inbox.Entry) bool {
 		return e.Kind == "health" && e.Text == "health command passed on "+tipA
@@ -354,6 +357,33 @@ func TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds(t *testing.T) 
 		}
 		if got := f.failedSyncs(t); got != 0 {
 			t.Errorf("the store counts %d failed syncs, want 0", got)
+		}
+	})
+
+	t.Run("a try the store fails to count is written down and tried again", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		var logged strings.Builder
+		f := newFixture(t, func(c *publish.Config) { c.Logger = &logged })
+		f.hub.UpdateWorkspace("demo", func(w *hubtest.Workspace) { w.SyncError = gone })
+		if err := f.svc.HandleSync(ctx, failure); err == nil {
+			t.Error("HandleSync = nil for a failed sync, want an error")
+		}
+		resume := f.stopAt(t, "UPDATE ON publish_workspaces", "NEW.sync_failures = 2")
+		f.clock.set(t0.Add(time.Minute))
+		f.timers.fire(t)
+		resume()
+
+		if got := f.timers.pending(); !reflect.DeepEqual(got, []time.Duration{time.Minute}) {
+			t.Fatalf("after a try whose count the store refused the tries pending are %v, want one in a minute", got)
+		}
+		if got := logged.String(); !strings.Contains(got, "demo") || !strings.Contains(got, "the daemon stopped here") {
+			t.Errorf("the logger holds %q, want the try's error", got)
+		}
+		f.clock.set(t0.Add(2 * time.Minute))
+		f.timers.fire(t)
+		if got := f.failedSyncs(t); got != 2 {
+			t.Errorf("after the next try the store counts %d failed syncs, want 2", got)
 		}
 	})
 

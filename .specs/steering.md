@@ -237,8 +237,12 @@ grepping for declarations.
       workspace (`OriginHead`, `SetOriginHead`; `up_to_date`, `pushed`,
       which moves it, `409 non_fast_forward`), with `ScriptPush(slug,
       PushAnswer{…}…)` queueing answers; `LandOnDefault(t, slug, number)`
-      lands a change on the default branch, and `Workspace.LandsOnDefault`
-      makes every land of a workspace do so, as Parley's does.
+      lands a change on the default branch (its head when the branch is
+      an ancestor of it, else a commit on top of the branch with the
+      head's tree), and with `Workspace.LandsOnDefault` every land of a
+      workspace moves the default branch to the change's head only when
+      the branch is an ancestor of it, and otherwise leaves the branch
+      where it is while the change is landed at its head.
   - `internal/gate/gatetest`: `WriteSpeca(t, dir)` writes a fake `speca`
     into a directory to put first on `PATH` (`Dir`, `Path`, `Runner(t)`
     for a `command.Runner` that finds it); `Print(t, outputs...)` (one per

@@ -28,7 +28,14 @@ const entryWorkspaceGreen = "workspace_green"
 // origin takes, makes a held workspace green, with the entries push and
 // workspace_green on the decision's thread, ends the counts of failed
 // pushes and syncs, and wakes the scheduler, whose next call of the step
-// of each publishing item of the workspace finishes it. Anything else
+// of each publishing item of the workspace finishes it. The push is asked
+// only as the step asks it: while the workspace is red, an item of it is
+// verifying, or the branch's head is not a commit the health command
+// passed on, the sync that passed is followed by no push, a held
+// workspace is green with the entry workspace_green, and the push is left
+// to the step of publishing, which asks it once its conditions hold; a
+// red workspace stays red, with no new origin decision, since the
+// main_red decision is the one that holds it (ADR 10). Anything else
 // opens a new origin decision on the same thread with the new reason, at
 // once and without the tries a minute apart, telling nobody: the person
 // is there. A sync or a push the hub could not be asked for is the error,
@@ -116,21 +123,40 @@ func (s *Service) retry(ctx context.Context, d inbox.Decision) error {
 	if question != "" {
 		return s.askAgain(ctx, d, question, evidence)
 	}
-	w, err := s.cfg.Hub.Workspace(ctx, slug)
+	branch, ok, err := s.mayRetryPush(ctx, slug)
 	if err != nil {
-		return fmt.Errorf("workspace %s: %w", slug, err)
+		return err
 	}
-	branch := w.DefaultBranch
+	if !ok {
+		return s.inOrder(ctx, d, "")
+	}
 	pushed, err := s.cfg.Hub.Push(ctx, slug, branch)
 	var he *hub.Error
 	switch {
 	case err == nil:
-		return s.inOrder(ctx, d, branch, pushed.Result)
+		return s.inOrder(ctx, d, "push of "+branch+" to origin: "+pushed.Result)
 	case !errors.As(err, &he) || he.Status == http.StatusUnauthorized:
 		return fmt.Errorf("push of %s of %s: %w", branch, slug, err)
 	}
 	question = fmt.Sprintf("Origin refused the push of %s of %s: %s; retry?", branch, slug, he.Message)
 	return s.askAgain(ctx, d, question, []inbox.Evidence{{Label: "reason", Text: nameOf(he) + ": " + he.Message}})
+}
+
+// mayRetryPush reports whether the push of an answer retry may be asked
+// for the workspace slug, after a sync that passed, and gives the default
+// branch: not while the workspace is red or an item of it is verifying,
+// and only for a head the health command passed on, which the hub is read
+// for last before the push.
+func (s *Service) mayRetryPush(ctx context.Context, slug string) (string, bool, error) {
+	ws, err := s.cfg.Workspaces.Get(ctx, slug)
+	if err != nil || ws.State == workspace.Red {
+		return "", false, err
+	}
+	verifying, err := s.cfg.Items.List(ctx, item.Filter{Workspace: slug, State: item.StateVerifying})
+	if err != nil || len(verifying) > 0 {
+		return "", false, err
+	}
+	return s.verifiedHead(ctx, slug)
 }
 
 // judgeSync judges what the sync r of a retry reported, with err its
@@ -214,14 +240,15 @@ func (s *Service) askAgain(ctx context.Context, d inbox.Decision, question strin
 	})
 }
 
-// inOrder finishes the answer d, after which origin took the push of
-// branch with result: a held workspace is green, the entries push and
+// inOrder finishes the answer d, after a sync that passed and the push
+// origin took, whose entry push is given, or no push, for "": a held
+// workspace is green, the entries push, where there is one, and
 // workspace_green are written to the decision's thread, and the counts of
 // failed pushes and syncs start again, in the transaction that records the
 // answer carried out; then the scheduler is woken, so that the step of
 // every publishing item of the workspace is called. A red workspace stays
-// red: red is the health's to lift.
-func (s *Service) inOrder(ctx context.Context, d inbox.Decision, branch, result string) error {
+// red, without the entry workspace_green: red is the health's to lift.
+func (s *Service) inOrder(ctx context.Context, d inbox.Decision, push string) error {
 	slug := d.Workspace
 	ws, err := s.cfg.Workspaces.Get(ctx, slug)
 	if err != nil {
@@ -233,8 +260,10 @@ func (s *Service) inOrder(ctx context.Context, d inbox.Decision, branch, result 
 		}
 	}
 	err = s.cfg.Log.Tx(ctx, func(tx *event.Tx) error {
-		if _, err := s.cfg.Inbox.AppendTx(tx, d.Thread, inbox.Entry{Kind: entryPush, Text: "push of " + branch + " to origin: " + result}); err != nil {
-			return err
+		if push != "" {
+			if _, err := s.cfg.Inbox.AppendTx(tx, d.Thread, inbox.Entry{Kind: entryPush, Text: push}); err != nil {
+				return err
+			}
 		}
 		if ws.State != workspace.Red {
 			text := fmt.Sprintf("workspace %s is green again", slug)

@@ -44,11 +44,28 @@ func (s *Service) VerifyStep(ctx context.Context, it item.Item) error {
 		return err
 	}
 	defer unlock()
+	// A pass recorded is the item's verification: only its move is left.
+	if passed, err := s.passOf(ctx, it.Number); err != nil || passed {
+		if err != nil {
+			return err
+		}
+		return s.publish(ctx, it)
+	}
 	inc, open, err := s.Incident(ctx, it.Workspace)
 	if err != nil {
 		return err
 	}
+	healthy := false
+	if open {
+		if healthy, err = s.healthy(ctx, inc.ID); err != nil {
+			return err
+		}
+	}
 	switch {
+	case healthy && (inc.Item == it.Number || inc.RepairItem == it.Number):
+		// The branch is healthy again: what is left is the incident's end,
+		// and nothing turns the workspace red for it.
+		return s.finish(ctx, inc)
 	case open && inc.Item == it.Number:
 		if err := s.announce(ctx, inc, it); err != nil {
 			return err
@@ -128,13 +145,26 @@ func (s *Service) landedCommit(ctx context.Context, n int64) (string, error) {
 }
 
 // pass writes that the health command passed on commit to the item's
-// thread and moves the item to publishing. That it waited is forgotten
-// only then, so that a step called again after a move that failed runs on
-// the same commit.
+// thread, with the pass recorded in the same transaction, and moves the
+// item to publishing. A step called again after a move that failed finds
+// the pass and only moves the item: it neither runs the command again nor
+// writes the entry twice.
 func (s *Service) pass(ctx context.Context, it item.Item, commit string) error {
-	if _, err := s.cfg.Inbox.Append(ctx, it.Thread, inbox.Entry{Kind: entryHealth, Text: "health command passed on " + commit}); err != nil {
-		return err
+	err := s.cfg.Log.Tx(ctx, func(tx *event.Tx) error {
+		if _, err := s.cfg.Inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: entryHealth, Text: "health command passed on " + commit}); err != nil {
+			return err
+		}
+		return s.passed(ctx, tx, it.Workspace, commit, it.Number)
+	})
+	if err != nil {
+		return fmt.Errorf("item %d: recording the pass: %w", it.Number, err)
 	}
+	return s.publish(ctx, it)
+}
+
+// publish moves the item, whose pass is recorded, to publishing, and then
+// forgets that it waited.
+func (s *Service) publish(ctx context.Context, it item.Item) error {
 	if _, err := s.cfg.Items.Transition(ctx, it.Number, item.StatePublishing, ""); err != nil {
 		return err
 	}
@@ -195,8 +225,12 @@ func runOf(commit string, res command.Result) Run {
 }
 
 // announce makes the workspace of the incident inc of the item it red,
-// and tells the person once per incident.
+// and tells the person once per incident. An incident that records its
+// branch healthy again turns nothing red.
 func (s *Service) announce(ctx context.Context, inc Incident, it item.Item) error {
+	if healthy, err := s.healthy(ctx, inc.ID); err != nil || healthy {
+		return err
+	}
 	ws, err := s.cfg.Workspaces.Get(ctx, inc.Workspace)
 	if err != nil {
 		return err
@@ -301,3 +335,57 @@ func (s *Service) lock(ctx context.Context, slug string) (func(), error) {
 
 // threadPath is the API path of the thread id.
 func threadPath(id int64) string { return "/api/v1/threads/" + strconv.FormatInt(id, 10) }
+
+// Verified reports whether the health command passed on commit of the
+// workspace slug: the commit an item in verifying was verified on, the
+// commit a repair or the last revert of an incident landed as, a tip a
+// sync brought in, or the head a resume ran on. The push publishes only
+// such a head, since the hub pushes the branch's head, whatever it is
+// (ADR 10).
+func (s *Service) Verified(ctx context.Context, slug, commit string) (bool, error) {
+	if commit == "" {
+		return false, nil
+	}
+	var one int
+	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT 1 FROM health_passes WHERE workspace = ? AND commit_sha = ? LIMIT 1`,
+		slug, commit).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("whether %s of %s is verified: %w", commit, slug, err)
+	}
+	return true, nil
+}
+
+// passed records in tx, or on its own when tx is nil, that the health
+// command passed on commit of the workspace slug, run by the step of the
+// item n, 0 for none.
+func (s *Service) passed(ctx context.Context, tx *event.Tx, slug, commit string, n int64) error {
+	const q = `INSERT INTO health_passes (workspace, commit_sha, item, at) VALUES (?, ?, ?, ?)
+		ON CONFLICT (workspace, commit_sha, item) DO NOTHING`
+	var err error
+	if tx != nil {
+		_, err = tx.ExecContext(ctx, q, slug, commit, n, s.now())
+	} else {
+		_, err = s.cfg.Store.DB().ExecContext(ctx, q, slug, commit, n, s.now())
+	}
+	if err != nil {
+		return fmt.Errorf("recording the pass on %s of %s: %w", commit, slug, err)
+	}
+	return nil
+}
+
+// passOf reports whether the step of the item n recorded a pass of its
+// health command, with its entry.
+func (s *Service) passOf(ctx context.Context, n int64) (bool, error) {
+	var one int
+	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT 1 FROM health_passes WHERE item = ? LIMIT 1`, n).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("item %d: its pass: %w", n, err)
+	}
+	return true, nil
+}

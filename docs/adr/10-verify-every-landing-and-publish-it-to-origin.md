@@ -138,7 +138,7 @@ drift from the package.
   item's step nor its abandoned repair item's is called again, and the
   open incident would hold every item of the workspace. The item that
   closes it waits one more call and is then verified on the head
-  (`TestVerifyStep_ClosesAnIncidentWhoseRevertedItemLeftVerifying`).
+  (`TestVerifyStep_ClosesAnIncidentWhoseItemsLeftVerifying`).
 - **Urgency orders the open decisions alone**: `GET /api/v1/decisions`, with
   `state=all` too, lists the open urgent decisions first, then every other
   one, each group oldest first; the cursor of a page that ends on an urgent
@@ -282,14 +282,16 @@ drift from the package.
 - **A `fast_forward` whose tip fails the health command on `retry` asks
   again for origin** with the reason `health command failed on <tip>`,
   beside the `main_red` decision `VerifyTip` opened; the workspace stays
-  `red`. After a `retry` that succeeds a `red` workspace stays `red`, and
-  only the `push` entry is written: red is the health's to lift.
+  `red`. After a `retry` whose sync passed a `red` workspace stays `red`,
+  with no push and no `workspace_green`: red is the health's to lift.
 - **`publish.Config` takes the event log** (`Log`), for the transaction of
   the entries and the record, **and both services the scheduler**
   (`Sched`: `Paused`, `OnResume`, and for publishing `Wake`).
 - **The fake hub lands on the default branch where a workspace asks for
   it** (`hubtest.Workspace.LandsOnDefault`): its land then moves the branch
-  to the landed commit when it is ahead, as Parley's does, so that a repair
+  to the change's head when the branch is an ancestor of it, and otherwise
+  leaves the branch where it is while the change is landed at its head
+  (`advanceDefault`), so that a repair
   lands on top of what broke the branch and a revert finds the landing
   there. Without it only the land of a reverting change moves the branch,
   as the tests before it expect (`internal/hubtest/land.go`).
@@ -300,6 +302,71 @@ drift from the package.
   (`ScriptLand` with `Hold`) until the daily limit is set to one token, so
   that every session of the repair starts under it
   (`TestDaemon_RepairsAMainBranchALandingBrokeOnceAndThenRevertsTheLanding`).
+- **The push publishes only a head the health command passed on.** The
+  health service records every commit its command passed on per workspace
+  (`health_passes`, a migration of its own): the item's landed commit, a
+  waited item's head, a repair's and the last revert's landed commit, a tip
+  and the head of a `resume`, each in the transaction of its entry, and
+  answers `Verified(slug, commit)`. The step of `publishing` reads the
+  workspace from the hub last before the push, and again before the push
+  after a `non_fast_forward`, and pushes only when its `head_sha` is such a
+  commit; otherwise it returns nil, counts nothing and the item stays
+  `publishing`: a landing that moved `main` while it ran (an item in
+  `landing` is neither `verifying` nor verified) would otherwise have
+  origin take a commit no health command ran on. A head moved by a land
+  nightshift did not ask waits for the next health run on it
+  (`internal/publish/push.go`,
+  `TestPublishStep_SendsNoPushWhileTheWorkspaceCannotPublish`).
+- **`retry` pushes under the step's conditions.** After a sync that passed,
+  no push is sent while the workspace is `red`, an item of it is
+  `verifying` or the head is not verified; the answer is then carried out
+  without the push: a `held` workspace is set `green` with
+  `workspace_green`, the counts end, the scheduler is woken and the push is
+  left to the step of `publishing`. A `red` workspace stays `red` and no new
+  `origin` decision is opened for it: its `main_red` decision holds it
+  (`internal/publish/decision.go`,
+  `TestRetry_LeavesThePushToTheStepWhileTheWorkspaceCannotPublish`).
+- **An incident records that its branch is healthy before the workspace is
+  set `green`**: a repair's or a revert's pass writes `health` and
+  `workspace_green` with the pass and the mark `green` of `repair_done` in
+  one transaction, then sets the state, removes the repair mark and moves
+  the items. From that mark on `announce` sets nothing `red` for the
+  incident, the step of its item or repair item goes straight on to its
+  close (`finish`), and the step of any other item of the workspace, or a
+  tip's health run, closes it once both items have left `verifying`: a stop
+  between the moves and the close would otherwise leave an open
+  `repairing` incident that makes every later item wait and drops every
+  tip (`internal/health/repair.go`, `internal/health/revert.go`,
+  `TestVerifyStep_VerifiesTheCommitTheRepairLandedAs`,
+  `TestVerifyStep_MakesTheWorkspaceGreenOnceTheRevertsHealIt`,
+  `TestVerifyStep_ClosesAnIncidentWhoseItemsLeftVerifying`).
+- **What a step writes before a move is recorded with it, and a step called
+  again only moves the item.** The `health` entry of an item's pass is
+  written with its record in `health_passes`; the entries `push` and
+  `published` with the reset count and a row of `publish_items` (a
+  migration of publish), before the move to `done`. A stop between the
+  entries and the move leaves the item in its state with the record, and
+  its next step neither runs the health command, pushes nor writes again
+  (`TestVerifyStep_PassesOnceWhenTheMoveToPublishingIsAskedAgain`,
+  `TestPublishStep_FinishesAnItemOnceAfterAStop`).
+- **A sync's error that is not its result is the caller's error.** A failed
+  sync, a diverged origin and a tip that fails the health command are the
+  sync's result (`syncStop`), after which the step of `publishing` returns
+  nil; the store, a hub that could not be asked and a health command that
+  could not run are the step's error
+  (`TestPublishStep_ReturnsTheErrorOfASyncThatSaysNothingOfOrigin`). A
+  timed try writes its error to `Config.Logger` (the daemon's standard
+  error), and one whose error is not the sync's result, a count the store
+  did not keep among them, starts the next try after the interval
+  (`TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds`).
+- **The tokens of `published` are the item's and its repairs'**: the health
+  service gives the repair items of the item's incidents
+  (`RepairsOf`), and their sessions' tokens are added to the item's
+  (`TestPublishStep_CountsTheTokensOfTheItemsRepairs`).
+- **The summary of a reverting change's checks names the commit the
+  incident failed on** (`revert after failed health command on <commit>`):
+  the item's landed commit, or, for an item verified on the head after it
+  waited while the workspace was `red`, that head.
 
 ## Consequences
 
@@ -313,6 +380,7 @@ drift from the package.
   `hubtest.Hub.LandOnDefault`, which moves the default branch to it as a
   land does; the fake hub's land itself does not move it.
 - Tests: `TestVerifyStep_MovesAHealthyLandingToPublishing`,
+  `TestVerifyStep_PassesOnceWhenTheMoveToPublishingIsAskedAgain`,
   `TestVerifyStep_TurnsTheWorkspaceRedWhenTheHealthCommandFails`,
   `TestVerifyStep_DecidesNothingWhenTheHealthCommandCannotRun` and
   `TestVerifyStep_WaitsWhileTheWorkspaceIsRedAndThenRunsOnTheHead`
@@ -328,7 +396,7 @@ drift from the package.
   `TestVerifyStep_AsksAnUrgentApprovalOfAReversionThePolicyHolds`,
   `TestVerifyStep_MakesTheWorkspaceGreenOnceTheRevertsHealIt`,
   `TestVerifyStep_GoesOnWithAnIncidentAfterARestart` and
-  `TestVerifyStep_ClosesAnIncidentWhoseRevertedItemLeftVerifying`
+  `TestVerifyStep_ClosesAnIncidentWhoseItemsLeftVerifying`
   (`internal/health/revert_test.go`);
   `TestVerifyStep_AsksThePersonWhenTheRevertsDoNotHealMain`
   (`internal/health/mainred_test.go`);
@@ -339,8 +407,11 @@ drift from the package.
   `TestPublishStep_SyncsOnceAndPushesAgainAfterANonFastForward`,
   `TestPublishStep_HoldsTheWorkspaceWhenOriginRefusesThePush`,
   `TestPublishStep_TriesAFailedPushAgainAMinuteApartAndThenHolds`,
-  `TestPublishStep_KeepsTheCountOfFailedPushesAcrossARestart` and
-  `TestPublishStep_SendsNoPushWhileTheWorkspaceCannotPublish`
+  `TestPublishStep_KeepsTheCountOfFailedPushesAcrossARestart`,
+  `TestPublishStep_SendsNoPushWhileTheWorkspaceCannotPublish`,
+  `TestPublishStep_CountsTheTokensOfTheItemsRepairs`,
+  `TestPublishStep_FinishesAnItemOnceAfterAStop` and
+  `TestPublishStep_ReturnsTheErrorOfASyncThatSaysNothingOfOrigin`
   (`internal/publish/push_test.go`);
   `TestClient_PushesTheDefaultBranchToOrigin`
   (`internal/hub/client_test.go`);
@@ -362,6 +433,7 @@ drift from the package.
   (`internal/health/mainred_test.go`);
   `TestRetry_PublishesOnceOriginIsInOrder`,
   `TestRetry_AsksAgainWhenOriginIsStillNotInOrder`,
+  `TestRetry_LeavesThePushToTheStepWhileTheWorkspaceCannotPublish`,
   `TestRetry_CarriesOutTheAnswerOfAPausedItemAtItsResume` and
   `TestRetry_ChangesNothingWhenCalledAgainForAnAnswer`
   (`internal/publish/decision_test.go`);

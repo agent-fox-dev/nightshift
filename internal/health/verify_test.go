@@ -55,6 +55,35 @@ func TestVerifyStep_MovesAHealthyLandingToPublishing(t *testing.T) {
 	if got := f.others.called(); len(got) != 0 {
 		t.Errorf("the plan, implementation and landing services were asked %v, want nothing", got)
 	}
+	if !f.verified(t, landed) {
+		t.Errorf("the landed commit %s is not named verified, want it named", landed)
+	}
+}
+
+func TestVerifyStep_PassesOnceWhenTheMoveToPublishingIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	it, landed := f.verifyingItem(t)
+	resume := f.stopAt(t, "UPDATE OF state ON items", "NEW.state = 'publishing'")
+	if err := f.svc.VerifyStep(ctx, it); err == nil {
+		t.Fatal("VerifyStep = nil with a move to publishing the store refused, want its error")
+	}
+	resume()
+
+	if err := f.svc.VerifyStep(ctx, f.get(t, it.Number)); err != nil {
+		t.Fatalf("VerifyStep called again: %v", err)
+	}
+
+	if got := f.get(t, it.Number).State; got != item.StatePublishing {
+		t.Errorf("the item is %s, want publishing", got)
+	}
+	if got, want := f.entries(t, it.Number, "health"), []string{"health command passed on " + landed}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the thread holds the health entries %q, want %q", got, want)
+	}
+	if got, want := f.ws.health(), []healthCall{{"demo", landed, health.TailLines}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("RunHealth was called %+v, want once on the landed commit", got)
+	}
 }
 
 func TestVerifyStep_TurnsTheWorkspaceRedWhenTheHealthCommandFails(t *testing.T) {
@@ -99,6 +128,9 @@ func TestVerifyStep_TurnsTheWorkspaceRedWhenTheHealthCommandFails(t *testing.T) 
 			if got := f.notifier.told(); !reflect.DeepEqual(got, []notify.Event{wantEvent}) {
 				t.Errorf("the notifier was told %+v, want the one %+v", got, wantEvent)
 			}
+			if f.verified(t, landed) {
+				t.Errorf("the landed commit %s is named verified, want it not named", landed)
+			}
 		})
 	}
 }
@@ -114,7 +146,7 @@ func TestVerifyStep_DecidesNothingWhenTheHealthCommandCannotRun(t *testing.T) {
 		// cause is what the step's error names.
 		cause string
 	}{
-		{name: "package 05 holds no record of the change", cause: "the item has no fork",
+		{name: "the change service holds no record of the change", cause: "the item has no fork",
 			setup: func(t *testing.T, f *fixture) (item.Item, func()) {
 				it, _ := f.verifyingItem(t)
 				rec := f.changes.drop(it.Number)
@@ -222,5 +254,9 @@ func TestVerifyStep_WaitsWhileTheWorkspaceIsRedAndThenRunsOnTheHead(t *testing.T
 	}
 	if want := []string{"health command passed on " + head}; !reflect.DeepEqual(f.entries(t, second.Number, "health"), want) {
 		t.Errorf("the thread holds the health entries %q, want %q", f.entries(t, second.Number, "health"), want)
+	}
+	if !f.verified(t, head) || f.verified(t, landed) {
+		t.Errorf("the head %s is named verified %v and the landed commit %s %v, want only the head named",
+			head, f.verified(t, head), landed, f.verified(t, landed))
 	}
 }

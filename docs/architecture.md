@@ -735,7 +735,9 @@ lock per workspace. For an item of a `green` workspace with no open
 incident it reads the item's change (`change.Service.Get`, then
 `hub.Client.Change` for `landed.sha`) and runs
 `workspace.Service.RunHealth(slug, commit, 200)`. Exit code 0 within the
-health timeout writes `health` and moves the item to `publishing`. Any other
+health timeout writes `health`, with the pass recorded in `health_passes` in
+the same transaction, and moves the item to `publishing`; a step called
+again after a move that failed finds the pass and only moves it. Any other
 exit code, or the timeout, stores an **incident** in the phase `repairing`
 with the commit and the last 200 lines, with the entry `health_failed`, in
 one transaction, then sets the workspace `red` and runs the notification
@@ -765,9 +767,14 @@ a decision other than an `approval`, or is abandoned: it stores the reason
 `repair abandoned`), closes the decision with `repair ended; the landing is
 reverted`, abandons the repair item and moves the incident to `reverting`.
 The repair item's own step in `verifying` runs the health command on the
-commit its change landed as: a pass sets the workspace `green`, removes the
-repair mark, writes `health` and `workspace_green` to the failed item's
-thread, moves both items to `publishing` and closes the incident; a failure
+commit its change landed as: a pass writes `health` and `workspace_green`
+to the failed item's thread with the pass and the record that the branch is
+healthy again (`repair_done`: `green`) in one transaction, then sets the
+workspace `green`, removes the repair mark, moves both items to
+`publishing` and closes the incident. From that record on no step sets the
+workspace `red` for the incident, either item's step finishes it, and any
+other step of the workspace, or a tip's health run, closes it once both
+items have left `verifying`; a failure
 moves the incident to `reverting` with `health command exited <N>` or
 `health command timed out`.
 
@@ -776,13 +783,16 @@ once, the repair's change first where it landed, then the item's, with the
 unread entry `revert`. Per change, in order, it asks `hub.Client.Revert`
 (`409 already_reverted` is taken as the change `reverted_by` names), reports
 `nightshift-gate`, `nightshift-review` and `nightshift-release` `passed` on
-version 1 with the summary `revert after failed health command on <commit>`,
+version 1 with the summary `revert after failed health command on <commit>`
+(the commit the incident failed on: the item's landed commit, or the head it
+was verified on after it waited),
 and asks `land.Service.LandChange`, each stage stored before the next. A
 land `pending_approval` opens an `approval` decision for the owner `revert`
 (`OpenApproval`), marked urgent (`inbox.SetUrgent`); `approve` asks the same
 land again. Once every reverting change has landed the health command runs
-on the last one's commit. A pass sets the workspace `green`, removes the
-repair mark, writes `health` and `workspace_green`, moves a `verifying`
+on the last one's commit. A pass writes `health` and `workspace_green` with
+the same record, then sets the workspace `green`, removes the repair mark,
+moves a `verifying`
 repair item to `awaiting_approval` and abandons it, and calls
 `plan.Reopen(item, "reverted after failed health command", …)` with the
 evidence `health command output` and `failed on`; for an imported package
@@ -808,13 +818,23 @@ next sync that brings nothing in.
 
 **The step of `publishing`** (`(*publish.Service).PublishStep`) sends
 nothing while the workspace is `red` or `held`, an item of it is
-`verifying`, a tip is pending, the hub is not available to the worker token
-or the next try's time has not come. Otherwise, under a lock per workspace,
-it reads the change's landed commit and the item's tokens
-(`session.Service.ItemTokens`) and asks `hub.Client.Push` for the default
-branch. `pushed` or `up_to_date` writes `push`, moves the item to `done` and
-writes the unread `published`. `409 non_fast_forward` runs one sync and,
-when it lets work go on, one more push. `origin_unreachable`,
+`verifying`, a tip is pending, the hub is not available to the worker token,
+the next try's time has not come, or the head of the default branch
+(`head_sha` of `hub.Client.Workspace`, read last before the push) is not a
+commit the health command passed on (`health.Service.Verified`, from
+`health_passes`: an item's verified commit, a repair's or the last revert's
+landed commit, a tip, the head of a `resume`); such an item stays
+`publishing`, with nothing counted, until a health run passes on the head.
+Otherwise, under a lock per workspace, it reads the change's landed commit
+and the tokens of the item and of the repair items of its incidents
+(`session.Service.ItemTokens`, `health.Service.RepairsOf`) and asks
+`hub.Client.Push` for the default branch. `pushed` or `up_to_date` writes
+`push` and the unread `published`, recorded in `publish_items` in the same
+transaction, and then moves the item to `done`; a step called again after a
+stop before the move only moves it. `409 non_fast_forward` runs one sync
+and, when its result lets work go on and the head is still verified, one
+more push; an error of that sync that is not its result (the store, the hub
+not asked) is the step's error. `origin_unreachable`,
 `upstream_error` and `origin_timeout` are tried again after the retry
 interval (1 minute), 5 further times, and the sixth in a row is a refusal.
 Every other error answer is a refusal: the workspace is **held**, an
@@ -831,14 +851,25 @@ thread and returns an error. A failed sync (an error answer, `reset`,
 when no try is pending, starts a timer that syncs again after the retry
 interval; the sixth failure in a row holds the workspace. The counts and the
 next try's time are in the store, the timers come from `Config.AfterFunc`
-and stop at the shutdown step `syncs`.
+and stop at the shutdown step `syncs`. A try writes its error to the
+daemon's standard error (`Config.Logger`), and one whose error is not the
+sync's result, a count the store did not keep among them, starts the next
+try after the interval.
 
 **`origin`.** The answer `retry` (`(*publish.Service).Retry`) ends the
-pending tries, syncs once and judges its result without the tries, then
-pushes once: success sets a `held` workspace `green`, writes `push` and
-`workspace_green` and wakes the scheduler, so that every `publishing` item
-of the workspace is pushed; anything else opens a new `origin` decision on
-the same thread, with no notification.
+pending tries, syncs once and judges its result without the tries. After a
+sync that passed it pushes once under the step's conditions: not while the
+workspace is `red` or an item of it is `verifying`, and only for a head the
+health command passed on. A push origin takes writes `push` to the
+decision's thread; then a `held` workspace is set `green` with
+`workspace_green`, the counts end and the scheduler is woken, so that every
+`publishing` item of the workspace is pushed by its step. When the
+conditions do not hold no push is sent and the same follows without `push`,
+the push left to the step; a `red` workspace stays `red`, without
+`workspace_green` and without a new `origin` decision, since its `main_red`
+decision holds it. A failed sync, a diverged origin, a tip that fails the
+health command or a push answered with an error opens a new `origin`
+decision on the same thread, with no notification.
 
 **Answers.** An answer to `main_red` or `origin` is recorded as carried out
 (`health_answers`, `publish_answers`) in the transaction of its effect's

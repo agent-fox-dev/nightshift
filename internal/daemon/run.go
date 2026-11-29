@@ -488,7 +488,7 @@ func (d *Daemon) wireHealth(st *store.Store, log *event.Log) error {
 func (d *Daemon) wirePublishing(st *store.Store, log *event.Log) error {
 	d.publish = publish.New(publish.Config{
 		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Changes: d.changes, Sessions: d.sessions,
-		Health: d.health, Land: d.land, Hub: d.hub, Notifier: d.notifier, Sched: d.sched, Now: d.clock(),
+		Health: d.health, Land: d.land, Hub: d.hub, Notifier: d.notifier, Sched: d.sched, Now: d.clock(), Logger: d.stderr,
 	})
 	// The decision origin with the handler of retry is there with or
 	// without the step: the inbox serves and carries out one a stopped

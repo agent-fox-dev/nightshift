@@ -296,7 +296,7 @@ func (s *Service) verifyRepair(ctx context.Context, inc Incident, it item.Item) 
 	} else if inc.Runs[i].Result != resultPassed {
 		return nil
 	}
-	return s.healed(ctx, inc, it, commit)
+	return s.healed(ctx, inc, commit)
 }
 
 // after carries the incident inc on once its repair is over, from the
@@ -312,9 +312,20 @@ func (s *Service) after(ctx context.Context, inc Incident) error {
 	return nil
 }
 
-// healed closes the incident inc, whose repair item it landed as commit,
-// on which the health command passed.
-func (s *Service) healed(ctx context.Context, inc Incident, rep item.Item, commit string) error {
+// healed closes the incident inc, whose repair item landed as commit, on
+// which the health command passed. The entries health and
+// workspace_green come first, with the pass and the record that the
+// branch is healthy again (doneGreen) in one transaction, so that from
+// there on no step turns the workspace red for the incident, and any step
+// of the workspace finishes it after a stop (ADR 10).
+func (s *Service) healed(ctx context.Context, inc Incident, commit string) error {
+	failed, err := s.cfg.Items.Get(ctx, inc.Item)
+	if err != nil {
+		return err
+	}
+	if err := s.greenEntries(ctx, inc, failed.Thread, commit); err != nil {
+		return err
+	}
 	ws, err := s.cfg.Workspaces.Get(ctx, inc.Workspace)
 	if err != nil {
 		return err
@@ -324,33 +335,10 @@ func (s *Service) healed(ctx context.Context, inc Incident, rep item.Item, commi
 			return err
 		}
 	}
-	if err := s.cfg.Land.SetRepair(ctx, rep.Number, false); err != nil {
+	if err := s.cfg.Land.SetRepair(ctx, inc.RepairItem, false); err != nil {
 		return err
 	}
-	failed, err := s.cfg.Items.Get(ctx, inc.Item)
-	if err != nil {
-		return err
-	}
-	done, err := s.repairDone(ctx, inc.ID)
-	if err != nil {
-		return err
-	}
-	if !slices.Contains(done, doneGreen) {
-		err := s.cfg.Log.Tx(ctx, func(tx *event.Tx) error {
-			if _, err := s.cfg.Inbox.AppendTx(tx, failed.Thread, inbox.Entry{Kind: entryHealth, Text: "health command passed on " + commit}); err != nil {
-				return err
-			}
-			text := fmt.Sprintf("workspace %s is green again", inc.Workspace)
-			if _, err := s.cfg.Inbox.AppendTx(tx, failed.Thread, inbox.Entry{Kind: entryWorkspaceGreen, Text: text}); err != nil {
-				return err
-			}
-			return s.markDone(ctx, tx, inc.ID, doneGreen)
-		})
-		if err != nil {
-			return err
-		}
-	}
-	for _, n := range []int64{failed.Number, rep.Number} {
+	for _, n := range []int64{failed.Number, inc.RepairItem} {
 		cur, err := s.cfg.Items.Get(ctx, n)
 		if err != nil {
 			return err
@@ -439,4 +427,55 @@ func repairText(ref, commit string, output []string) string {
 		}
 		output = output[1:]
 	}
+}
+
+// RepairsOf is the repair items of the incidents of the item n, in the
+// order they were started: the tokens their sessions spent are the item's
+// too.
+func (s *Service) RepairsOf(ctx context.Context, n int64) ([]int64, error) {
+	rows, err := s.cfg.Store.DB().QueryContext(ctx, `SELECT repair_item FROM health_incidents WHERE item = ? AND repair_item <> 0 ORDER BY id`, n)
+	if err != nil {
+		return nil, fmt.Errorf("item %d: its repair items: %w", n, err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var r int64
+		if err := rows.Scan(&r); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// healthy reports whether the incident id records its branch healthy
+// again: the entries health and workspace_green are written, and the
+// workspace is green or about to be.
+func (s *Service) healthy(ctx context.Context, id int64) (bool, error) {
+	done, err := s.repairDone(ctx, id)
+	return slices.Contains(done, doneGreen), err
+}
+
+// finish carries the incident inc, which records its branch healthy
+// again, on to its close, from where a stop or an error left it: through
+// what a repair that healed the branch does after its pass, or what the
+// reverts that healed it do. An incident in main_red is left to the
+// answer resume, whose handler is called again.
+func (s *Service) finish(ctx context.Context, inc Incident) error {
+	switch inc.Phase {
+	case PhaseRepairing:
+		for i := len(inc.Runs) - 1; i >= 0; i-- {
+			if r := inc.Runs[i]; r.Result == resultPassed && !r.Answered {
+				return s.healed(ctx, inc, r.Commit)
+			}
+		}
+		return fmt.Errorf("incident %d: no pass of the health command on the repair's commit", inc.ID)
+	case PhaseReverting:
+		if len(inc.Reverts) == 0 {
+			return fmt.Errorf("incident %d: no reverting change", inc.ID)
+		}
+		return s.reverted(ctx, inc, inc.Reverts[len(inc.Reverts)-1].LandedSHA)
+	}
+	return nil
 }
