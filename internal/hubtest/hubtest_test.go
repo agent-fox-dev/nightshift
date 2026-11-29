@@ -19,8 +19,11 @@ func TestHub_StartAfterStopServesTheSameAddress(t *testing.T) {
 	url := h.URL() + "/readyz"
 
 	h.Stop()
-	if _, err := http.Get(url); !errors.Is(err, syscall.ECONNREFUSED) {
-		t.Fatalf("GET after Stop: %v, want connection refused", err)
+	// A stopped hub refuses a connection, or resets one: a git child that
+	// another test forked holds a copy of the listener until it execs, and
+	// a connection the system accepted on that copy is reset.
+	if _, err := http.Get(url); !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("GET after Stop: %v, want connection refused or reset", err)
 	}
 
 	h.Start(t)
