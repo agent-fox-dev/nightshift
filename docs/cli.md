@@ -430,7 +430,9 @@ error.
 nightshift inbox [--action | --unread]
 ```
 
-Prints the section `Action`, one line per open decision, oldest first, then
+Prints the section `Action`, one line per open decision in the order the
+daemon lists them (the urgent ones, such as the approval of a reverting
+change, first, then the others, each group oldest first), then
 the section `Unread`, one line per unread thread, newest activity first;
 `--action` and `--unread` print one of them. Each list is read to its last
 page.
@@ -438,7 +440,7 @@ page.
 ```
 Action
 5 plan demo item 12 Approve the plan?
-9 origin demo Push again?
+9 origin demo item 14 Origin refused the push of main of demo: protected branch hook declined; retry?
 Unread
 31 demo item 12 Greeting 2026-11-28T10:05:00Z
 40 brief daily brief 2026-11-28T08:00:00Z

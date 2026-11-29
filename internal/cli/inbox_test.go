@@ -14,6 +14,7 @@ import (
 const (
 	decisionPlan   = `{"id": 5, "kind": "plan", "state": "open", "thread": "/api/v1/threads/31", "workspace": "demo", "item": 12, "question": "Approve the plan?"}`
 	decisionOrigin = `{"id": 9, "kind": "origin", "state": "open", "thread": "/api/v1/threads/50", "workspace": "demo", "item": null, "question": "Push again?"}`
+	decisionRevert = `{"id": 14, "kind": "approval", "state": "open", "thread": "/api/v1/threads/31", "workspace": "demo", "item": 12, "question": "Approve version 1 of change demo#10?", "urgent": true}`
 	threadItem     = `{"id": 31, "path": "/api/v1/threads/31", "kind": "item", "workspace": "demo", "item": 12, "title": "Greeting", "unread": true, "last_activity": "2026-11-28T10:05:00Z", "open_decisions": []}`
 	threadBrief    = `{"id": 40, "path": "/api/v1/threads/40", "kind": "brief", "workspace": null, "item": null, "title": "daily brief", "unread": true, "last_activity": "2026-11-28T08:00:00Z", "open_decisions": []}`
 )
@@ -29,6 +30,10 @@ func TestInbox_PrintsTheActionAndUnreadSections(t *testing.T) {
 		d.route(http.MethodGet, "/api/v1/decisions", http.StatusOK, `{"items": [`+decisionPlan+`], "next_cursor": "c2"}`)
 		d.route(http.MethodGet, "/api/v1/decisions?cursor=c2", http.StatusOK, `{"items": [`+decisionOrigin+`], "next_cursor": null}`)
 		d.route(http.MethodGet, "/api/v1/threads?view=unread", http.StatusOK, `{"items": [`+threadItem+`, `+threadBrief+`], "next_cursor": null}`)
+	}
+	// The daemon lists an urgent decision before an older one that is not.
+	urgentFirst := func(d *fakeDaemon) {
+		d.route(http.MethodGet, "/api/v1/decisions", http.StatusOK, `{"items": [`+decisionRevert+`, `+decisionPlan+`], "next_cursor": null}`)
 	}
 	empty := func(d *fakeDaemon) {
 		d.route(http.MethodGet, "/api/v1/decisions", http.StatusOK, `{"items": [], "next_cursor": null}`)
@@ -67,6 +72,13 @@ func TestInbox_PrintsTheActionAndUnreadSections(t *testing.T) {
 			serve:        full,
 			wantRequests: []string{unread},
 			want:         unreadSection,
+		},
+		{
+			name:         "urgent decisions in the order served",
+			args:         []string{"inbox", "--action"},
+			serve:        urgentFirst,
+			wantRequests: []string{decisions},
+			want:         "Action\n14 approval demo item 12 Approve version 1 of change demo#10?\n5 plan demo item 12 Approve the plan?\n",
 		},
 		{
 			name:         "nothing in either",

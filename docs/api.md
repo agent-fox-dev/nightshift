@@ -605,10 +605,11 @@ until it is answered, or closed by the package that opened it.
  "options": [{"key": "approve", "does": "activates the package",
               "comment_required": false, "recommended": true}],
  "blocks": "item 12", "opened_at": "2026-11-28T10:00:00Z",
- "answer": null, "closed_reason": null}
+ "answer": null, "closed_reason": null, "urgent": false}
 ```
 
-`state` is `open`, `answered` or `closed`; `answer` is `{option, comment,
+`state` is `open`, `answered` or `closed`; `urgent` is true for a decision
+listed before the others (the approval of a reverting change); `answer` is `{option, comment,
 record, time}`. A decision keeps the options it was opened with. Opening one
 writes the entry `decision_opened` (`<kind>: <question>`, marking the thread
 unread) and appends `decision.opened`; an answer writes `decision_answered`
@@ -756,7 +757,7 @@ evaluation stopping at the first that does not:
 | `workspace red`, `workspace held` | the workspace is `green`; `red` too for an item marked as a repair | `workspace red`, `workspace held` |
 | `the hub` | the hub can be used with the worker token, and no read of the item's change or of the policy failed in the last minute | none |
 | `workspace held` | the workspace's policy requires nightshift's three checks with `fresh_checks` in `default` and in every rule that does not block | `workspace held` |
-| `origin sync` | a sync of the workspace from origin leaves its default branch `up_to_date`, `ahead` or `fast_forward`, and no sync of the workspace failed to pass in the last minute | `origin sync` |
+| `origin sync` | a sync of the workspace from origin leaves its default branch `up_to_date`, `ahead` or `created`, or `fast_forward` to a tip on which the health command passed (see *Verifying and publishing*), and no sync of the workspace failed to pass in the last minute | `origin sync` |
 
 The first three are read from the store and cost no request to the hub.
 One item of a workspace at a time is between its sync and the hub's
@@ -903,10 +904,163 @@ None of these marks the thread unread:
 | `workspace_state` | the workspace's | `green -> held: policy does not require nightshift's checks in: <names>` | the policy hold |
 | `workspace_state` | the workspace's | `held -> green: policy adopted at revision <N>`, or `held -> green: policy requires nightshift's checks` | the answer to a `policy` decision released the workspace |
 
+### Verifying and publishing
+
+An item is `verifying` once its change landed on the hub. nightshift runs
+the workspace's health command on a clone of the workspace at the landed
+commit (`landed.sha`), keeping the last 200 lines of its output:
+
+| Result | What follows |
+|---|---|
+| exit code 0 within the health timeout | the item is `publishing` |
+| another exit code, or the timeout | the workspace is `red`, the notification command runs with `workspace_red`, the item and its thread's path, and one repair starts; the item stays `verifying` |
+| the command could not be run (the clone failed, the hub is unavailable) | nothing is decided; the step runs again |
+
+While a workspace is `red` nothing else lands in it and nothing is pushed.
+Another `verifying` item of the workspace waits, and is verified on the
+head of the default branch once it is `green` again.
+
+**The repair** is a work item of the kind `defect`, linked to the item
+(`parent: item <N>`), created with the text `Repair main after change
+<ref>: the health command failed on <commit>` followed by the output. It
+is implemented with the item's package, as a rework with one finding of
+the source `health` (`health command failed on <commit> after change
+<ref> landed`, the output with it), its sessions go before every other and
+start although the daily limit is reached, and it lands although the
+workspace is `red`. When it lands, the health command runs on its landed
+commit: a pass makes the workspace `green` and both items `publishing`.
+
+**The revert.** A repair item that waits on any decision but an `approval`
+(its session failed twice, its review ended in disagreement, it is
+blocked, it conflicted) has that decision closed with `repair ended; the
+landing is reverted` and is abandoned; so is the end of a repair item the
+person abandoned. Then, or when the health command fails on the repair's
+landed commit, nightshift asks the hub to revert the repair's change,
+where it landed, and then the item's. On each reverting change it reports
+`nightshift-gate`, `nightshift-review` and `nightshift-release` as `passed`
+on version 1, with the summary `revert after failed health command on
+<the item's landed commit>`, and lands it. A land the hub answers as
+pending on an approval opens an `approval` decision for the reverting
+change, `urgent`, on the item's thread; `approve` lands it, `reject` and
+`abandon` are a refused land. Once both have landed the health command runs
+on the last one's commit: a pass makes the workspace `green`, abandons a
+repair item that is `verifying`, and moves the item to `awaiting_approval`
+with a `plan` decision that shows, after what the first one showed, the
+evidence `health command output` and `failed on` (the entry `state`
+`verifying -> awaiting_approval: reverted after failed health command`). An item imported from a spec
+package has no plan to approve again: it is moved to `awaiting_approval`
+with the unread entry `revert` `item <N> was reverted; its package was
+imported and has no plan to approve again: abandon it and import a
+corrected package`.
+
+A failed health command after the reverts, a revert the hub refuses, a land
+of a reverting change answered with anything but landed or pending on an
+approval, and an approval answered `reject` or `abandon` leave the
+workspace `red` and open a decision of the kind `main_red`.
+
+**Publishing.** A `publishing` item of a `green` workspace, while no item
+of it is `verifying`, no tip awaits its health command and the head of the
+default branch (the hub's `head_sha`) is a commit the health command passed
+on, has the workspace's default branch pushed to origin (`POST
+…/branches/{name}/push`, never forced); a head no health command passed on,
+moved by a landing since the item was verified, leaves the item
+`publishing` until one passes on it:
+
+| The hub's answer | What follows |
+|---|---|
+| `pushed`, `up_to_date` | the item is `done`; its fork is left to expire |
+| `409 non_fast_forward` | one sync from origin and, when it lets work go on, one more push; the item stays `publishing` otherwise |
+| `502 origin_unreachable`, `502 upstream_error`, `504 origin_timeout` | asked again 1 minute later, 5 further times; the sixth in a row is a refusal |
+| any other error answer (`422 origin_rejected`, `502 origin_unauthenticated`, `502 origin_forbidden`, `502 origin_not_found`, …) | the workspace is `held`, the notification command runs with `workspace_held`, and a decision of the kind `origin` opens on the item's thread |
+
+**A sync from origin**, before every landing and after a
+`non_fast_forward`, leads to: nothing for `up_to_date`, `ahead` and
+`created`; for `fast_forward`, the health command on the new tip before
+anything lands, whose failure makes the workspace `red` with a `main_red`
+decision on the workspace's thread, no item to blame and nothing repaired
+or reverted; for `diverged`, the workspace `held` with an `origin` decision
+on the workspace's thread naming both heads. A sync that fails (an error
+answer, `reset`, `name_conflict`, or the default branch not reported) is
+run again 1 minute later, 5 further times; the sixth failure in a row
+holds the workspace with an `origin` decision on the workspace's thread.
+
+A workspace has at most one open `main_red` and one open `origin`
+decision. An answer to either for an item that is paused is carried out at
+its resume; one in the workspace's thread at once.
+
+### The kind `main_red`
+
+The question is `Main branch of <slug> is unhealthy; resume when it is
+repaired?` and it blocks `workspace <slug>`. Its one option, recommended:
+
+| Option | `does` |
+|---|---|
+| `resume` | `runs the health command once more on the main branch` |
+
+Its evidence: `health command output` (the last failed run's output) and
+`commits tried`, one line per run of the health command (`<commit>:
+<result>`, the result `passed`, `exited <N>` or `timed out`) and then one
+per refusal (`revert of change <n> refused: <status> <error_type>:
+<message>`, `land of change <n> answered <kind>[: <reason>]`, `land of change <n>:
+approval answered <option>`). `resume` runs the health command on the
+hub's `head_sha` of the default branch: a pass makes the workspace
+`green`, and the item goes to `awaiting_approval` with its `plan` decision
+where its change's revert landed, else to `publishing`; a failure leaves
+the workspace `red` and opens a new `main_red` decision on the same thread.
+
+### The kind `origin`
+
+Its one option, recommended:
+
+| Option | `does` |
+|---|---|
+| `retry` | `syncs from origin and pushes again` |
+
+It blocks `workspace <slug>`. Its question and evidence `reason` name the
+cause:
+
+| Cause | Question | Evidence |
+|---|---|---|
+| a refused push | `Origin refused the push of <branch> of <slug>: <message>; retry?` | `reason`: `<error_type>: <message>` |
+| a diverged origin | `Origin and the hub have diverged on <branch> of <slug>; retry when they are reconciled?` | `hub head`, `origin head` |
+| the sixth failed sync | `The sync of <slug> from origin failed <N> times in a row: <reason>; retry?` | `reason` |
+
+`retry` syncs once and pushes once, without the tries a minute apart: when
+both succeed a `held` workspace is `green` and every `publishing` item of
+it is pushed at its next step. The push follows a sync that passed only as
+a step's does: while the workspace is `red`, an item of it is `verifying`
+or the head is not a commit the health command passed on, no push is sent,
+a `held` workspace is `green` all the same and the push is left to the
+step of `publishing`; a `red` workspace stays `red` and gets no new
+`origin` decision, its `main_red` decision holds it. Otherwise a new
+`origin` decision opens on the same thread with the new reason (`The sync
+of <slug> from origin failed: <reason>; retry?` for a failed sync), and
+nobody is notified again.
+
+### Entries of verifying and publishing
+
+| Kind | Thread | Text | Unread |
+|---|---|---|---|
+| `health` | the item's, or the workspace's for a tip | `health command passed on <commit>` | no |
+| `health_failed` | the item's | `health command exited <N> on <commit>`, `health command timed out on <commit>` | no |
+| `repair` | the item's | `workspace <slug> is red; repair started for change <n>` | yes |
+| `revert` | the item's | `repair did not help (<reason>); reverting change <n>`, with ` and change <m>` for a landed repair | yes |
+| `workspace_green` | the item's, or the decision's | `workspace <slug> is green again` | no |
+| `push` | the item's, or the decision's | `push of <branch> to origin: <result>` | no |
+| `published` | the item's | `change <n> is on origin as <landed commit>; <N> tokens spent` | yes |
+
+`<reason>` of `revert` is `session failed twice`, `review disagreement`,
+`repair stopped: <kind>`, `repair abandoned`, `health command exited <N>`
+or `health command timed out`; the tokens are the input, cache-creation and
+output tokens of every session of the item and of the repair items of its
+incidents. `push` and `published` are written before the item moves to
+`done`.
+
 ### `GET /api/v1/decisions`
 
-The open decisions, or every decision with `state=all`, oldest first, 50 to
-a page, as a list with `next_cursor`. Any other `state` is `400
+The open decisions, or every decision with `state=all`, 50 to a page, as a
+list with `next_cursor`: the open decisions that are `urgent` first, then
+every other one, each group oldest first. Any other `state` is `400
 invalid_request`.
 
 ### `GET /api/v1/decisions/{id}`

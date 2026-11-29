@@ -3,6 +3,7 @@ package inbox
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,6 +99,9 @@ type Decision struct {
 	// Answer is nil until the decision is answered.
 	Answer       *Answer
 	ClosedReason string
+	// Urgent is whether the decision is listed before the ones that are
+	// not, while it is open.
+	Urgent bool
 }
 
 // OpenRequest is what Open takes.
@@ -108,6 +112,8 @@ type OpenRequest struct {
 	Evidence    []Evidence
 	Recommended string
 	Blocks      string
+	// Urgent lists the decision before the ones that are not.
+	Urgent bool
 }
 
 // DecisionQuery selects the decisions of Decisions.
@@ -169,7 +175,7 @@ func threadPath(id int64) string { return "/api/v1/threads/" + strconv.FormatInt
 
 const decisionColumns = `d.id, d.kind, d.state, d.thread_id, COALESCE(t.workspace, ''),
 	CASE WHEN t.kind = 'item' THEN t.item ELSE 0 END, d.question, d.evidence, d.options, d.blocks,
-	d.opened_at, d.answer_option, d.answer_comment, d.answer_record, d.answered_at, COALESCE(d.closed_reason, '')`
+	d.opened_at, d.answer_option, d.answer_comment, d.answer_record, d.answered_at, COALESCE(d.closed_reason, ''), d.urgent`
 
 const decisionsFrom = ` FROM decisions d JOIN threads t ON t.id = d.thread_id`
 
@@ -181,7 +187,7 @@ func scanDecision(s scanner) (Decision, error) {
 	var record sql.NullBool
 	var answered sql.NullInt64
 	if err := s.Scan(&d.ID, &d.Kind, &d.State, &d.Thread, &d.Workspace, &d.Item, &d.Question, &evidence, &options, &d.Blocks,
-		&opened, &option, &comment, &record, &answered, &d.ClosedReason); err != nil {
+		&opened, &option, &comment, &record, &answered, &d.ClosedReason, &d.Urgent); err != nil {
 		return Decision{}, err
 	}
 	d.OpenedAt = time.Unix(0, opened).UTC()
@@ -276,9 +282,9 @@ func (i *Inbox) Open(ctx context.Context, req OpenRequest) (Decision, error) {
 		if _, err := thread(ctx, tx, req.Thread); err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO decisions (kind, state, thread_id, question, evidence, options, blocks, opened_at)
-			VALUES (?, 'open', ?, ?, ?, ?, ?, ?)`,
-			k.Name, req.Thread, req.Question, string(rawEvidence), string(rawOptions), req.Blocks, i.now().UnixNano())
+		res, err := tx.ExecContext(ctx, `INSERT INTO decisions (kind, state, thread_id, question, evidence, options, blocks, opened_at, urgent)
+			VALUES (?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
+			k.Name, req.Thread, req.Question, string(rawEvidence), string(rawOptions), req.Blocks, i.now().UnixNano(), req.Urgent)
 		if err != nil {
 			return err
 		}
@@ -411,11 +417,16 @@ func (i *Inbox) Decision(ctx context.Context, id int64) (Decision, error) {
 	return decision(ctx, i.db, id)
 }
 
+// rankOf is the rank of a decision in the list of decisions: 1 for one
+// that is open and urgent, which comes first, else 0.
+const rankOf = `(d.state = 'open' AND d.urgent <> 0)`
+
 // Decisions returns a page of the open decisions, or with q.All of every
-// decision, in the order they were opened, oldest first. A cursor
-// Decisions did not give is ErrInvalid.
+// decision: the open urgent ones first, then the others, each in the
+// order they were opened, oldest first. A cursor Decisions did not give is
+// ErrInvalid.
 func (i *Inbox) Decisions(ctx context.Context, q DecisionQuery) (DecisionPage, error) {
-	c, err := decodeCursor(q.Cursor)
+	c, err := decodeDecisionCursor(q.Cursor)
 	if err != nil {
 		return DecisionPage{}, err
 	}
@@ -424,12 +435,13 @@ func (i *Inbox) Decisions(ctx context.Context, q DecisionQuery) (DecisionPage, e
 		where = append(where, "d.state = 'open'")
 	}
 	if c != nil {
-		where = append(where, "(d.opened_at > ? OR (d.opened_at = ? AND d.id > ?))")
-		args = append(args, c.nanos, c.nanos, c.id)
+		where = append(where, "("+rankOf+" < ? OR ("+rankOf+" = ? AND (d.opened_at > ? OR (d.opened_at = ? AND d.id > ?))))")
+		args = append(args, c.rank, c.rank, c.nanos, c.nanos, c.id)
 	}
 	// One more than a page is read, so that a page knows whether another
 	// follows it.
-	list, err := decisions(ctx, i.db, strings.Join(where, " AND ")+` ORDER BY d.opened_at, d.id LIMIT ?`, append(args, i.pageSize+1)...)
+	list, err := decisions(ctx, i.db, strings.Join(where, " AND ")+` ORDER BY `+rankOf+` DESC, d.opened_at, d.id LIMIT ?`,
+		append(args, i.pageSize+1)...)
 	if err != nil {
 		return DecisionPage{}, err
 	}
@@ -437,9 +449,67 @@ func (i *Inbox) Decisions(ctx context.Context, q DecisionQuery) (DecisionPage, e
 	if len(list) > i.pageSize {
 		page.Decisions = list[:i.pageSize]
 		last := page.Decisions[i.pageSize-1]
-		page.Next = encodeCursor(last.OpenedAt.UnixNano(), last.ID)
+		rank := 0
+		if last.State == StateOpen && last.Urgent {
+			rank = 1
+		}
+		page.Next = encodeDecisionCursor(rank, last.OpenedAt.UnixNano(), last.ID)
 	}
 	return page, nil
+}
+
+// decisionCursor is the position after the last decision of a page: its
+// rank, when it was opened and its id.
+type decisionCursor struct {
+	rank      int
+	nanos, id int64
+}
+
+// encodeDecisionCursor is the cursor after a decision of rank, opened at
+// nanos, with the id. A decision of rank 0 has the cursor of a thread, as
+// every decision had before the urgent ones.
+func encodeDecisionCursor(rank int, nanos, id int64) string {
+	if rank == 0 {
+		return encodeCursor(nanos, id)
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte("u:" + strconv.FormatInt(nanos, 10) + ":" + strconv.FormatInt(id, 10)))
+}
+
+// decodeDecisionCursor reads a cursor encodeDecisionCursor gave; empty is
+// the first page.
+func decodeDecisionCursor(s string) (*decisionCursor, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	if err == nil {
+		if rest, urgent := strings.CutPrefix(string(raw), "u:"); urgent {
+			c, err := decodeCursor(base64.RawURLEncoding.EncodeToString([]byte(rest)))
+			if err != nil || c == nil {
+				return nil, invalid("the cursor is not one this API gave")
+			}
+			return &decisionCursor{rank: 1, nanos: c.nanos, id: c.id}, nil
+		}
+	}
+	c, err := decodeCursor(s)
+	if err != nil || c == nil {
+		return nil, err
+	}
+	return &decisionCursor{nanos: c.nanos, id: c.id}, nil
+}
+
+// SetUrgent marks the decision id urgent, so that it is listed before the
+// decisions that are not while it is open, or not urgent. A decision that
+// does not exist is ErrNotFound. It appends no entry and no event: the
+// decision asks the same question.
+func (i *Inbox) SetUrgent(ctx context.Context, id int64, urgent bool) error {
+	res, err := i.db.ExecContext(ctx, `UPDATE decisions SET urgent = ? WHERE id = ?`, urgent, id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return notFound("decision %d does not exist", id)
+	}
+	return nil
 }
 
 // OpenDecisions returns the open decisions in the thread of the work item

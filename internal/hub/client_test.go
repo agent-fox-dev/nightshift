@@ -671,6 +671,126 @@ func TestClient_LandsAVersionOnceThePolicyIsSatisfiedOnIt(t *testing.T) {
 	}
 }
 
+func TestClient_RevertsALandedChange(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	repo := h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+	before := repo.Head(t)
+	repo.AddCommitTo(t, "greet", map[string]string{"greet.go": "package main\n", "README.md": "changed\n"}, "Greet")
+	if _, err := c.OpenChange(ctx, "demo", hub.NewChange{Source: hub.ChangeSource{Branch: "greet"}, Title: "Greet", Intent: "Because"}); err != nil {
+		t.Fatalf("OpenChange: %v", err)
+	}
+	repo.AddCommitTo(t, "other", map[string]string{"other.go": "package main\n"}, "Other")
+	if _, err := c.OpenChange(ctx, "demo", hub.NewChange{Source: hub.ChangeSource{Branch: "other"}, Title: "Other", Intent: "Because"}); err != nil {
+		t.Fatalf("OpenChange: %v", err)
+	}
+	named := func(err error, status int, name string) bool {
+		var he *hub.Error
+		return errors.As(err, &he) && he.Status == status && he.Named(name)
+	}
+	if _, err := c.Revert(ctx, "demo", 2); !named(err, http.StatusConflict, "change_not_landed") {
+		t.Errorf("Revert of an open change = %v, want 409 change_not_landed", err)
+	}
+	if _, err := c.Revert(ctx, "demo", 9); !named(err, http.StatusNotFound, "change_not_found") {
+		t.Errorf("Revert of a change the hub lacks = %v, want 404 change_not_found", err)
+	}
+	landed := h.LandOnDefault(t, "demo", 1)
+
+	got, err := c.Revert(ctx, "demo", 1)
+
+	if err != nil || got.Number != 3 || got.Reverts != 1 || got.Version != 1 || got.State != "open" ||
+		got.Source != (hub.ChangeSource{WorkspaceSlug: "demo", Branch: "revert/1"}) {
+		t.Fatalf("Revert = %+v, %v; want the open change 3 from revert/1 at version 1 that reverts change 1", got, err)
+	}
+	if r := h.LastSent(t, http.MethodPost, "/changes/1/revert"); r.Body != "" || r.Bearer != worker {
+		t.Errorf("the revert was sent with the body %q and the bearer %q, want no body and the worker token", r.Body, r.Bearer)
+	}
+	if ch, err := c.Change(ctx, "demo", 1); err != nil || ch.RevertedBy == nil || *ch.RevertedBy != 3 {
+		t.Errorf("the reverted change = %+v, %v; want it reverted by change 3", ch, err)
+	}
+	_, err = c.Revert(ctx, "demo", 1)
+	var he *hub.Error
+	var details struct {
+		RevertedBy int64 `json:"reverted_by"`
+	}
+	if !named(err, http.StatusConflict, "already_reverted") || !errors.As(err, &he) || json.Unmarshal(he.Details, &details) != nil ||
+		details.RevertedBy != 3 {
+		t.Errorf("a second Revert = %v, want 409 already_reverted naming change 3 in reverted_by", err)
+	}
+
+	answer, err := c.Land(ctx, "demo", 3, hub.LandBody{ExpectedVersion: 1}, 0)
+	if err != nil || answer.Attempt.Status != hub.AttemptLanded {
+		t.Fatalf("Land of the reverting change = %+v, %v; want it landed", answer, err)
+	}
+	if head := h.Ref("demo", "main"); head != answer.Attempt.LandedSHA || head == landed {
+		t.Errorf("main is at %s, want the reverting change's landed commit %s", head, answer.Attempt.LandedSHA)
+	}
+	if _, err := c.File(ctx, "demo", "main", "greet.go"); err == nil {
+		t.Error("main holds greet.go after the revert, want it gone")
+	}
+	for path, want := range map[string]string{"README.md": "README.md", "main.go": "main.go"} {
+		at, err := c.File(ctx, "demo", "main", path)
+		was, werr := c.File(ctx, "demo", before, want)
+		if err != nil || werr != nil || string(at) != string(was) {
+			t.Errorf("main holds %s as %q (%v), want it as before the reverted change: %q (%v)", path, at, err, was, werr)
+		}
+	}
+
+	h.SetError(hubtest.RouteRevert, &hubtest.ErrorAnswer{Status: http.StatusConflict, Name: "revert_conflict", Message: "the revert does not apply"})
+	if _, err := c.Revert(ctx, "demo", 2); !named(err, http.StatusConflict, "revert_conflict") {
+		t.Errorf("a scripted Revert = %v, want 409 revert_conflict", err)
+	}
+}
+
+func TestClient_PushesTheDefaultBranchToOrigin(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	repo := h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+	before := repo.Head(t)
+	if got := h.OriginHead("demo"); got != before {
+		t.Fatalf("origin holds %q, want the repository's head %s at the start", got, before)
+	}
+
+	got, err := c.Push(ctx, "demo", "main")
+	if err != nil || got.Result != "up_to_date" || got.SHA != before || got.Branch != "main" {
+		t.Errorf("Push with origin at the head = %+v, %v; want main up_to_date at %s", got, err, before)
+	}
+	head := repo.AddCommit(t, map[string]string{"greet.go": "package main\n"}, "Greet")
+	got, err = c.Push(ctx, "demo", "main")
+	if err != nil || got.Result != "pushed" || got.SHA != head || h.OriginHead("demo") != head {
+		t.Errorf("Push of a branch ahead of origin = %+v, %v, origin at %s; want main pushed at %s", got, err, h.OriginHead("demo"), head)
+	}
+	if r := h.LastSent(t, http.MethodPost, "/api/v1/workspaces/demo/branches/main/push"); r.Body != "" || r.Bearer != worker {
+		t.Errorf("the push was sent with the body %q and the bearer %q, want no body and the worker token", r.Body, r.Bearer)
+	}
+
+	named := func(err error, status int, name, message string) bool {
+		var he *hub.Error
+		return errors.As(err, &he) && he.Status == status && he.Named(name) && (message == "" || he.Message == message)
+	}
+	h.ScriptPush("demo", hubtest.PushAnswer{Error: &hubtest.ErrorAnswer{Status: http.StatusUnprocessableEntity, Name: "origin_rejected", Message: "protected branch hook declined"}})
+	repo.AddCommit(t, map[string]string{"bye.go": "package main\n"}, "Bye")
+	if _, err := c.Push(ctx, "demo", "main"); !named(err, http.StatusUnprocessableEntity, "origin_rejected", "protected branch hook declined") {
+		t.Errorf("a scripted Push = %v, want 422 origin_rejected with origin's reason", err)
+	}
+	if h.OriginHead("demo") != head {
+		t.Errorf("origin is at %s after a refused push, want it at %s", h.OriginHead("demo"), head)
+	}
+	h.SetOriginHead("demo", repo.AddCommitTo(t, "elsewhere", map[string]string{"other.go": "package main\n"}, "Other"))
+	if _, err := c.Push(ctx, "demo", "main"); !named(err, http.StatusConflict, "non_fast_forward", "") {
+		t.Errorf("Push of a branch origin has moved away from = %v, want 409 non_fast_forward", err)
+	}
+	if _, err := c.Push(ctx, "demo", "nope"); !named(err, http.StatusNotFound, "branch_not_found", "") {
+		t.Errorf("Push of a branch the workspace lacks = %v, want 404 branch_not_found", err)
+	}
+}
+
 func TestClient_RecordsAVerdictWithTheApproverToken(t *testing.T) {
 	t.Parallel()
 	h := hubtest.New(t)

@@ -15,6 +15,8 @@
 // answers a land as a test scripts it, and answers a land attempt, sets a change open
 // or back to a draft, answers the files and directories of a repository
 // at a revision,
+// pushes a workspace's branch to an origin it keeps the head of, or
+// answers the push as a test scripts it,
 // holds each workspace's landing policy behind GET and PUT
 // /api/v1/workspaces/{slug}/policy, answers the forge reads of the issues
 // it is given with their comments paged, and keeps a log of every request
@@ -120,7 +122,12 @@ type Hub struct {
 	sess       sessionState
 	lands      landState
 	pushes     []Push
-	changes    map[string][]*Change // by the workspace they land in, by number
+	// origins is the commit origin holds for each branch of a workspace,
+	// by slug and branch, and pushScripts the answers queued for the
+	// pushes of each workspace.
+	origins     map[[2]string]string
+	pushScripts map[string][]PushAnswer
+	changes     map[string][]*Change // by the workspace they land in, by number
 	// details holds, for each change, what the change object carries
 	// beside the members of Change.
 	details map[*Change]*changeDetails
@@ -212,6 +219,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteSetChange, h.setChange)
 	mux.HandleFunc(RouteReportCheck, h.reportCheck)
 	mux.HandleFunc(RouteChangeDiff, h.getChangeDiff)
+	mux.HandleFunc(RouteRevert, h.revertChange)
 	mux.HandleFunc(RouteLand, h.land)
 	mux.HandleFunc(RouteLandAttempt, h.getLandAttempt)
 	mux.HandleFunc(RouteApprovals, h.approve)
@@ -220,6 +228,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteCreateRef, h.createRef)
 	mux.HandleFunc(RouteCommit, h.createCommit)
 	mux.HandleFunc(RouteSetWorkspace, h.setWorkspace)
+	mux.HandleFunc(RoutePush, h.pushBranch)
 	mux.HandleFunc("/git/", h.gitEndpoint)
 	mux.HandleFunc("GET /api/v1/workspaces/{slug}", h.getWorkspace)
 	mux.HandleFunc("POST /api/v1/workspaces/{slug}/sync", h.syncWorkspace)

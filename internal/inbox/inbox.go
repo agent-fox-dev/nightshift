@@ -77,6 +77,8 @@ func init() {
 		)`,
 		`CREATE INDEX decisions_thread ON decisions (thread_id, opened_at, id)`,
 		`CREATE INDEX decisions_state ON decisions (state, opened_at, id)`,
+		// An urgent decision is listed before the others while it is open.
+		`ALTER TABLE decisions ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0`,
 	)
 }
 

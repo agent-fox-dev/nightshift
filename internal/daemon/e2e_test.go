@@ -26,8 +26,10 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/cli"
 	"github.com/agent-fox-dev/nightshift/internal/daemon"
+	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/gate"
 	"github.com/agent-fox-dev/nightshift/internal/gate/gatetest"
+	"github.com/agent-fox-dev/nightshift/internal/health"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
@@ -37,6 +39,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/policy"
+	"github.com/agent-fox-dev/nightshift/internal/publish"
 	"github.com/agent-fox-dev/nightshift/internal/review"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
@@ -2876,12 +2879,12 @@ printf '{"skill":"af-impl","mode":"rework","outcome":"reworked","replies":[{"id"
 	}
 }
 
-// landsItems starts a daemon on w's files that lands its items and plans
-// and implements none, with demo registered: the test walks its items up
-// to landing.
+// landsItems starts a daemon on w's files that lands its items and plans,
+// implements and verifies none, with demo registered: the test walks its
+// items up to landing, and finds them in verifying once landed.
 func landsItems(t *testing.T, w hubWorkspace) *runningDaemon {
 	t.Helper()
-	r := startDaemon(t, w.files, daemon.Env{NoPlanSteps: true, NoImplSteps: true, PassInterval: passInterval})
+	r := startDaemon(t, w.files, daemon.Env{NoPlanSteps: true, NoImplSteps: true, NoPublishSteps: true, PassInterval: passInterval})
 	registerWorkspace(t, r, "demo")
 	return r
 }
@@ -2939,6 +2942,46 @@ func landingItem(t *testing.T, r *runningDaemon, h *hubtest.Hub, session string,
 		}
 	}
 	return n, thread, rec
+}
+
+// verifyingItem is landingItem with the change landed on demo's main, as
+// a land does, and the item walked on to verifying, for a daemon started
+// with NoLandSteps, whose step would otherwise land the change itself. It
+// returns the item's number, its thread's id, its change and the landed
+// commit.
+func verifyingItem(t *testing.T, r *runningDaemon, h *hubtest.Hub, versions ...map[string]string) (int64, string, change.Record, string) {
+	t.Helper()
+	n, thread, rec := landingItem(t, r, h, "", versions...)
+	return n, thread, rec, landedItem(t, r, h, n, rec)
+}
+
+// landedItem lands the change rec of the item n, in landing, on demo's
+// main, as a land does, and walks the item on to verifying; it returns the
+// landed commit.
+func landedItem(t *testing.T, r *runningDaemon, h *hubtest.Hub, n int64, rec change.Record) string {
+	t.Helper()
+	landed := h.LandOnDefault(t, "demo", rec.Change)
+	if _, err := r.d.Items().Transition(t.Context(), n, item.StateVerifying, ""); err != nil {
+		t.Fatalf("moving item %d to verifying: %v", n, err)
+	}
+	return landed
+}
+
+// spent records a completed implementer session of the item n of demo
+// that counted tokens input, cache-creation and output tokens, with cache
+// reads beside them, as the session service records one.
+func spent(t *testing.T, r *runningDaemon, n, tokens int64) {
+	t.Helper()
+	err := r.d.Log().Tx(t.Context(), func(tx *event.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO sessions (id, item, workspace, fork, role, model, step, status,
+			input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, started_at)
+			VALUES (?, ?, 'demo', ?, 'implementer', 'sonnet', 'implement', 'completed', ?, ?, ?, ?, ?)`,
+			fmt.Sprintf("s-%d", n), n, forkOf(n), tokens-2*(tokens/10), tokens/10, tokens/10, 10*tokens, time.Now().UnixNano())
+		return err
+	})
+	if err != nil {
+		t.Fatalf("recording a session of item %d: %v", n, err)
+	}
 }
 
 // itemShows waits until `nightshift item show <n>` prints every one of
@@ -3106,5 +3149,307 @@ func TestDaemon_HoldsAWorkspaceWhosePolicyLostTheChecksUntilThePersonAdoptsThem(
 	}
 	if _, shown, _ := r.nightshift("workspace", "show", "demo"); !strings.HasPrefix(shown, "demo: green\n") {
 		t.Errorf("workspace show printed %q, want demo: green", shown)
+	}
+}
+
+func TestDaemon_VerifiesALandedChangeAndPublishesItToOrigin(t *testing.T) {
+	t.Parallel()
+	w := withWorkspace(t, "demo")
+	r := startDaemon(t, w.files, daemon.Env{NoPlanSteps: true, NoImplSteps: true, NoLandSteps: true, PassInterval: passInterval})
+	registerWorkspace(t, r, "demo")
+	// The health command writes down the commit its clone is at.
+	out := filepath.Join(t.TempDir(), "out")
+	health := "git rev-parse HEAD > '" + out + "'"
+	if _, err := r.d.Workspaces().Set(t.Context(), "demo", workspace.Settings{HealthCommand: &health}); err != nil {
+		t.Fatalf("setting the health command: %v", err)
+	}
+	n, thread, rec := landingItem(t, r, w.hub, "", map[string]string{"api/greet.go": "package api\n"})
+	spent(t, r, n, 1500)
+	landed := landedItem(t, r, w.hub, n, rec)
+
+	itemShows(t, r, n, "state: "+item.StateDone)
+	if got, err := os.ReadFile(out); err != nil || strings.TrimSpace(string(got)) != landed {
+		t.Errorf("the health command wrote %q (%v), want the landed commit %s", got, err, landed)
+	}
+	if got := w.hub.OriginHead("demo"); got != landed {
+		t.Errorf("origin's head of demo is %s, want the landed commit %s", got, landed)
+	}
+	if got := w.hub.Sent(http.MethodPost, "/api/v1/workspaces/demo/branches/main/push"); len(got) != 1 {
+		t.Errorf("the hub saw %d pushes, want 1", len(got))
+	}
+	if _, stdout, _ := r.nightshift("inbox", "--unread"); !strings.Contains(stdout, fmt.Sprintf("\n%s demo item %d ", thread, n)) {
+		t.Errorf("inbox --unread printed %q, want the line of thread %s", stdout, thread)
+	}
+	want := []string{
+		"health health command passed on " + landed,
+		"push push of main to origin: pushed",
+		fmt.Sprintf("published change %d is on origin as %s; 1500 tokens spent", rec.Change, landed),
+	}
+	// The entry published follows the move to done.
+	eventually(t, r, "the entries health, push and published", func() bool { return inOrder(threadLines(t, r, thread), want) })
+	if _, shown, _ := r.nightshift("workspace", "show", "demo"); !strings.HasPrefix(shown, "demo: green\n") {
+		t.Errorf("workspace show printed %q, want demo: green", shown)
+	}
+}
+
+// originRequests is "push" or "sync" for each push and sync of demo the
+// hub h saw, in order.
+func originRequests(h *hubtest.Hub) []string {
+	var out []string
+	for _, req := range h.Requests() {
+		switch {
+		case req.Method == http.MethodPost && req.Path == "/api/v1/workspaces/demo/branches/main/push":
+			out = append(out, "push")
+		case req.Method == http.MethodPost && req.Path == "/api/v1/workspaces/demo/sync":
+			out = append(out, "sync")
+		}
+	}
+	return out
+}
+
+func TestDaemon_HoldsAWorkspaceWhoseOriginRefusesThePushUntilThePersonRetries(t *testing.T) {
+	t.Parallel()
+	table, docs := notifyScript(t)
+	w := withWorkspaceConfig(t, "demo", table)
+	// Origin refuses every push by a branch rule until the person lifts it.
+	w.hub.SetError(hubtest.RoutePush, &hubtest.ErrorAnswer{
+		Status: http.StatusUnprocessableEntity, Name: "origin_rejected", Message: "protected branch hook declined"})
+	r := startDaemon(t, w.files, daemon.Env{NoPlanSteps: true, NoImplSteps: true, NoLandSteps: true, PassInterval: passInterval})
+	registerWorkspace(t, r, "demo")
+	// The registration syncs the workspace once.
+	mark := len(originRequests(w.hub))
+	n, thread, _, _ := verifyingItem(t, r, w.hub, map[string]string{"api/greet.go": "package api\n"})
+
+	eventually(t, r, "demo to be held", func() bool {
+		_, shown, _ := r.nightshift("workspace", "show", "demo")
+		return strings.HasPrefix(shown, "demo: held\n")
+	})
+	id := waitingOn(t, r, n, publish.KindOrigin)
+	if _, stdout, _ := r.nightshift("inbox", "--action"); strings.Count(stdout, " "+publish.KindOrigin+" demo ") != 1 {
+		t.Errorf("inbox --action printed\n%s\nwant one origin decision", stdout)
+	}
+	_, shown, _ := r.nightshift("decision", "show", id)
+	for _, want := range []string{"protected branch hook declined", "option retry: "} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("decision show printed\n%s\nwant it to hold %q", shown, want)
+		}
+	}
+	if strings.Count(shown, "option ") != 1 {
+		t.Errorf("decision show printed\n%s\nwant the one option retry", shown)
+	}
+	var held []map[string]any
+	eventually(t, r, "the notify command to be told workspace_held", func() bool {
+		held = nil
+		for _, doc := range notified(t, docs) {
+			if doc["event"] == land.EventWorkspaceHeld {
+				held = append(held, doc)
+			}
+		}
+		return len(held) > 0
+	})
+	if len(held) != 1 || held[0]["workspace"] != "demo" {
+		t.Errorf("the notify command was told %v, want one workspace_held of demo", held)
+	}
+
+	// The person lifts the rule, and origin is ahead of nothing the hub
+	// lacks.
+	w.hub.SetError(hubtest.RoutePush, nil)
+	w.hub.UpdateWorkspace("demo", func(ws *hubtest.Workspace) { ws.Branches = []hubtest.SyncBranch{{Name: "main", Result: "ahead"}} })
+	if code, _, stderr := r.nightshift("decide", id, "--option", publish.OptionRetry); code != 0 {
+		t.Fatalf("decide exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+	decided := time.Now()
+
+	itemShows(t, r, n, "state: "+item.StateDone)
+	if _, shown, _ := r.nightshift("workspace", "show", "demo"); !strings.HasPrefix(shown, "demo: green\n") {
+		t.Errorf("workspace show printed %q, want demo: green", shown)
+	}
+	if took := time.Since(decided); took > 5*time.Second {
+		t.Errorf("the item was done %s after the answer, want within 5s", took)
+	}
+	if got, want := originRequests(w.hub)[mark:], []string{"push", "sync", "push", "push"}; !slices.Equal(got, want) {
+		t.Errorf("the hub saw %v, want %v", got, want)
+	}
+	var pushes []string
+	for _, line := range threadLines(t, r, thread) {
+		if strings.HasPrefix(line, "push ") {
+			pushes = append(pushes, line)
+		}
+	}
+	if len(pushes) == 0 || pushes[len(pushes)-1] != "push push of main to origin: up_to_date" {
+		t.Errorf("the item's thread holds the push entries %q, want the last up_to_date", pushes)
+	}
+	for _, d := range openDecisions(t, r) {
+		if d.Kind == publish.KindOrigin {
+			t.Errorf("the origin decision %d is open, want none", d.ID)
+		}
+	}
+}
+
+// repairScript is the fake claude of the repairing flow, with the files
+// under @dir@. For a prompt with --number it plans, writing the package
+// under @dir@/plan into .specs; for one with --rework it repairs, leaving
+// the findings file in its record as "findings", adding FIXED.md, which
+// does not remove what breaks main, and replying to the first finding;
+// for any other it implements, copying @dir@/tree into its clone. Each
+// time it commits, pushes the branch checked out and writes the result
+// file the prompt names.
+const repairScript = `set -e
+dir=@dir@
+echo '{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":20,"cache_read_input_tokens":900}}}'
+result=$(arg result)
+number=$(arg number || true)
+findings=$(arg rework || true)
+if [ -n "$number" ]; then
+	cp -R "$dir/plan/." .
+	out='{"skill":"af-spec","mode":"unattended","outcome":"written"}'
+elif [ -n "$findings" ]; then
+	cp "$findings" "$rec/findings"
+	echo "fixed" > FIXED.md
+	id=$(sed -n 's/.*"id":"\([^"]*\)".*/\1/p' "$findings")
+	out=$(printf '{"skill":"af-impl","mode":"rework","outcome":"reworked","replies":[{"id":"%s","action":"fixed","text":"Repaired main"}],"open_items":[]}' "$id")
+else
+	cp -R "$dir/tree/." .
+	out='{"skill":"af-impl","mode":"no_merge","outcome":"complete"}'
+fi
+git add -A
+git commit -q -m "Work on the item"
+git push -q origin HEAD 2> "$rec/push.err"
+printf '%s' "$out" > "$result"
+echo '{"type":"result","is_error":false,"result":"done"}'`
+
+func TestDaemon_RepairsAMainBranchALandingBrokeOnceAndThenRevertsTheLanding(t *testing.T) {
+	t.Parallel()
+	table, docs := notifyScript(t)
+	f := newSessionFlow(t, 0, table)
+	speca := gatetest.WriteSpeca(t, t.TempDir())
+	speca.Print(t, gatetest.Pass(gateSummary))
+	packages, err := planPackages()
+	if err != nil {
+		t.Fatalf("building the planner's packages: %v", err)
+	}
+	f.repo.AddCommit(t, packages["01"], "Add the package 01_a")
+	// demo lands every change on main, so that a repair lands on top of
+	// what broke it.
+	f.hub.UpdateWorkspace("demo", func(w *hubtest.Workspace) { w.LandsOnDefault = true })
+	dir := t.TempDir()
+	leave := func(name, content string) {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, content := range packages["02/0"] {
+		leave("plan/"+name, content)
+	}
+	// The package as the plan made it, with its task done, and the change
+	// that breaks main: the file the health command refuses.
+	done := impltest.Package{ID: "02", Name: "greeting", Intent: planIntent, Paths: "deploy/config.yaml api/greet.go"}.Finished()
+	for name, content := range done.Files(t) {
+		leave("tree/"+name, content)
+	}
+	leave("tree/api/greet.go", "package api\n")
+	leave("tree/BROKEN", "broken\n")
+	f.claude.Script(t, strings.ReplaceAll(repairScript, "@dir@", "'"+dir+"'"))
+	f.faux.Script(t, agrees)
+	r := startDaemon(t, f.files, daemon.Env{
+		HelperEnv:    append(sessiontest.Env(sessiontest.PathWith(speca.Dir(), f.claude.Bin())), f.faux.Env()),
+		SessionGrace: 200 * time.Millisecond,
+		PassInterval: passInterval,
+	})
+	if code, _, stderr := r.nightshift("workspace", "add", "demo", "--health", "test ! -f BROKEN", "--adopt-policy"); code != 0 {
+		t.Fatalf("workspace add exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+	code, stdout, stderr := r.nightshift("item", "new", "demo", "--kind", "defect", "--text", "Greet the person", "--no-plan-approval")
+	if code != 0 {
+		t.Fatalf("item new exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+	_, thread := threadOf(t, stdout, "1")
+	const n, repair = int64(1), int64(2)
+
+	// The item's land waits until the daily limit is down to one token, so
+	// that the repair's sessions start under it.
+	var rec change.Record
+	eventually(t, r, "the item's change", func() bool {
+		rec, err = r.d.Changes().Get(t.Context(), n)
+		return err == nil && rec.Change != 0
+	})
+	release := make(chan struct{})
+	f.hub.ScriptLand("demo", rec.Change, hubtest.LandAnswer{Status: http.StatusOK, Attempt: &hubtest.Attempt{Status: "landed"}, Hold: release})
+	itemReaches(t, r, n, item.StateLanding)
+	if code, _, stderr := r.nightshift("workspace", "set", "demo", "--daily-tokens", "1"); code != 0 {
+		t.Fatalf("workspace set exit code = %d (stderr %q)", code, stderr)
+	}
+	limited := time.Now()
+	close(release)
+
+	shown := itemShows(t, r, n, "state: "+item.StateAwaitingApproval, "waiting on: "+plan.DecisionKind+" decision ")
+	landed, _ := f.hub.Change("demo", rec.Change)
+	repairRec, err := r.d.Changes().Get(t.Context(), repair)
+	if err != nil {
+		t.Fatalf("the repair item's change: %v", err)
+	}
+	changes := map[int64]hubtest.Change{}
+	var reverting []hubtest.Change
+	for _, c := range f.hub.Changes("demo") {
+		changes[c.Number] = c
+		if c.Reverts != 0 {
+			reverting = append(reverting, c)
+		}
+	}
+	if c := changes[repairRec.Change]; c.State != "landed" {
+		t.Errorf("the repair's change %d is %q, want landed", repairRec.Change, c.State)
+	}
+	if len(reverting) != 2 || reverting[0].Reverts != repairRec.Change || reverting[1].Reverts != rec.Change {
+		t.Errorf("the hub holds the reverting changes %+v, want one of the repair's change %d and then one of the item's %d",
+			reverting, repairRec.Change, rec.Change)
+	}
+	for _, c := range reverting {
+		if c.State != "landed" {
+			t.Errorf("the reverting change %d is %q, want landed", c.Number, c.State)
+		}
+		for _, name := range []string{gate.CheckName, review.CheckName, land.ReleaseCheck} {
+			if got, want := checksOf(f.hub, c.Number, name), (map[int]string{1: "passed: revert after failed health command on " + landed.LandedSHA}); !reflect.DeepEqual(got, want) {
+				t.Errorf("the reverting change %d has the results %v of %s, want %v", c.Number, got, name, want)
+			}
+		}
+	}
+	if _, shown, _ := r.nightshift("workspace", "show", "demo"); !strings.HasPrefix(shown, "demo: green\n") {
+		t.Errorf("workspace show printed %q, want demo: green", shown)
+	}
+	itemShows(t, r, repair, "state: "+item.StateAbandoned, "parent: item 1\n")
+	id := waitingOn(t, r, n, plan.DecisionKind)
+	if !strings.Contains(shown, "waiting on: "+plan.DecisionKind+" decision "+id+":") {
+		t.Errorf("item show printed\n%s\nwant it to wait on the plan decision %s", shown, id)
+	}
+	if _, shown, _ := r.nightshift("decision", "show", id); !strings.Contains(shown, "evidence: health command output") {
+		t.Errorf("decision show printed\n%s\nwant the evidence health command output", shown)
+	}
+	kinds := map[string]int{}
+	for _, line := range threadLines(t, r, thread) {
+		kind, _, _ := strings.Cut(line, " ")
+		kinds[kind]++
+	}
+	if kinds["repair"] != 1 || kinds["revert"] != 1 {
+		t.Errorf("the item's thread holds %d repair and %d revert entries, want one of each", kinds["repair"], kinds["revert"])
+	}
+	var red []map[string]any
+	for _, doc := range notified(t, docs) {
+		if doc["event"] == health.EventWorkspaceRed {
+			red = append(red, doc)
+		}
+	}
+	if len(red) != 1 || red[0]["item"] != float64(n) {
+		t.Errorf("the notify command was told the workspace_red events %v, want one of item %d", red, n)
+	}
+	if got := f.hub.Sent(http.MethodPost, "/branches/main/push"); len(got) != 0 {
+		t.Errorf("the hub saw %d pushes, want none: demo was red, and then nothing was left to publish", len(got))
+	}
+	started, err := r.d.Sessions().Started(t.Context(), repair, limited, session.RoleImplementer)
+	if err != nil || len(started) != 1 {
+		t.Errorf("the repair item started the implementer sessions %+v (%v) under the daily limit, want one", started, err)
 	}
 }

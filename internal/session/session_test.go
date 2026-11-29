@@ -27,6 +27,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -992,6 +993,48 @@ func TestStarted_ListsTheSessionsAnItemStarted(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("Started = %+v,\nwant %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestItemTokens_SumsTheCountedTokensOfEverySessionOfTheItem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := storetest.Open(t)
+	svc := session.NewService(session.Deps{Store: st})
+	// Each session: its item, status, input, output, cache-creation and
+	// cache-read tokens. Cache reads are not counted.
+	for i, s := range []struct {
+		item                                int64
+		status                              string
+		input, output, creation, cacheReads int64
+	}{
+		{12, "completed", 1000, 150, 50, 9000},
+		{12, "failed", 200, 60, 40, 700},
+		{13, "completed", 5000, 5000, 5000, 5000},
+	} {
+		if _, err := st.DB().Exec(`INSERT INTO sessions (id, item, workspace, fork, role, model, step, status,
+			input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, started_at)
+			VALUES (?, ?, 'demo', 'demo--i1', 'implementer', 'm', 'implement', ?, ?, ?, ?, ?, ?)`,
+			fmt.Sprintf("s-%d", i), s.item, s.status, s.input, s.output, s.creation, s.cacheReads, t0.UnixNano()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		item int64
+		want int64
+	}{
+		{"an item with two sessions", 12, 1500},
+		{"an item with none", 14, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := svc.ItemTokens(ctx, tc.item)
+			if err != nil || got != tc.want {
+				t.Errorf("ItemTokens(%d) = %d, %v; want %d", tc.item, got, err, tc.want)
 			}
 		})
 	}

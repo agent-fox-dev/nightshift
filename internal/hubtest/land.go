@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"testing"
 )
 
 // The routes of a land and of its attempt, which SetError scripts too.
@@ -199,6 +200,45 @@ func (h *Hub) SetLanded(slug string, number int64, sha string) {
 	h.settle(slug, number, Attempt{ID: fmt.Sprintf("land-%d", h.lands.next), Status: "landed", LandedSHA: sha})
 }
 
+// LandOnDefault lands the change number of the workspace slug, a draft
+// or an open one, as SetLanded does, at a commit of the workspace's
+// default branch, which it moves there as a land does: the head of the
+// change's current version when the branch is an ancestor of it, else a
+// commit on top of the branch with that head's tree. It returns the
+// commit, which a clone of the workspace fetches with its branch.
+func (h *Hub) LandOnDefault(t testing.TB, slug string, number int64) string {
+	t.Helper()
+	h.mu.Lock()
+	target, ok := h.workspaces[slug]
+	h.mu.Unlock()
+	if !ok {
+		t.Fatalf("hubtest: no workspace %s", slug)
+	}
+	// The head is kept in the target's repository, as a read of the change
+	// keeps it.
+	if err := h.keepVersions(*target, number); err != nil {
+		t.Fatalf("hubtest: keeping the versions of %s#%d: %v", slug, number, err)
+	}
+	c, ok := h.Change(slug, number)
+	repo := h.Repository(target.OrgSlug, slug)
+	if !ok || repo == nil {
+		t.Fatalf("hubtest: no change %s#%d with a repository", slug, number)
+	}
+	branch := "refs/heads/" + target.DefaultBranch
+	sha := c.HeadSHA
+	if _, err := runGit(repo.Dir(), nil, "", "merge-base", "--is-ancestor", branch, sha); err != nil {
+		if sha, err = runGit(repo.Dir(), nil, "", "commit-tree", sha+"^{tree}", "-p", branch, "-m", "Land "+c.Ref); err != nil {
+			t.Fatalf("hubtest: landing %s#%d: %v", slug, number, err)
+		}
+	}
+	if _, err := runGit(repo.Dir(), nil, "", "update-ref", branch, sha); err != nil {
+		t.Fatalf("hubtest: moving %s of %s: %v", branch, slug, err)
+	}
+	h.SetLanded(slug, number, sha)
+	h.moved(slug, "push", "")
+	return sha
+}
+
 // SetVersionCreator makes credential, a token's text, the creator of the
 // version of the change number of the workspace slug: a verdict of that
 // credential counts for no version from it on. A version a test made
@@ -376,8 +416,8 @@ func (h *Hub) hold(slug string, number int64, a Attempt, then []Attempt) Attempt
 
 // settle lands the change number of slug, a draft or open one, when the
 // attempt a landed, as the head of its current version unless a names
-// another commit, and returns a with the commit it landed as. The caller
-// holds h.mu.
+// another commit, and returns a with the commit it landed as; a reverting
+// change moves the default branch to it. The caller holds h.mu.
 func (h *Hub) settle(slug string, number int64, a Attempt) Attempt {
 	if a.Status != "landed" {
 		return a
@@ -391,6 +431,11 @@ func (h *Hub) settle(slug string, number int64, a Attempt) Attempt {
 	}
 	if c.State == "draft" || c.State == "open" {
 		c.State, c.LandedSHA, c.LandID = "landed", a.LandedSHA, a.ID
+		// A reverting change is built on the head of the default branch,
+		// and its land is what takes the reverted commit back there.
+		if ws := h.workspaces[slug]; c.Reverts != 0 || ws != nil && ws.LandsOnDefault {
+			h.advanceDefault(slug, a.LandedSHA)
+		}
 	}
 	return a
 }

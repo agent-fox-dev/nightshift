@@ -2,6 +2,7 @@ package impl
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/agent-fox-dev/spec/afspec"
 
+	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
@@ -86,9 +88,14 @@ func notThere(err error) bool {
 }
 
 // packageDir is the directory of the package the item it implements: the
-// one it was imported from for an imported package, else the one of the
-// package its plan kept. An item with neither is ErrNoPackage.
+// one of another item it was given with UsePackageOf, else the one it was
+// imported from for an imported package, else the one of the package its
+// plan kept. An item with none of them is ErrNoPackage.
 func (s *Service) packageDir(ctx context.Context, it item.Item) (string, error) {
+	used, err := s.usedPackage(ctx, it.Number)
+	if err != nil || used != "" {
+		return used, err
+	}
 	if it.Kind == item.KindSpec {
 		if it.Source.Dir == "" {
 			return "", fmt.Errorf("item %d: %w: its imported package names no directory", it.Number, ErrNoPackage)
@@ -103,4 +110,43 @@ func (s *Service) packageDir(ctx context.Context, it item.Item) (string, error) 
 		return "", err
 	}
 	return kept.Dir, nil
+}
+
+// UsePackageOf makes the item n implemented, gated and reviewed with the
+// package of the item of, as it is resolved now: an item that has no
+// package of its own, such as the repair of a landing, works on the
+// package of the item it was made from. An item that is not known is the
+// item service's ErrNotFound, and an item of with no package
+// ErrNoPackage; either stores nothing.
+func (s *Service) UsePackageOf(ctx context.Context, n, of int64) error {
+	if _, err := s.items.Get(ctx, n); err != nil {
+		return err
+	}
+	from, err := s.items.Get(ctx, of)
+	if err != nil {
+		return err
+	}
+	dir, err := s.packageDir(ctx, from)
+	if err != nil {
+		return err
+	}
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO impl_items (item, used_package) VALUES (?, ?)
+			ON CONFLICT (item) DO UPDATE SET used_package = excluded.used_package`, n, dir)
+		return err
+	})
+}
+
+// usedPackage is the directory of the package of another item the item n
+// is implemented with, empty for none.
+func (s *Service) usedPackage(ctx context.Context, n int64) (string, error) {
+	var dir string
+	err := s.db.QueryRowContext(ctx, `SELECT used_package FROM impl_items WHERE item = ?`, n).Scan(&dir)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("item %d: reading the package it uses: %w", n, err)
+	}
+	return dir, nil
 }

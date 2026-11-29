@@ -103,7 +103,7 @@ func (s *Service) start(ctx context.Context, it item.Item) error {
 	if now, err := s.items.Get(ctx, it.Number); err != nil || now.State != item.StateReady {
 		return err
 	}
-	on, err := s.implement(ctx, it.Number, rec, dir, version)
+	on, err := s.begin(ctx, it, rec, dir, version)
 	if err != nil || !on {
 		return err
 	}

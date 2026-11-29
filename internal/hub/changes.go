@@ -108,6 +108,19 @@ func (c *Client) SetChangeState(ctx context.Context, slug string, number int64, 
 	return ch, nil
 }
 
+// Revert asks the hub, with the worker credential and no body, to revert
+// the landed change number of the workspace slug, and returns the
+// reverting change it opened. A change reverted already answers 409
+// already_reverted, whose details name the reverting change in
+// reverted_by.
+func (c *Client) Revert(ctx context.Context, slug string, number int64) (Change, error) {
+	var ch Change
+	if err := c.call(ctx, http.MethodPost, changePath(slug, number)+"/revert", &ch); err != nil {
+		return Change{}, fmt.Errorf("reverting the change %d of %s: %w", number, slug, err)
+	}
+	return ch, nil
+}
+
 // The results a check is reported with.
 const (
 	CheckPassed = "passed"

@@ -87,7 +87,7 @@ func (s *Service) next(ctx context.Context, it item.Item) (bool, error) {
 		return false, err
 	}
 	if rec.Change == 0 {
-		return s.implement(ctx, n, rec, dir, 0)
+		return s.begin(ctx, it, rec, dir, 0)
 	}
 	ch, err := s.hub.Change(ctx, rec.Workspace, rec.Change)
 	if err != nil {
@@ -156,6 +156,28 @@ func (s *Service) next(ctx context.Context, it item.Item) (bool, error) {
 // in dir of the item n on the branch of its fork, which rec names, and
 // reports whether the step goes on. version is the version the item's
 // change has, 0 for an item without a change.
+// begin asks for the session of the item it that has the version of the
+// change of rec, 0 for none, to work on: an item with no change that uses
+// the package of another item, whose package is implemented already, is
+// given the findings that wait for it as a rework; any other is asked to
+// implement its package.
+func (s *Service) begin(ctx context.Context, it item.Item, rec change.Record, dir string, version int) (bool, error) {
+	if rec.Change == 0 {
+		used, err := s.usedPackage(ctx, it.Number)
+		if err != nil {
+			return false, err
+		}
+		waiting, err := s.Waiting(ctx, it.Number)
+		if err != nil {
+			return false, err
+		}
+		if used != "" && len(waiting) > 0 {
+			return s.rework(ctx, it, rec, dir, hub.Change{}, waiting)
+		}
+	}
+	return s.implement(ctx, it.Number, rec, dir, version)
+}
+
 func (s *Service) implement(ctx context.Context, n int64, rec change.Record, dir string, version int) (bool, error) {
 	return s.session(ctx, n, dir, rec.Change, version, session.Spec{
 		Item: n, Role: session.RoleImplementer, Step: StepName, Fork: rec.Fork, Branch: rec.Branch,

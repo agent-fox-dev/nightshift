@@ -56,6 +56,11 @@ type Workspace struct {
 	Branches []SyncBranch
 	// SyncError, when set, is the error every sync answers.
 	SyncError *ErrorAnswer
+	// LandsOnDefault makes every land of a change of the workspace move
+	// its default branch to the commit it landed as, when the branch is an
+	// ancestor of it, as Parley's land does; without it only the land of a
+	// reverting change moves it.
+	LandsOnDefault bool
 }
 
 // SyncBranch is one branch of a sync's answer.
@@ -95,12 +100,17 @@ func (h *Hub) AddWorkspace(t testing.TB, w Workspace) *Repository {
 	}
 	w = cloneWorkspace(w)
 	repo := h.AddRepository(t, w.OrgSlug, w.Slug)
+	// Origin holds what the repository held when the hub cloned it.
+	origin, _ := resolveRef(repo.Dir(), "refs/heads/"+w.DefaultBranch)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.workspaces == nil {
 		h.workspaces = map[string]*Workspace{}
 	}
 	h.workspaces[w.Slug] = &w
+	if w.Kind != "fork" && origin != "" {
+		h.setOrigin(w.Slug, w.DefaultBranch, origin)
+	}
 	return repo
 }
 

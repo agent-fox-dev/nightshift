@@ -148,7 +148,7 @@ version that touches a path a rule blocks (`blocked`: `revise` or
 A `landing` item lands without you, while neither it nor its workspace is
 paused, the workspace is `green`, the hub's policy still requires the three
 checks and a sync from origin leaves the default branch `up_to_date`,
-`ahead` or `fast_forward`: nightshift reports `nightshift-release`
+`ahead`, or `fast_forward` to a tip the health command passed on: nightshift reports `nightshift-release`
 on the version and asks the hub to land exactly that version, and the item
 is `verifying`. `nightshift item show` names what a waiting item waits for
 (`workspace red`, `workspace held`, `origin sync`). You are asked when the
@@ -158,6 +158,21 @@ for the implementer, or `abandon`); a `conflict` decision after two
 conflicts in a row (`retry` or `abandon`); and a `policy` decision when the
 policy no longer requires the checks (`adopt` or `recheck`), which holds the
 workspace until you answer. nightshift never lands over the policy.
+
+A `verifying` item is done only once origin has it. nightshift runs the
+workspace's health command on the landed commit: when it passes the item
+is `publishing`, the hub pushes the default branch to origin, and the item
+is `done` with an unread entry naming the change, the commit and the
+tokens spent. When it fails the workspace is `red`, nothing else lands or
+is pushed, and nightshift starts one repair, a linked `defect` item
+implemented ahead of everything else; when that does not make the branch
+healthy it reverts the landing and the item is back before you with its
+`plan` decision and the health command's output. You are asked only where
+nightshift cannot go on by itself: a `main_red` decision for a branch the
+revert did not heal (`resume` once you repaired it by hand), and an
+`origin` decision for a refused push, a diverged origin or a sync that
+keeps failing (`retry` once origin is in order). The notification command
+hears `workspace_red` and `workspace_held`.
 
 Where nightshift cannot go on by itself it asks you through a decision with
 fixed options, which waits in the inbox until you answer it; nothing is

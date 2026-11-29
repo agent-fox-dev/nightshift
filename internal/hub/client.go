@@ -532,6 +532,11 @@ type Change struct {
 	Landing Landing `json:"landing"`
 	// Landed is how the change landed, nil while it has not.
 	Landed *Landed `json:"landed"`
+	// Reverts is the number of the change this one reverts, 0 for none,
+	// and RevertedBy the number of the change that reverts it, nil while
+	// none does.
+	Reverts    int64  `json:"reverts"`
+	RevertedBy *int64 `json:"reverted_by"`
 	// Versions, Overlaps and Checks are answered only to a read that asks
 	// for them.
 	Versions []ChangeVersion `json:"versions"`

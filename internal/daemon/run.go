@@ -24,6 +24,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/health"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
@@ -31,6 +32,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
+	"github.com/agent-fox-dev/nightshift/internal/publish"
 	"github.com/agent-fox-dev/nightshift/internal/review"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
@@ -109,6 +111,11 @@ type Env struct {
 	// an item in landing stays there until something else moves it, so
 	// that a test that walks an item up to landing finds it there.
 	NoLandSteps bool
+	// NoPublishSteps starts the daemon without the steps that verify an
+	// item and publish it: an item in verifying or publishing stays there
+	// until something else moves it, so that a test that walks an item up
+	// to verifying finds it there.
+	NoPublishSteps bool
 
 	// Stdin is what the session helper reads its command from; nil means
 	// the process's standard input.
@@ -193,11 +200,13 @@ func Run(args []string, env Env) int {
 	d.pruneStreams(context.Background())
 	d.removeStrayClones(context.Background())
 	d.recoverSessions(context.Background())
+	d.recoverTips(context.Background())
 	d.startInbox()
 	d.startHubWatch()
 	d.startImplementation()
 	d.startForkPass()
 	d.startLandPass()
+	d.startSyncTries(context.Background())
 	d.stopSessionsAtShutdown()
 	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
@@ -342,6 +351,14 @@ func (d *Daemon) open() error {
 		st.Close()
 		return fmt.Errorf("landing: %w", err)
 	}
+	if err := d.wireHealth(st, log); err != nil {
+		st.Close()
+		return fmt.Errorf("health: %w", err)
+	}
+	if err := d.wirePublishing(st, log); err != nil {
+		st.Close()
+		return fmt.Errorf("publishing: %w", err)
+	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -437,6 +454,57 @@ func (d *Daemon) wireLanding(st *store.Store) error {
 	return nil
 }
 
+// wireHealth builds the service that runs the health command on every
+// landed commit, over the services that plan, implement and land an
+// item, and registers its decisions, its step and the start guard of the
+// repair items.
+func (d *Daemon) wireHealth(st *store.Store, log *event.Log) error {
+	d.health = health.New(health.Config{
+		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Changes: d.changes,
+		Plans: d.plans, Impl: d.impl, Land: d.land, Hub: d.hub, Notifier: d.notifier, Sched: d.sched, Wake: d.sched.Wake, Now: d.clock(),
+	})
+	// The decision main_red with the handler of resume, and the function
+	// the landing hands the answers to the approvals of reverting changes
+	// to, are there with or without the step: the landing opens no approval
+	// for an owner without one, and an answer a stopped daemon left is
+	// carried out at every start.
+	if err := d.health.RegisterDecisions(); err != nil {
+		return err
+	}
+	// A repair item is ready before it has its finding (ADR 10); the guard
+	// holds its sessions until then, with or without the steps.
+	d.sched.RegisterGuard(health.GuardName, d.health.RepairGuard)
+	if !d.env.NoPublishSteps {
+		d.sched.RegisterStep(item.StateVerifying, d.health.VerifyStep)
+	}
+	return nil
+}
+
+// wirePublishing builds the service that pushes a workspace's default
+// branch to origin once what landed on it is verified, over the services
+// that verify and land an item, and registers its decision with its
+// handler, the function the landing hands the result of every sync to, and
+// its step.
+func (d *Daemon) wirePublishing(st *store.Store, log *event.Log) error {
+	d.publish = publish.New(publish.Config{
+		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Changes: d.changes, Sessions: d.sessions,
+		Health: d.health, Land: d.land, Hub: d.hub, Notifier: d.notifier, Sched: d.sched, Now: d.clock(), Logger: d.stderr,
+	})
+	// The decision origin with the handler of retry is there with or
+	// without the step: the inbox serves and carries out one a stopped
+	// daemon left.
+	if err := d.publish.RegisterDecisions(); err != nil {
+		return err
+	}
+	// Every sync before a landing is handed to the service, which decides
+	// whether the landing goes on, with or without the steps.
+	d.land.OnSyncResult(d.publish.HandleSync)
+	if !d.env.NoPublishSteps {
+		d.sched.RegisterStep(item.StatePublishing, d.publish.PublishStep)
+	}
+	return nil
+}
+
 // startImplementation runs the reader of the event log through which the
 // implementation learns that an item's implementer started, until the
 // shutdown step "implementation" stops it, before the store closes. It
@@ -485,6 +553,28 @@ func (d *Daemon) recoverSessions(ctx context.Context) {
 	if err := d.sessions.Recover(ctx); err != nil {
 		fmt.Fprintf(d.stderr, "sessions: %v\n", err)
 	}
+}
+
+// recoverTips runs the health command, before the landing and the
+// scheduler start, on every tip a sync brought in that a stopped daemon
+// left awaiting it; a failure is reported and the daemon goes on, since
+// the tip stays pending, which holds the pushes, and the next sync of its
+// workspace runs it again.
+func (d *Daemon) recoverTips(ctx context.Context) {
+	if err := d.health.Recover(ctx); err != nil {
+		fmt.Fprintf(d.stderr, "health: %v\n", err)
+	}
+}
+
+// startSyncTries begins the tries of the syncs a stopped daemon left
+// counted, and registers the shutdown step "syncs", which stops every try
+// before the store closes; the counts stay in the store for the next
+// start. A failure to read them is reported and the daemon goes on.
+func (d *Daemon) startSyncTries(ctx context.Context) {
+	if err := d.publish.ResumeSyncs(ctx); err != nil {
+		fmt.Fprintf(d.stderr, "publishing: %v\n", err)
+	}
+	d.OnShutdown("syncs", d.publish.StopSyncs)
 }
 
 // stopSessionsAtShutdown registers the shutdown step "sessions", before
@@ -630,6 +720,8 @@ type Daemon struct {
 	impl       *impl.Service
 	review     *review.Service
 	land       *land.Service
+	health     *health.Service
+	publish    *publish.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer

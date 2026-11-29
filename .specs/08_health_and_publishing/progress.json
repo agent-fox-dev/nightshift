@@ -3,35 +3,708 @@
   "spec_id": "08",
   "spec_name": "health_and_publishing",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-29T13:13:42Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_MovesAHealthyLandingToPublishing",
+              "failed": {
+                "at": "2026-11-29T11:32:46Z",
+                "tree": "96128de4d227feb49e75c0a384ff8968031c91ff"
+              },
+              "passed": {
+                "at": "2026-11-29T11:37:06Z",
+                "tree": "3e088552e965a91f0708bdf48adbffcbc9bc9fe4"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_TurnsTheWorkspaceRedWhenTheHealthCommandFails",
+              "failed": {
+                "at": "2026-11-29T11:32:46Z",
+                "tree": "96128de4d227feb49e75c0a384ff8968031c91ff"
+              },
+              "passed": {
+                "at": "2026-11-29T11:37:06Z",
+                "tree": "3e088552e965a91f0708bdf48adbffcbc9bc9fe4"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_DecidesNothingWhenTheHealthCommandCannotRun",
+              "failed": {
+                "at": "2026-11-29T11:32:46Z",
+                "tree": "96128de4d227feb49e75c0a384ff8968031c91ff"
+              },
+              "passed": {
+                "at": "2026-11-29T11:37:06Z",
+                "tree": "3e088552e965a91f0708bdf48adbffcbc9bc9fe4"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_WaitsWhileTheWorkspaceIsRedAndThenRunsOnTheHead",
+              "failed": {
+                "at": "2026-11-29T11:32:46Z",
+                "tree": "96128de4d227feb49e75c0a384ff8968031c91ff"
+              },
+              "passed": {
+                "at": "2026-11-29T11:37:06Z",
+                "tree": "3e088552e965a91f0708bdf48adbffcbc9bc9fe4"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_StartsOneRepairItemForTheFailedLanding",
+              "failed": {
+                "at": "2026-11-29T11:45:51Z",
+                "tree": "4aedddefa3bd93a8e0e3e1fff20236a7c890f059"
+              },
+              "passed": {
+                "at": "2026-11-29T11:51:25Z",
+                "tree": "b40803bfc418c67c9cd52a8cdf3fca0c9abe9ba2"
+              }
+            },
+            {
+              "test": "./internal/impl:TestStep_ReworksTheParentsPackageForALinkedItemThatUsesIt",
+              "failed": {
+                "at": "2026-11-29T11:45:51Z",
+                "tree": "4aedddefa3bd93a8e0e3e1fff20236a7c890f059"
+              },
+              "passed": {
+                "at": "2026-11-29T11:51:25Z",
+                "tree": "b40803bfc418c67c9cd52a8cdf3fca0c9abe9ba2"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_VerifiesTheCommitTheRepairLandedAs",
+              "failed": {
+                "at": "2026-11-29T11:45:51Z",
+                "tree": "4aedddefa3bd93a8e0e3e1fff20236a7c890f059"
+              },
+              "passed": {
+                "at": "2026-11-29T11:51:25Z",
+                "tree": "b40803bfc418c67c9cd52a8cdf3fca0c9abe9ba2"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_VerifiesTheCommitTheRepairLandedAs",
+              "failed": {
+                "at": "2026-11-29T11:45:51Z",
+                "tree": "4aedddefa3bd93a8e0e3e1fff20236a7c890f059"
+              },
+              "passed": {
+                "at": "2026-11-29T11:51:25Z",
+                "tree": "b40803bfc418c67c9cd52a8cdf3fca0c9abe9ba2"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_EndsARepairThatWaitsOnADecisionOrIsAbandoned",
+              "failed": {
+                "at": "2026-11-29T11:45:51Z",
+                "tree": "4aedddefa3bd93a8e0e3e1fff20236a7c890f059"
+              },
+              "passed": {
+                "at": "2026-11-29T11:51:25Z",
+                "tree": "b40803bfc418c67c9cd52a8cdf3fca0c9abe9ba2"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_GoesOnWithAnIncidentAfterARestart",
+              "failed": {
+                "at": "2026-11-29T12:04:42Z",
+                "tree": "7cd66b0a06fa5b3712bd5bcba2c457caf479e007"
+              },
+              "passed": {
+                "at": "2026-11-29T12:14:30Z",
+                "tree": "c777a176084d6f94dd81254133a8db68f02bfc75"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_RevertsTheLandingTheRepairDidNotHeal",
+              "failed": {
+                "at": "2026-11-29T12:04:42Z",
+                "tree": "7cd66b0a06fa5b3712bd5bcba2c457caf479e007"
+              },
+              "passed": {
+                "at": "2026-11-29T12:14:30Z",
+                "tree": "c777a176084d6f94dd81254133a8db68f02bfc75"
+              }
+            },
+            {
+              "test": "./internal/health:TestVerifyStep_EndsARepairThatWaitsOnADecisionOrIsAbandoned",
+              "failed": {
+                "at": "2026-11-29T12:04:42Z",
+                "tree": "7cd66b0a06fa5b3712bd5bcba2c457caf479e007"
+              },
+              "passed": {
+                "at": "2026-11-29T12:14:30Z",
+                "tree": "c777a176084d6f94dd81254133a8db68f02bfc75"
+              }
+            },
+            {
+              "test": "./internal/hub:TestClient_RevertsALandedChange",
+              "failed": {
+                "at": "2026-11-29T12:04:42Z",
+                "tree": "7cd66b0a06fa5b3712bd5bcba2c457caf479e007"
+              },
+              "passed": {
+                "at": "2026-11-29T12:14:30Z",
+                "tree": "c777a176084d6f94dd81254133a8db68f02bfc75"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_ReportsTheChecksOfAReversionBeforeItsLand",
+              "failed": {
+                "at": "2026-11-29T12:04:42Z",
+                "tree": "7cd66b0a06fa5b3712bd5bcba2c457caf479e007"
+              },
+              "passed": {
+                "at": "2026-11-29T12:14:30Z",
+                "tree": "c777a176084d6f94dd81254133a8db68f02bfc75"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "no_red": "nightshift inbox already prints the Action section in the order GET /api/v1/decisions serves it and never sorted it (internal/cli/inbox.go setupInbox); the case pins that the urgent decisions the daemon now serves first stay first",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_AsksAnUrgentApprovalOfAReversionThePolicyHolds",
+              "failed": {
+                "at": "2026-11-29T12:05:00Z",
+                "tree": "13ea4bb640db76b89bbfcfd973d49d73e6a0525b"
+              },
+              "passed": {
+                "at": "2026-11-29T12:14:30Z",
+                "tree": "c777a176084d6f94dd81254133a8db68f02bfc75"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestDecisions_ListsTheUrgentOpenDecisionsFirst",
+              "failed": {
+                "at": "2026-11-29T12:05:00Z",
+                "tree": "13ea4bb640db76b89bbfcfd973d49d73e6a0525b"
+              },
+              "passed": {
+                "at": "2026-11-29T12:14:30Z",
+                "tree": "c777a176084d6f94dd81254133a8db68f02bfc75"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestListDecisions_AnswersTheUrgentOnesFirst",
+              "failed": {
+                "at": "2026-11-29T12:05:00Z",
+                "tree": "13ea4bb640db76b89bbfcfd973d49d73e6a0525b"
+              },
+              "passed": {
+                "at": "2026-11-29T12:14:30Z",
+                "tree": "c777a176084d6f94dd81254133a8db68f02bfc75"
+              }
+            },
+            {
+              "test": "./internal/cli:TestInbox_PrintsTheActionAndUnreadSections/urgent_decisions_in_the_order_served",
+              "passed": {
+                "at": "2026-11-29T12:14:30Z",
+                "tree": "c777a176084d6f94dd81254133a8db68f02bfc75"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_MakesTheWorkspaceGreenOnceTheRevertsHealIt",
+              "failed": {
+                "at": "2026-11-29T12:04:42Z",
+                "tree": "7cd66b0a06fa5b3712bd5bcba2c457caf479e007"
+              },
+              "passed": {
+                "at": "2026-11-29T12:14:30Z",
+                "tree": "c777a176084d6f94dd81254133a8db68f02bfc75"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_AsksThePersonWhenTheRevertsDoNotHealMain",
+              "failed": {
+                "at": "2026-11-29T12:04:42Z",
+                "tree": "7cd66b0a06fa5b3712bd5bcba2c457caf479e007"
+              },
+              "passed": {
+                "at": "2026-11-29T12:14:30Z",
+                "tree": "c777a176084d6f94dd81254133a8db68f02bfc75"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/publish:TestPublishStep_PushesTheDefaultBranchAndFinishesTheItem",
+              "failed": {
+                "at": "2026-11-29T12:23:22Z",
+                "tree": "f452f6ca61bef459f5c07123877258c0f4b3b64d"
+              },
+              "passed": {
+                "at": "2026-11-29T12:29:59Z",
+                "tree": "7519541dddfb13a6ee0a097c36d534ae24dbcc91"
+              }
+            },
+            {
+              "test": "./internal/hub:TestClient_PushesTheDefaultBranchToOrigin",
+              "failed": {
+                "at": "2026-11-29T12:23:22Z",
+                "tree": "f452f6ca61bef459f5c07123877258c0f4b3b64d"
+              },
+              "passed": {
+                "at": "2026-11-29T12:29:59Z",
+                "tree": "7519541dddfb13a6ee0a097c36d534ae24dbcc91"
+              }
+            },
+            {
+              "test": "./internal/session:TestItemTokens_SumsTheCountedTokensOfEverySessionOfTheItem",
+              "failed": {
+                "at": "2026-11-29T12:23:22Z",
+                "tree": "f452f6ca61bef459f5c07123877258c0f4b3b64d"
+              },
+              "passed": {
+                "at": "2026-11-29T12:29:59Z",
+                "tree": "7519541dddfb13a6ee0a097c36d534ae24dbcc91"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/publish:TestPublishStep_SyncsOnceAndPushesAgainAfterANonFastForward",
+              "failed": {
+                "at": "2026-11-29T12:23:22Z",
+                "tree": "f452f6ca61bef459f5c07123877258c0f4b3b64d"
+              },
+              "passed": {
+                "at": "2026-11-29T12:29:59Z",
+                "tree": "7519541dddfb13a6ee0a097c36d534ae24dbcc91"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/publish:TestPublishStep_HoldsTheWorkspaceWhenOriginRefusesThePush",
+              "failed": {
+                "at": "2026-11-29T12:23:22Z",
+                "tree": "f452f6ca61bef459f5c07123877258c0f4b3b64d"
+              },
+              "passed": {
+                "at": "2026-11-29T12:29:59Z",
+                "tree": "7519541dddfb13a6ee0a097c36d534ae24dbcc91"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/publish:TestPublishStep_TriesAFailedPushAgainAMinuteApartAndThenHolds",
+              "failed": {
+                "at": "2026-11-29T12:23:22Z",
+                "tree": "f452f6ca61bef459f5c07123877258c0f4b3b64d"
+              },
+              "passed": {
+                "at": "2026-11-29T12:29:59Z",
+                "tree": "7519541dddfb13a6ee0a097c36d534ae24dbcc91"
+              }
+            },
+            {
+              "test": "./internal/publish:TestPublishStep_KeepsTheCountOfFailedPushesAcrossARestart",
+              "failed": {
+                "at": "2026-11-29T12:23:22Z",
+                "tree": "f452f6ca61bef459f5c07123877258c0f4b3b64d"
+              },
+              "passed": {
+                "at": "2026-11-29T12:29:59Z",
+                "tree": "7519541dddfb13a6ee0a097c36d534ae24dbcc91"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./internal/publish:TestPublishStep_SendsNoPushWhileTheWorkspaceCannotPublish",
+              "failed": {
+                "at": "2026-11-29T12:23:22Z",
+                "tree": "f452f6ca61bef459f5c07123877258c0f4b3b64d"
+              },
+              "passed": {
+                "at": "2026-11-29T12:29:59Z",
+                "tree": "7519541dddfb13a6ee0a097c36d534ae24dbcc91"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/publish:TestHandleSync_LetsTheCallerGoOnWhenOriginBroughtNothingIn",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/publish:TestHandleSync_RunsTheHealthCommandOnAFastForwardedTipBeforeGoingOn",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            },
+            {
+              "test": "./internal/publish:TestHandleSync_RunsAPendingTipAgainAfterARestart",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/publish:TestHandleSync_TurnsTheWorkspaceRedWhenAFastForwardedTipIsUnhealthy",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/publish:TestHandleSync_HoldsTheWorkspaceWhenOriginHasDiverged",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            },
+            {
+              "test": "./internal/publish:TestPublishStep_SyncsOnceAndPushesAgainAfterANonFastForward/a_diverged_origin_asks_no_second_push",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/publish:TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds",
+              "failed": {
+                "at": "2026-11-29T12:38:31Z",
+                "tree": "8dff79b4d01c3d557c915126946785f276c59989"
+              },
+              "passed": {
+                "at": "2026-11-29T12:44:16Z",
+                "tree": "44b3a28c38ef743c6be3234bd990d0705796ae6b"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/health:TestResume_MakesTheWorkspaceGreenWhenTheHeadIsHealthy",
+              "failed": {
+                "at": "2026-11-29T12:56:36Z",
+                "tree": "15fea696f8f2ed4f183bf4cbdc6f34910fbfad30"
+              },
+              "passed": {
+                "at": "2026-11-29T13:11:21Z",
+                "tree": "80857ea84ddeb93f942ce3261709a7b8f73a8fe9"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/health:TestResume_AsksAgainWhenTheHeadIsStillUnhealthy",
+              "failed": {
+                "at": "2026-11-29T12:56:36Z",
+                "tree": "15fea696f8f2ed4f183bf4cbdc6f34910fbfad30"
+              },
+              "passed": {
+                "at": "2026-11-29T13:11:21Z",
+                "tree": "80857ea84ddeb93f942ce3261709a7b8f73a8fe9"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/publish:TestRetry_PublishesOnceOriginIsInOrder",
+              "failed": {
+                "at": "2026-11-29T12:56:36Z",
+                "tree": "15fea696f8f2ed4f183bf4cbdc6f34910fbfad30"
+              },
+              "passed": {
+                "at": "2026-11-29T13:11:21Z",
+                "tree": "80857ea84ddeb93f942ce3261709a7b8f73a8fe9"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./internal/publish:TestRetry_AsksAgainWhenOriginIsStillNotInOrder",
+              "failed": {
+                "at": "2026-11-29T12:56:36Z",
+                "tree": "15fea696f8f2ed4f183bf4cbdc6f34910fbfad30"
+              },
+              "passed": {
+                "at": "2026-11-29T13:11:21Z",
+                "tree": "80857ea84ddeb93f942ce3261709a7b8f73a8fe9"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.5",
+          "tests": [
+            {
+              "test": "./internal/health:TestResume_CarriesOutTheAnswerOfAPausedItemAtItsResume",
+              "failed": {
+                "at": "2026-11-29T12:56:36Z",
+                "tree": "15fea696f8f2ed4f183bf4cbdc6f34910fbfad30"
+              },
+              "passed": {
+                "at": "2026-11-29T13:11:21Z",
+                "tree": "80857ea84ddeb93f942ce3261709a7b8f73a8fe9"
+              }
+            },
+            {
+              "test": "./internal/publish:TestRetry_CarriesOutTheAnswerOfAPausedItemAtItsResume",
+              "failed": {
+                "at": "2026-11-29T12:56:36Z",
+                "tree": "15fea696f8f2ed4f183bf4cbdc6f34910fbfad30"
+              },
+              "passed": {
+                "at": "2026-11-29T13:11:21Z",
+                "tree": "80857ea84ddeb93f942ce3261709a7b8f73a8fe9"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.6",
+          "tests": [
+            {
+              "test": "./internal/health:TestResume_ChangesNothingWhenCalledAgainForAnAnswer",
+              "failed": {
+                "at": "2026-11-29T12:56:36Z",
+                "tree": "15fea696f8f2ed4f183bf4cbdc6f34910fbfad30"
+              },
+              "passed": {
+                "at": "2026-11-29T13:11:21Z",
+                "tree": "80857ea84ddeb93f942ce3261709a7b8f73a8fe9"
+              }
+            },
+            {
+              "test": "./internal/publish:TestRetry_ChangesNothingWhenCalledAgainForAnAnswer",
+              "failed": {
+                "at": "2026-11-29T12:56:36Z",
+                "tree": "15fea696f8f2ed4f183bf4cbdc6f34910fbfad30"
+              },
+              "passed": {
+                "at": "2026-11-29T13:11:21Z",
+                "tree": "80857ea84ddeb93f942ce3261709a7b8f73a8fe9"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the smoke test of a path whose components the tasks built; it runs on the finished tree",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_VerifiesALandedChangeAndPublishesItToOrigin",
+              "passed": {
+                "at": "2026-11-29T13:13:34Z",
+                "tree": "29d2a1d705dd8114bd6c985ac7a5c6ed79fe88b6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "the smoke test of a path whose components the tasks built; it runs on the finished tree",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_RepairsAMainBranchALandingBrokeOnceAndThenRevertsTheLanding",
+              "passed": {
+                "at": "2026-11-29T13:13:34Z",
+                "tree": "29d2a1d705dd8114bd6c985ac7a5c6ed79fe88b6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "no_red": "the smoke test of a path whose components the tasks built; it runs on the finished tree",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_HoldsAWorkspaceWhoseOriginRefusesThePushUntilThePersonRetries",
+              "passed": {
+                "at": "2026-11-29T13:13:34Z",
+                "tree": "29d2a1d705dd8114bd6c985ac7a5c6ed79fe88b6"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

@@ -97,8 +97,10 @@ func (s *Service) rework(ctx context.Context, it item.Item, rec change.Record, d
 // did not have when the session was asked for; then the findings it was
 // given are the item's history, and its result is kept with them for the
 // step, which links its open items. A session after which the change has no
-// new version is refused, and its findings keep waiting. A rework is asked
-// of a finished package only, so its tasks are not read again.
+// new version is refused, and its findings keep waiting. An item that had
+// no change, one that uses another item's package, gets one first, opened
+// from the branch the session pushed and set open. A rework is asked of a
+// finished package only, so its tasks are not read again.
 func (s *Service) acceptRework(ctx context.Context, it item.Item, ids []string, res session.RunResult) error {
 	n := it.Number
 	if err := s.storeReplies(ctx, n, it.Thread, repliesOf(res.ResultFile, ids)); err != nil {
@@ -113,7 +115,12 @@ func (s *Service) acceptRework(ctx context.Context, it item.Item, ids []string, 
 		return err
 	}
 	if rec.Change == 0 {
-		return errNoNewVersion
+		if st.packageDir == "" {
+			return errNoNewVersion
+		}
+		if rec, err = s.openChange(ctx, rec, st.packageDir, res.ID); err != nil {
+			return err
+		}
 	}
 	ch, err := s.hub.Change(ctx, rec.Workspace, rec.Change)
 	if err != nil {
@@ -121,6 +128,11 @@ func (s *Service) acceptRework(ctx context.Context, it item.Item, ids []string, 
 	}
 	if st.startChange == rec.Change && ch.Version <= st.startVersion {
 		return errNoNewVersion
+	}
+	if ch.State == hub.ChangeDraft {
+		if _, err := s.hub.SetChangeState(ctx, rec.Workspace, rec.Change, hub.ChangeOpen); err != nil {
+			return err
+		}
 	}
 	return s.settle(ctx, n, ids, res.ID, res.ResultFile)
 }

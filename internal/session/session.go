@@ -239,6 +239,19 @@ func (s *Service) Started(ctx context.Context, n int64, since time.Time, roles .
 	return out, nil
 }
 
+// ItemTokens is what every session of the item n spent: the sum of their
+// input, cache-creation and output tokens, cache reads not counted, as
+// Usage.Tokens counts one session; 0 for an item with none.
+func (s *Service) ItemTokens(ctx context.Context, n int64) (int64, error) {
+	var sum int64
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce(sum(input_tokens + cache_creation_tokens + output_tokens), 0)
+		FROM sessions WHERE item = ?`, n).Scan(&sum)
+	if err != nil {
+		return 0, fmt.Errorf("the tokens of item %d: %w", n, err)
+	}
+	return sum, nil
+}
+
 // NewService returns a service running sessions with d.
 func NewService(d Deps) *Service {
 	if d.Clock == nil {

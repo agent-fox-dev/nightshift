@@ -446,3 +446,62 @@ func git(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
 	}
 }
+
+func TestHub_LandOnDefaultMovesTheDefaultBranchToTheLandedCommit(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// moved commits on main after the change was opened.
+		moved bool
+	}{
+		{name: "a branch the change's head is ahead of"},
+		{name: "a branch that moved since the change was opened", moved: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := hubtest.New(t)
+			repo := h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+			worker, _ := h.GoodTokens()
+			head := repo.AddCommitTo(t, "work", map[string]string{"a.txt": "1"}, "one")
+			status, answer := apiRequest(t, h, http.MethodPost, "/api/v1/workspaces/demo/changes", worker,
+				map[string]any{"source": map[string]any{"branch": "work"}, "title": "One", "intent": "Because"})
+			if status != http.StatusCreated {
+				t.Fatalf("opening the change answered %d: %v", status, answer)
+			}
+			before := repo.Head(t)
+			if tc.moved {
+				before = repo.AddCommit(t, map[string]string{"b.txt": "2"}, "two")
+			}
+
+			sha := h.LandOnDefault(t, "demo", 1)
+			if got := h.Ref("demo", "main"); got != sha {
+				t.Errorf("main is at %s, want the landed commit %s", got, sha)
+			}
+			revParse := func(rev string) string {
+				t.Helper()
+				out, err := exec.Command("git", "-C", repo.Dir(), "rev-parse", rev).Output()
+				if err != nil {
+					t.Fatalf("git rev-parse %s: %v", rev, err)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			if tc.moved {
+				parent, tree, want := revParse(sha+"^"), revParse(sha+"^{tree}"), revParse(head+"^{tree}")
+				if sha == head || parent != before || tree != want {
+					t.Errorf("the landed commit %s has the parent %s and the tree %s, want a commit on %s with the tree %s", sha, parent, tree, before, want)
+				}
+			} else if sha != head {
+				t.Errorf("the landed commit is %s, want the change's head %s", sha, head)
+			}
+			status, answer = apiRequest(t, h, http.MethodGet, "/api/v1/workspaces/demo/changes/1", worker, nil)
+			landed, _ := answer["landed"].(map[string]any)
+			if status != http.StatusOK || answer["state"] != "landed" || landed == nil || landed["sha"] != sha {
+				t.Errorf("the change answers %d %v, want it landed as %s", status, answer, sha)
+			}
+			if answer["reverts"] != nil || answer["reverted_by"] != nil {
+				t.Errorf("the change answers reverts %v and reverted_by %v, want null for a change no revert concerns", answer["reverts"], answer["reverted_by"])
+			}
+		})
+	}
+}
