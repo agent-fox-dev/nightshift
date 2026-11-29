@@ -145,8 +145,12 @@ daemon's user, each time a decision opens (`decision_opened`), a decision's
 unreachable for 15 minutes (`hub_unreachable`, once per outage), and a
 workspace is held because its landing policy no longer requires
 nightshift's checks (`workspace_held`, with the workspace and its thread,
-once while its `policy` decision is open); later packages add
-`workspace_red` and `brief`.
+once while its `policy` decision is open, and when origin refused a push
+or diverged from the hub, once while its `origin` decision is open), and a
+workspace turns `red` because its health command failed on a landed commit
+or on a tip a sync brought in (`workspace_red`, with the workspace, the
+item where there is one, and its thread, once per failure); a later
+package adds `brief`.
 
 ```toml
 [notify]
@@ -178,6 +182,11 @@ notify: decision_opened: <the error starting it>
 ```
 
 A key under `[notify]` other than `command` fails the start check `config`.
+
+The health command after a landing and the push to origin have no keys of
+their own: they run the workspace's health command with its timeout
+(`nightshift workspace set`), and a push or a sync that failed is tried
+again 1 minute later, 5 further times, which is not configured.
 
 ## Clones of the workspaces
 

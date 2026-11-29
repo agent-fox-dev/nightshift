@@ -226,6 +226,19 @@ grepping for declarations.
       version, `200` for its replacement; `RouteApprovals`) and
       `Approvals(slug, number)`, each verdict with its credential, version
       and comment. `RoutePolicy` scripts an error of the policy's read.
+    - **reverts, pushes and the origin head**: `POST
+      …/changes/{number}/revert` (`RouteRevert`: a reverting change from
+      `revert/<number>` at version 1, built on the default branch's head,
+      with `reverts` and the original's `reverted_by`; `409
+      already_reverted` with `reverted_by` in `details`, `409
+      change_not_landed`, `400 nothing_to_land`, `409 revert_conflict`),
+      whose land moves the default branch to it; `POST
+      …/branches/{name}/push` (`RoutePush`) against an origin head per
+      workspace (`OriginHead`, `SetOriginHead`; `up_to_date`, `pushed`,
+      which moves it, `409 non_fast_forward`), with `ScriptPush(slug,
+      PushAnswer{…}…)` queueing answers; `LandOnDefault(t, slug, number)`
+      lands a change on the default branch, and `Workspace.LandsOnDefault`
+      makes every land of a workspace do so, as Parley's does.
   - `internal/gate/gatetest`: `WriteSpeca(t, dir)` writes a fake `speca`
     into a directory to put first on `PATH` (`Dir`, `Path`, `Runner(t)`
     for a `command.Runner` that finds it); `Print(t, outputs...)` (one per
@@ -272,6 +285,11 @@ grepping for declarations.
     for a flow whose items must stay `landing`; `landsItems` starts one that
     lands and neither plans nor implements, and `landingItem` seeds an item
     in `landing` with an open change whose gate and review passed.
+    `daemon.Env.NoPublishSteps` starts a daemon without the steps of
+    `verifying` and `publishing`, for a flow whose items must stay
+    `verifying` (`landsItems` sets it); `verifyingItem` and `landedItem`
+    land an item's change on `main` and walk it to `verifying`, and `spent`
+    records a session's tokens for an item.
   - `internal/impl/impltest`: what the tests of `internal/impl`,
     `internal/review` and `internal/daemon` share. `Package{ID, Name}` is a
     fixture package built through afspec once per test process (`Needing`,
