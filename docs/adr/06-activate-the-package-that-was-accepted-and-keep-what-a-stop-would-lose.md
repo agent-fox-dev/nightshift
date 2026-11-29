@@ -88,6 +88,22 @@ Three rules follow from the second principle and are decided with these:
   no reply, in place of a second planner; the person's pending findings
   stay pending, since which of them it carried is not known.
 
+A fourth rule was decided after a revert first re-opened a plan:
+
+- **A revision is given the draft that was accepted.** The planner
+  revises a draft alone, and the branch of a plan that `Reopen` brought
+  back holds its package activated and implemented. Before it asks for
+  the planner's revision, the step of `revise` reads the package at the
+  branch's head; where it is anything but a draft, the package's
+  directory is made what it was at the accepted head, committed as
+  nightshift with the subject `chore: return package <name> to draft`
+  and pushed. Every other file of the branch stays as it is, and so does
+  the package on a branch at the accepted head, without the package, or
+  with a draft of it: a daemon that stopped after the push commits
+  nothing again. The implementation's progress, which the active
+  package recorded, goes with it, and the approval of the revision
+  activates the package anew.
+
 ## Consequences
 
 - A package that plans on top of planning reads `item.AbandonReason` in its
@@ -100,7 +116,9 @@ Three rules follow from the second principle and are decided with these:
   was pushed. An implementation's commits after the activation do not,
   as long as they leave the package's directory alone.
 - A re-opened plan the person sends back is revised by its planner, not
-  taken from the branch: an active package is no revision's result.
+  taken from the branch: an active package is no revision's result. The
+  planner is given the accepted draft, which nightshift commits back on
+  the branch in place of the active package.
 - The store holds, per plan, the history, the planner's session until the
   change is opened, the newest settled decision, and per item the fork of
   its clone; each was added as a migration of the component `plan`.
@@ -112,8 +130,9 @@ Three rules follow from the second principle and are decided with these:
   `TestDaemon_ActivatesAnApprovedPlanOnTheForkThatReplacedAnExpiredOne`
   (`internal/daemon/e2e_test.go`);
   `TestStepPlanning_ShowsALaterReviewEveryEarlierFindingWithItsReply`,
-  `TestStepPlanning_ShowsAReviewThePersonsFindingAfterThePlanWasSentBack`
-  and `TestStepPlanning_TakesARevisionTheBranchHoldsWithoutASecondPlanner`
+  `TestStepPlanning_ShowsAReviewThePersonsFindingAfterThePlanWasSentBack`,
+  `TestStepPlanning_TakesARevisionTheBranchHoldsWithoutASecondPlanner`
+  and `TestStepPlanning_GivesTheRevisionOfAReopenedPlanTheDraftThatWasApproved`
   (`internal/plan/review_test.go`);
   `TestStepAwaiting_CarriesOutTheAnswerOfADecisionThePlanDidNotRecord`,
   `TestRevise_LeavesNoOpenDecisionWhoseAnswerNothingTakes` and

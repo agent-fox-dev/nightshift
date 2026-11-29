@@ -44,10 +44,18 @@ const (
 	// activationSubject is how the subject of an activation's commit
 	// starts; the package's name follows.
 	activationSubject = "chore: activate package "
-	// authorName and authorEmail are who commits an activation.
+	// authorName and authorEmail are who commits an activation, and a
+	// package returned to its draft.
 	authorName  = "nightshift"
 	authorEmail = "nightshift@localhost"
 )
+
+// committer is the environment of a git commit nightshift makes in its
+// clone: the author and the committer are given there because under the
+// session helper a command has no other variables, and the clone's user
+// may have no git identity.
+var committer = []string{"GIT_AUTHOR_NAME=" + authorName, "GIT_AUTHOR_EMAIL=" + authorEmail,
+	"GIT_COMMITTER_NAME=" + authorName, "GIT_COMMITTER_EMAIL=" + authorEmail}
 
 // ActivateMain is nightshiftd run as "nightshiftd activate-package
 // <directory>", with args the arguments after the first: it moves the
@@ -181,12 +189,8 @@ func (s *Service) activateOnBranch(ctx context.Context, it item.Item, p Plan) (A
 		}
 		return act, fmt.Errorf("item %d: activating the package %s: %s exited %d%s", it.Number, act.Package, ActivateArg, res.ExitCode, last)
 	}
-	// The author and the committer are given in the environment: under the
-	// session helper a command has no other variables, and the clone's
-	// user may have no git identity.
 	commit := "git add -A -- " + dir + " && git commit -q -m " + command.Quote(activationSubject+act.Package)
-	if err := s.git(ctx, clone, commit, "", "GIT_AUTHOR_NAME="+authorName, "GIT_AUTHOR_EMAIL="+authorEmail,
-		"GIT_COMMITTER_NAME="+authorName, "GIT_COMMITTER_EMAIL="+authorEmail); err != nil {
+	if err := s.git(ctx, clone, commit, "", committer...); err != nil {
 		return act, fmt.Errorf("item %d: committing the activated package %s: %w", it.Number, act.Package, err)
 	}
 	err = s.hub.WithPushToken(ctx, rec.Fork, func(token string) error {

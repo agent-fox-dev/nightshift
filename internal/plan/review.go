@@ -7,15 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
+	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/spec/afspec"
 )
 
 var (
@@ -182,6 +186,9 @@ func (s *Service) revise(ctx context.Context, it item.Item, p Plan) error {
 		// known: they stay pending, and the next one is given them.
 		return s.planned(ctx, it, session.RunResult{}, left, func(p *Plan, _ *accepted) { s.replied(p, nil, nil) })
 	}
+	if err := s.redraft(ctx, it, p); err != nil {
+		return err
+	}
 	raw, err := json.Marshal(list)
 	if err != nil {
 		return err
@@ -202,6 +209,58 @@ func (s *Service) revise(ctx context.Context, it item.Item, p Plan) error {
 		return err
 	}
 	return s.planned(ctx, it, res, got, func(p *Plan, got *accepted) { s.replied(p, got.replies, carried) })
+}
+
+// redraftSubject is how the subject of the commit that returns a package
+// to its draft starts; the package's name follows.
+const redraftSubject = "chore: return package "
+
+// redraft returns the package of the plan p to the draft that was
+// accepted, where the item's branch holds it as anything but a draft: the
+// planner revises a draft alone, and the branch of a plan that was
+// re-opened holds its package activated, and implemented. The package's
+// directory is made what it was at the accepted head, committed as
+// nightshift and pushed to the branch; every other file of the branch
+// stays as it is (ADR 06). A branch at the accepted head, one without the
+// package and one with a draft of it are left alone, so a daemon that
+// stopped after the push finds a draft and commits nothing again.
+func (s *Service) redraft(ctx context.Context, it item.Item, p Plan) error {
+	head, err := s.changes.Head(ctx, it.Number)
+	if errors.Is(err, change.ErrNoBranch) || err == nil && head == p.Head {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	rec, err := s.changes.Get(ctx, it.Number)
+	if err != nil {
+		return err
+	}
+	dir, err := s.fork(ctx, rec, head)
+	if err != nil {
+		return fmt.Errorf("%s of %s: %w", rec.Branch, rec.Fork, err)
+	}
+	spec, err := afspec.LoadSpec(filepath.Join(dir, filepath.FromSlash(p.PackageDir)))
+	if err != nil || spec.Status == statusDraft {
+		return nil
+	}
+	clone, err := s.cloneAt(ctx, rec, head)
+	if err != nil {
+		return fmt.Errorf("%s of %s: %w", rec.Branch, rec.Fork, err)
+	}
+	name, quoted := path.Base(p.PackageDir), command.Quote(p.PackageDir)
+	line := "git rm -r -q --ignore-unmatch -- " + quoted + " && git checkout " + command.Quote(p.Head) + " -- " + quoted +
+		" && git commit -q -m " + command.Quote(redraftSubject+name+" to draft")
+	if err := s.git(ctx, clone, line, "", committer...); err != nil {
+		return fmt.Errorf("item %d: returning the package %s to its draft: %w", it.Number, name, err)
+	}
+	err = s.hub.WithPushToken(ctx, rec.Fork, func(token string) error {
+		return s.git(ctx, clone, "git push -q "+command.Quote(rec.GitURL)+" "+command.Quote("HEAD:refs/heads/"+rec.Branch), token)
+	})
+	if err != nil {
+		return fmt.Errorf("cannot push the package %s returned to its draft to %s of %s: %w", name, rec.Branch, rec.Fork, err)
+	}
+	return nil
 }
 
 // leftOnFork is the package a revision left on the item's branch without
