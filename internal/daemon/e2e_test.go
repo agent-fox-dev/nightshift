@@ -3751,3 +3751,113 @@ func TestDaemon_LandsTheVersionThePersonPushedToAnItemTheyTookOver(t *testing.T)
 		t.Errorf("the item's markers are %v, want none", obj["markers"])
 	}
 }
+
+// writesTheADR is the fake claude's script of a rule's session: it adds
+// docs/adr/02-never-cache-greetings.md holding its input file rule,
+// commits it, pushes the branch and writes the result file.
+const writesTheADR = `input=
+for w in $prompt; do case $w in */rule) input=$w;; esac; done
+mkdir -p docs/adr
+{ echo '# 2. Never cache greetings'; echo; cat "$input"; echo; } > docs/adr/02-never-cache-greetings.md
+git add docs/adr
+git commit -qm 'Add the rule'
+git push -q origin "HEAD:refs/heads/$(git rev-parse --abbrev-ref HEAD)"
+printf '{"file":"docs/adr/02-never-cache-greetings.md"}' > "$(dirname "$input")/result.json"
+echo '{"type":"result","is_error":false,"result":"done"}'`
+
+func TestDaemon_WritesARecordedAnswerAsARuleThatReachesOrigin(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newSessionFlow(t, 0, "")
+	before := f.repo.AddCommit(t, map[string]string{"docs/adr/01-first.md": "# 1. First\n"}, "Add the first ADR")
+	f.hub.UpdateWorkspace("demo", func(w *hubtest.Workspace) { w.LandsOnDefault = true })
+	f.claude.Script(t, writesTheADR)
+	r := f.startWith(t, daemon.Env{NoPlanSteps: true, NoImplSteps: true, NoLandSteps: true, RuleInterval: passInterval,
+		Wire: func(d *daemon.Daemon) {
+			if err := d.Inbox().RegisterKind(inbox.Kind{Name: "test", Options: []inbox.Option{{Key: "yes", Does: "goes on"}}}); err != nil {
+				t.Errorf("RegisterKind: %v", err)
+			}
+		}})
+	newItems(t, r, 1, nil)
+	it, err := r.d.Items().Get(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := r.d.Inbox().Open(ctx, inbox.OpenRequest{Kind: "test", Thread: it.Thread, Question: "Cache the greetings?", Recommended: "yes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strconv.FormatInt(d.ID, 10)
+
+	if code, _, stderr := r.nightshift("decide", id, "--option", "yes", "--comment", "Never cache greetings", "--record"); code != 0 {
+		t.Fatalf("decide --record exit code = %d (stderr %q)", code, stderr)
+	}
+	var rd inbox.Decision
+	eventually(t, r, "the rule decision", func() bool {
+		for _, o := range openDecisions(t, r) {
+			if o.Kind == "rule" {
+				rd = o
+				return true
+			}
+		}
+		return false
+	})
+	ruleID := strconv.FormatInt(rd.ID, 10)
+	code, shown, stderr := r.nightshift("decision", "show", ruleID)
+	if code != 0 {
+		t.Fatalf("decision show exit code = %d (stderr %q)", code, stderr)
+	}
+	for _, want := range []string{"rule", "Never cache greetings", "approve", "revise", "discard"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("decision show printed %q, want %q in it", shown, want)
+		}
+	}
+	if code, _, stderr := r.nightshift("decide", ruleID, "--option", "revise"); code == 0 || !strings.Contains(stderr, "comment") {
+		t.Errorf("decide --option revise without a comment = %d (stderr %q), want a refusal that asks for the comment", code, stderr)
+	}
+	if code, _, stderr := r.nightshift("decide", ruleID, "--option", "approve"); code != 0 {
+		t.Fatalf("decide approve exit code = %d (stderr %q)", code, stderr)
+	}
+
+	changes := f.hub.Changes("demo")
+	if len(changes) != 1 {
+		t.Fatalf("the hub holds the changes %+v of demo, want one", changes)
+	}
+	number := changes[0].Number
+	var landed string
+	eventually(t, r, "origin at the rule's landed commit", func() bool {
+		ch, _ := f.hub.Change("demo", number)
+		landed = ch.LandedSHA
+		return landed != "" && f.hub.OriginHead("demo") == landed
+	})
+	checks := f.hub.Checks("demo", number)
+	if len(checks) != 3 {
+		t.Errorf("the checks = %+v, want three", checks)
+	}
+	for _, c := range checks {
+		if c.Status != "passed" || c.Version != 1 || c.Summary != "rule approved by the owner" {
+			t.Errorf("the check %+v, want passed on version 1 with the summary rule approved by the owner", c)
+		}
+	}
+	diff := exec.Command("git", "diff", "--name-only", before, landed)
+	diff.Dir = f.repo.Dir()
+	if out, err := diff.Output(); err != nil || string(out) != "docs/adr/02-never-cache-greetings.md\n" {
+		t.Errorf("the files the landed commit changes = %q (%v), want the ADR alone", out, err)
+	}
+	thread := strconv.FormatInt(it.Thread, 10)
+	eventually(t, r, "the entries rule_landed and rule_published", func() bool {
+		return inOrder(threadLines(t, r, thread), []string{
+			fmt.Sprintf("rule_landed rule for decision %s landed as %s", id, landed),
+			fmt.Sprintf("rule_published rule for decision %s is on origin", id),
+		})
+	})
+	var scoped []hubtest.Session
+	for _, s := range f.hub.Sessions() {
+		if s.Archetype == "planner" && string(s.Metadata) == fmt.Sprintf(`{"scope":"rule-%s"}`, id) {
+			scoped = append(scoped, s)
+		}
+	}
+	if len(scoped) != 1 {
+		t.Errorf("the hub's sessions = %+v, want one planner of the scope rule-%s", f.hub.Sessions(), id)
+	}
+}

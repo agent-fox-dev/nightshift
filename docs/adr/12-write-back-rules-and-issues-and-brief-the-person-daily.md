@@ -51,6 +51,22 @@ read as drift from the package.
    lists, `Decisions` (`GET /api/v1/decisions`), `Decision` and a thread's
    open decisions, show such a decision as any other.
 
+3. **The sync before a rule's landing is handed to publishing under its
+   lock.** The package has the rule service sync through
+   `publish.Service.Sync(ctx, slug)`, but `Sync` expects its caller to
+   hold publishing's lock of the workspace, which only its own step and
+   tries hold and which is not exported: two syncs of one workspace
+   handled at once could count a failure twice or start the health
+   command of a tip twice. So the daemon gives the rule service a sync
+   that runs the landing's `SyncOrigin` and hands its result, or its
+   error, to `publish.Service.HandleSync`, which takes the lock and does
+   what `Sync` does with it: the health command for a `fast_forward`, a
+   held workspace for a `diverged` origin, the tries of a failed sync, and
+   nil only when a landing may go on (`internal/daemon/run.go`
+   `syncBeforeLanding`,
+   `TestDaemon_WritesARecordedAnswerAsARuleThatReachesOrigin`). `Sync`
+   itself is unchanged.
+
 ## Consequences
 
 - A rule whose commit landed while another item of its workspace is being

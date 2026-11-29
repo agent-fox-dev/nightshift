@@ -421,9 +421,7 @@ func TestPass_AbandonsTheChangeOfARuleThatFailsTwiceAfterARevise(t *testing.T) {
 	f.sched.Then(f.writes(t, map[string]string{"docs/decisions/never-cache.md": "Never cache.\n"}))
 	f.passUntil(t, "the rule is proposed", func() bool { return f.rule(t, d.ID).State == rule.StateProposed })
 	number := f.rule(t, d.ID).Change
-	if err := f.svc.Revised(ctx, d.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.answerRule(t, f.rule(t, d.ID).RuleDecision, rule.OptionRevise, "shorter")
 	f.sched.Then(ends(session.Failed, "stalled"))
 	f.sched.Then(ends(session.Failed, "no result"))
 

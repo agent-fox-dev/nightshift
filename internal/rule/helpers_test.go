@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,11 +15,13 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/rule"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
+	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
 // syncBuffer is the log the service writes to while the test reads it.
@@ -58,11 +61,92 @@ func (s *fakeScopes) keys() []string {
 	return slices.Clone(s.removed)
 }
 
+// outside stands for what the rule service is given of the packages that
+// land, verify and publish: the workspaces' states and pause flags, the
+// sync before a landing, the health command on a landed commit and the
+// push to origin, each recording its calls. The land is the real one over
+// the fake hub unless a test replaces it. With nothing set, demo is green
+// and unpaused, and the sync, the health command and the push pass.
+type outside struct {
+	mu        sync.Mutex
+	states    map[string]workspace.State
+	paused    map[string]bool
+	syncErr   error
+	verifyErr error
+	pushErr   error
+	real      func(context.Context, land.Request) (land.Outcome, error)
+	land      func(context.Context, land.Request) (land.Outcome, error)
+	syncs     []string
+	handOvers []string
+}
+
+func (o *outside) Get(_ context.Context, slug string) (workspace.Workspace, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	state, ok := o.states[slug]
+	if !ok {
+		state = workspace.Green
+	}
+	return workspace.Workspace{Slug: slug, State: state}, nil
+}
+
+func (o *outside) WorkspacePaused(slug string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.paused[slug]
+}
+
+func (o *outside) Sync(_ context.Context, slug string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.syncs = append(o.syncs, slug)
+	return o.syncErr
+}
+
+func (o *outside) Land(ctx context.Context, req land.Request) (land.Outcome, error) {
+	o.mu.Lock()
+	fn := o.land
+	if fn == nil {
+		fn = o.real
+	}
+	o.mu.Unlock()
+	return fn(ctx, req)
+}
+
+func (o *outside) VerifyTip(_ context.Context, slug, commit string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.handOvers = append(o.handOvers, "verify "+slug+" "+commit)
+	return o.verifyErr
+}
+
+func (o *outside) PushTip(_ context.Context, slug string) (bool, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.handOvers = append(o.handOvers, "push "+slug)
+	return o.pushErr == nil, o.pushErr
+}
+
+// set changes what o answers under its lock.
+func (o *outside) set(fn func(o *outside)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	fn(o)
+}
+
+// calls is the calls of the health command and the push, in order.
+func (o *outside) calls() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.handOvers)
+}
+
 // fixture is a rule service over a store file it can open again, a real
 // inbox with the decision kind test (yes goes on, no needs a comment), the
 // fake hub holding demo with its repository, the stub scheduler, whose
-// scripted sessions stand for the rules' sessions, and a recorder of the
-// scopes removed.
+// scripted sessions stand for the rules' sessions, a recorder of the
+// scopes removed, and the stand-ins of what lands, verifies and publishes
+// a rule, with the real land of package 07 over the fake hub.
 type fixture struct {
 	hub    *hubtest.Hub
 	client *hub.Client
@@ -73,6 +157,7 @@ type fixture struct {
 	inbox  *inbox.Inbox
 	sched  *impltest.Scheduler
 	scopes *fakeScopes
+	out    *outside
 	logged *syncBuffer
 	svc    *rule.Service
 }
@@ -83,8 +168,9 @@ func newFixture(t *testing.T) *fixture {
 	worker, approver := h.GoodTokens()
 	f := &fixture{
 		hub: h, client: hub.New(h.URL(), worker, approver), repo: h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"}),
-		path: storetest.Path(t), sched: &impltest.Scheduler{}, scopes: &fakeScopes{},
+		path: storetest.Path(t), sched: &impltest.Scheduler{}, scopes: &fakeScopes{}, out: &outside{},
 	}
+	f.out.real = land.New(land.Config{Hub: f.client}).LandChange
 	f.open(t)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -117,6 +203,8 @@ func (f *fixture) open(t *testing.T) {
 	f.logged = &syncBuffer{}
 	f.svc = rule.New(rule.Config{
 		Store: st, Log: log, Inbox: f.inbox, Hub: f.client, Sessions: f.sched, Scopes: f.scopes, Logger: f.logged,
+		Workspaces: f.out, Paused: f.out.WorkspacePaused,
+		Sync: f.out.Sync, Land: f.out.Land, Verify: f.out.VerifyTip, Push: f.out.PushTip,
 	})
 	if err := f.svc.RegisterDecision(); err != nil {
 		t.Fatalf("RegisterDecision: %v", err)
@@ -267,4 +355,85 @@ func (f *fixture) passUntil(t *testing.T, what string, cond func() bool) {
 		}
 	}
 	t.Fatalf("ten passes did not reach %s", what)
+}
+
+// proposed is a recorded decision of demo, whose rule's session wrote an
+// ADR, with the rule decision it is proposed with and the number of its
+// change.
+func (f *fixture) proposed(t *testing.T) (d, rd inbox.Decision, number int64) {
+	t.Helper()
+	f.repo.AddCommit(t, map[string]string{"docs/adr/01-x.md": "# 1. X\n"}, "Set the repository up")
+	d = f.recorded(t)
+	f.sched.Then(f.writes(t, map[string]string{"docs/adr/02-never-cache.md": "# 2. Never cache\n\nThe greeting is never cached.\n"}))
+	f.passUntil(t, "the rule is proposed", func() bool { return f.rule(t, d.ID).State == rule.StateProposed })
+	open := f.ruleDecisions(t)
+	if len(open) != 1 {
+		t.Fatalf("rule decisions = %+v, want one", open)
+	}
+	return d, open[0], f.rule(t, d.ID).Change
+}
+
+// answerRule answers the rule decision id with option and comment.
+func (f *fixture) answerRule(t *testing.T, id int64, option, comment string) inbox.Decision {
+	t.Helper()
+	d, err := f.inbox.Answer(context.Background(), id, inbox.Answer{Option: option, Comment: comment})
+	if err != nil {
+		t.Fatalf("answering %s: %v", option, err)
+	}
+	return d
+}
+
+// lastEntry is the last entry of the thread th.
+func (f *fixture) lastEntry(t *testing.T, th int64) inbox.Entry {
+	t.Helper()
+	entries, err := f.inbox.Entries(context.Background(), th)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) == 0 {
+		t.Fatalf("thread %d has no entry", th)
+	}
+	return entries[len(entries)-1]
+}
+
+// entriesOf is the entries of kind in the thread th.
+func (f *fixture) entriesOf(t *testing.T, th int64, kind string) []inbox.Entry {
+	t.Helper()
+	entries, err := f.inbox.Entries(context.Background(), th)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []inbox.Entry
+	for _, e := range entries {
+		if e.Kind == kind {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// openDecisions is every open decision of the inbox.
+func (f *fixture) openDecisions(t *testing.T) []inbox.Decision {
+	t.Helper()
+	page, err := f.inbox.Decisions(context.Background(), inbox.DecisionQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return page.Decisions
+}
+
+// landing is the requests of the checks and the land of the change
+// number, in order: "check <name>" and "land".
+func (f *fixture) landing(number int64) []string {
+	prefix := fmt.Sprintf("/api/v1/workspaces/demo/changes/%d/", number)
+	var out []string
+	for _, req := range f.hub.Requests() {
+		switch {
+		case req.Method == "PUT" && strings.HasPrefix(req.Path, prefix+"checks/"):
+			out = append(out, "check "+strings.TrimPrefix(req.Path, prefix+"checks/"))
+		case req.Method == "POST" && req.Path == prefix+"land":
+			out = append(out, "land")
+		}
+	}
+	return out
 }

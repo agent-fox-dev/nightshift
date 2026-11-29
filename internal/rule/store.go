@@ -39,5 +39,13 @@ func init() {
 			handed_over INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL
 		)`,
+		// The comment of the person's last revise, which the rule's next
+		// session is given; the version of the change the three checks
+		// were reported on, 0 for none; and the text of the entry
+		// rule_failed of a land the hub refused, stored before the change
+		// is abandoned, empty for none.
+		`ALTER TABLE rules ADD COLUMN revision TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE rules ADD COLUMN reported_version INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE rules ADD COLUMN refusal TEXT NOT NULL DEFAULT ''`,
 	)
 }

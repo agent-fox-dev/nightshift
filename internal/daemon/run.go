@@ -403,14 +403,29 @@ func (d *Daemon) wireWork(st *store.Store, log *event.Log) error {
 
 // wireRules builds the service that writes a recorded answer into its
 // workspace's repository as a rule, through sessions of no item the
-// scheduler runs, and declares the rule decision. It is there with or
+// scheduler runs, and lands, verifies and publishes an approved rule with
+// the landing, the health command and the push of the items, and
+// declares the rule decision with its handlers. It is there with or
 // without the steps: a recorded answer is kept whatever runs the items.
 func (d *Daemon) wireRules(st *store.Store, log *event.Log) error {
 	d.rules = rule.New(rule.Config{
 		Store: st, Log: log, Inbox: d.inbox, Hub: d.hub, Sessions: d.sched, Scopes: d.sessions,
+		Workspaces: d.workspaces, Paused: d.sched.WorkspacePaused,
+		Sync: d.syncBeforeLanding, Land: d.land.LandChange, Verify: d.health.VerifyTip, Push: d.publish.PushTip,
 		Interval: d.env.RuleInterval, Clock: d.clock(), Logger: d.stderr,
 	})
 	return d.rules.RegisterDecision()
+}
+
+// syncBeforeLanding syncs the workspace slug from origin, as the landing
+// of an item does before it lands, and hands the result to publishing
+// under its lock of the workspace, which does what the result starts and
+// returns nil only when a landing may go on. publish.Service.Sync expects
+// its caller to hold that lock, which the rules do not (ADR 12).
+func (d *Daemon) syncBeforeLanding(ctx context.Context, slug string) error {
+	res, err := d.land.SyncOrigin(ctx, slug)
+	res.Workspace, res.Err = slug, err
+	return d.publish.HandleSync(ctx, res)
 }
 
 // wirePlanning builds the services that give an item its fork, its change

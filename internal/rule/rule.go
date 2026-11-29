@@ -18,9 +18,11 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
+	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
 // KindRule is the kind of the decision that asks the person to approve a
@@ -79,6 +81,13 @@ type Hub interface {
 	OpenChange(ctx context.Context, slug string, n hub.NewChange) (hub.Change, error)
 	Change(ctx context.Context, slug string, number int64, include ...string) (hub.Change, error)
 	AbandonChange(ctx context.Context, slug string, number int64, reason string) (hub.Change, error)
+	ReportCheck(ctx context.Context, slug string, number int64, name, status string, version int, summary string) error
+}
+
+// Workspaces gives a registered workspace's state; *workspace.Service is
+// one.
+type Workspaces interface {
+	Get(ctx context.Context, slug string) (workspace.Workspace, error)
 }
 
 // Config is what New builds the service over.
@@ -89,6 +98,21 @@ type Config struct {
 	Hub      Hub
 	Sessions Sessions
 	Scopes   Scopes
+	// Workspaces gives the state of a rule's workspace, and Paused
+	// whether its pause flag is set: an approved rule lands only in a
+	// green workspace that is not paused.
+	Workspaces Workspaces
+	Paused     func(slug string) bool
+	// Sync syncs the workspace from origin before a rule's landing and
+	// does what its result starts, returning nil only when a landing may
+	// go on; Land asks the hub to land a version of a change and returns
+	// its outcome; Verify runs the workspace's health command on a commit
+	// no item is to blame for; Push pushes the workspace's default branch
+	// to origin once and reports whether origin has it.
+	Sync   func(ctx context.Context, slug string) error
+	Land   func(ctx context.Context, req land.Request) (land.Outcome, error)
+	Verify func(ctx context.Context, slug, commit string) error
+	Push   func(ctx context.Context, slug string) (bool, error)
 	// Interval is how often Run passes over the rules when nothing woke
 	// it; zero is DefaultInterval.
 	Interval time.Duration
@@ -112,6 +136,9 @@ type Rule struct {
 	Option   string
 	Comment  string
 	State    string
+	// Revision is the comment of the person's last revise of the rule's
+	// text, which its next session is given; empty for none.
+	Revision string
 	// Target is where the rule is written, empty until it is chosen.
 	Target string
 	// Fork is the slug of the rule's fork, empty until it is created.
@@ -139,6 +166,11 @@ type Rule struct {
 	// checking is whether the branch of a completed session awaits its
 	// check.
 	checking bool
+	// reported is the version of the change the three checks were
+	// reported on, 0 for none, and refusal the text of the entry
+	// rule_failed of a land the hub refused, empty for none.
+	reported int
+	refusal  string
 }
 
 // key is the key of the rule's scope and the name of its fork.
@@ -182,6 +214,9 @@ func New(c Config) *Service {
 	if c.Logger == nil {
 		c.Logger = io.Discard
 	}
+	if c.Paused == nil {
+		c.Paused = func(string) bool { return false }
+	}
 	s := &Service{c: c, db: c.Store.DB(), cursor: c.Log.Newest(), wake: make(chan struct{}, 1), busy: map[int64]bool{}}
 	s.sub = c.Log.SubscribeNow()
 	return s
@@ -191,11 +226,18 @@ func New(c Config) *Service {
 // revises or discards a rule's text. It is detached: a rule decision in an
 // item's thread holds nothing of the item (ADR 12).
 func (s *Service) RegisterDecision() error {
-	return s.c.Inbox.RegisterKind(inbox.Kind{Name: KindRule, Detached: true, Options: []inbox.Option{
+	err := s.c.Inbox.RegisterKind(inbox.Kind{Name: KindRule, Detached: true, Options: []inbox.Option{
 		{Key: OptionApprove, Does: "lands the rule's change"},
 		{Key: OptionRevise, Does: "has the rule written again with the comment", CommentRequired: true},
 		{Key: OptionDiscard, Does: "abandons the rule's change"},
 	}})
+	if err != nil {
+		return err
+	}
+	for _, option := range []string{OptionApprove, OptionRevise, OptionDiscard} {
+		s.c.Inbox.OnAnswer(KindRule, option, s.HandleAnswer)
+	}
+	return nil
 }
 
 // Start stores a rule for every answered decision whose answer asks to be
@@ -381,17 +423,34 @@ func (s *Service) release(id int64) {
 }
 
 // handle does what the state of the rule of the decision id, read anew,
-// asks for.
+// asks for: a rule in writing gets its session, a proposed one its
+// decision or what the person's answer to it says, an approved one its
+// landing and a landed one the health command and the push (land.go).
 func (s *Service) handle(ctx context.Context, id int64) error {
-	r, err := s.get(ctx, id)
-	if err != nil {
-		return err
-	}
-	switch {
-	case r.State == StateWriting:
-		return s.write(ctx, r)
-	case r.State == StateProposed && r.RuleDecision == 0:
-		return s.ask(ctx, r)
+	for ctx.Err() == nil {
+		r, err := s.get(ctx, id)
+		if err != nil {
+			return err
+		}
+		switch {
+		case r.State == StateWriting:
+			return s.write(ctx, r)
+		case r.State == StateProposed && r.RuleDecision == 0:
+			return s.ask(ctx, r)
+		case r.State == StateProposed:
+			// An answer the inbox has not handed over yet is carried out
+			// here, and the rule's next state handled at once.
+			moved, err := s.decided(ctx, r)
+			if err != nil || !moved {
+				return err
+			}
+		case r.State == StateApproved:
+			return s.land(ctx, r)
+		case r.State == StateLanded:
+			return s.handOver(ctx, r)
+		default:
+			return nil
+		}
 	}
 	return nil
 }
@@ -403,7 +462,8 @@ func (s *Service) Rules(ctx context.Context) ([]Rule, error) {
 
 // ruleColumns are the columns scanRule reads, in order.
 const ruleColumns = `decision, kind, workspace, thread, question, answer, comment, state, target, fork, discarded,
-	change_number, change_version, failures, checking, file, text, rule_decision, landed_sha, handed_over`
+	change_number, change_version, failures, checking, file, text, rule_decision, landed_sha, handed_over,
+	revision, reported_version, refusal`
 
 // list is the rules where selects, by the decision's id.
 func (s *Service) list(ctx context.Context, where string, args ...any) ([]Rule, error) {
@@ -440,7 +500,7 @@ func scanRule(row scanner) (Rule, error) {
 	var failures string
 	if err := row.Scan(&r.Decision, &r.Kind, &r.Workspace, &r.Thread, &r.Question, &r.Option, &r.Comment, &r.State,
 		&r.Target, &r.Fork, &r.Discarded, &r.Change, &r.Version, &failures, &r.checking, &r.File, &r.Text,
-		&r.RuleDecision, &r.LandedSHA, &r.HandedOver); err != nil {
+		&r.RuleDecision, &r.LandedSHA, &r.HandedOver, &r.Revision, &r.reported, &r.refusal); err != nil {
 		return Rule{}, err
 	}
 	if err := json.Unmarshal([]byte(failures), &r.Failures); err != nil {

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
@@ -159,15 +158,22 @@ type ruleInput struct {
 	Target   string `json:"target"`
 }
 
-// request is the session that writes the rule r on its next branch. What
-// the person wrote is in the input file, never in the prompt (ADR 07).
+// request is the session that writes the rule r on its next branch, or
+// rewrites it on the branch of its change with the comment of the
+// person's revise. What the person wrote is in the input files, never in
+// the prompt (ADR 07).
 func (s *Service) request(r Rule) sched.Request {
 	input, _ := json.Marshal(ruleInput{Decision: r.Decision, Kind: r.Kind, Question: r.Question, Answer: r.Option,
 		Comment: r.Comment, Target: r.Target})
+	inputs := map[string]string{"rule": string(input)}
+	revised := r.Revision != ""
+	if revised {
+		inputs["comment"] = r.Revision
+	}
 	return sched.Request{Spec: session.Spec{
 		Role: session.RolePlanner, Step: "rule", Fork: r.Fork, Branch: r.branch(),
 		Scope:  session.Scope{Workspace: r.Workspace, Thread: r.Thread, Key: r.key()},
-		Prompt: prompt(r.Target, r.branch()), Inputs: map[string]string{"rule": string(input)},
+		Prompt: prompt(r.Target, r.branch(), revised), Inputs: inputs,
 	}}
 }
 
@@ -180,12 +186,22 @@ var where = map[string]string{
 	TargetDecisions: "Add exactly one new file under " + decisionsDir + "/, named for the rule.",
 }
 
-// prompt is the prompt of a rule's session for target, on branch.
-func prompt(target, branch string) string {
+// revise is what the prompt of a session that rewrites a rule adds.
+const revise = "This branch holds the rule as it was written before, and the file {input:comment} holds the " +
+	"person's comment on it. Rewrite that rule as the comment asks, in the file it is in, so that the branch " +
+	"still does no more than this: "
+
+// prompt is the prompt of a rule's session for target, on branch; a
+// revised one names the person's comment.
+func prompt(target, branch string, revised bool) string {
+	again := ""
+	if revised {
+		again = revise
+	}
 	return "You write one rule into this repository, and nothing else.\n\n" +
 		"The file {input:rule} holds, as JSON, a decision the person answered and asked to keep: its question, " +
 		"the answer, the person's comment and the target. Write the answer, with the reasons the comment gives, " +
-		"as a rule a later session reads and follows.\n\n" +
+		"as a rule a later session reads and follows.\n\n" + again +
 		where[target] + " Change no other file.\n\n" +
 		"Commit the change and push it to origin with git push origin HEAD:refs/heads/" + branch + ". " +
 		`Then write the JSON object {"file": "<the path of the file you wrote>"} to {result}.`
@@ -304,33 +320,11 @@ func (s *Service) failed(ctx context.Context, r Rule, reason string) error {
 // change the hub could not be asked to abandon leaves the rule for the
 // next pass.
 func (s *Service) fail(ctx context.Context, r Rule) error {
-	if r.Change != 0 {
-		_, err := s.c.Hub.AbandonChange(ctx, r.Workspace, r.Change, "the rule could not be written")
-		var he *hub.Error
-		if err != nil && !(errors.As(err, &he) && he.Status == http.StatusConflict && he.Named("change_closed")) {
-			return err
-		}
+	if err := s.abandon(ctx, r, "the rule could not be written"); err != nil {
+		return err
 	}
 	text := fmt.Sprintf("rule for decision %d not written: %s", r.Decision, strings.Join(r.Failures, "; "))
-	err := s.c.Log.Tx(ctx, func(tx *event.Tx) error {
-		res, err := tx.ExecContext(tx.Context(), `UPDATE rules SET state = ? WHERE decision = ? AND state = ?`,
-			StateFailed, r.Decision, StateWriting)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n == 0 {
-			return err
-		}
-		_, err = s.c.Inbox.AppendTx(tx, r.Thread, inbox.Entry{Kind: "rule_failed", Text: text, Unread: true})
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	if err := s.c.Scopes.RemoveScope(ctx, r.key()); err != nil {
-		fmt.Fprintf(s.c.Logger, "rule of decision %d: removing its directory: %v\n", r.Decision, err)
-	}
-	return nil
+	return s.finish(ctx, r, StateWriting, StateFailed, inbox.Entry{Kind: "rule_failed", Text: text, Unread: true})
 }
 
 // propose opens the change of the rule r's branch, where the rule has
