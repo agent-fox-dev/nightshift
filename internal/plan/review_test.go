@@ -12,6 +12,7 @@ import (
 
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
+	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 )
 
@@ -584,5 +585,81 @@ func TestStepPlanning_TakesARevisionTheBranchHoldsWithoutASecondPlanner(t *testi
 			}
 			f.wantKept(t, n, head, files)
 		})
+	}
+}
+
+func TestStepPlanning_GivesTheRevisionOfAReopenedPlanTheDraftThatWasApproved(t *testing.T) {
+	t.Parallel()
+	runner, _ := recordingRunner(t)
+	f := newFixture(t, activating(t, runner))
+	ctx := context.Background()
+	it, accepted := f.awaiting(t, pkgGreeting)
+	n := it.Number
+	f.approve(t, n)
+	if got := f.toRest(t, n); got.State != item.StateReady {
+		t.Fatalf("the item is %s after the approval, want ready", got.State)
+	}
+	// The package was implemented on the branch, landed and reverted: the
+	// branch holds it active, and code beside it.
+	implemented := f.push(t, n, map[string]string{"greet.go": "package greet\n"})
+	f.walk(t, n, toVerifying...)
+	if err := f.svc.Reopen(ctx, n, "reverted after failed health command", []plan.Evidence{{Label: "health command output", Text: "FAIL greet_test"}}); err != nil {
+		t.Fatalf("Reopen = %v, want nil", err)
+	}
+	f.toRest(t, n)
+	f.answer(t, f.open(t, n)[0], "revise", "Keep the old greeting")
+	if err := f.await(t, n); err != nil {
+		t.Fatalf("StepAwaiting carrying out revise = %v, want nil", err)
+	}
+
+	// The first revision is interrupted, and the daemon asks for it again:
+	// each finds the package a draft, holding the text that was approved.
+	var given []string
+	planner := func() (session.RunResult, error) {
+		head := f.hub.Ref(forkOf(n), branchOf(n))
+		given = append(given, f.packageAt(t, n, head).Status)
+		if diff := f.forkGit(t, n, "diff", "--name-only", accepted, head, "--", greetingDir); diff != "" {
+			t.Errorf("the package the planner is given differs from the accepted one in %q, want the text that was approved", diff)
+		}
+		return session.RunResult{Outcome: session.Interrupted}, nil
+	}
+	f.sessions.then(func(sched.Request) (session.RunResult, error) { return planner() })
+	f.sessions.then(func(sched.Request) (session.RunResult, error) { return planner() })
+	revised := plannerPackage(t, pkgRevised)
+	pushed := f.thenRevision(t, n, revised, reply("p1", "changed", "kept"))
+	revisions := len(f.sessions.asked())
+
+	f.steps(t, n, 1)
+	f.steps(t, n, 1)
+	if got := by(f.sessions.asked()[revisions:], session.RolePlanner); len(got) != 2 ||
+		!strings.HasPrefix(got[0].Prompt, "/af-spec "+greetingDir+" --unattended --findings ") {
+		t.Fatalf("the steps asked for the planner sessions %+v, want two revisions of %s", got, greetingDir)
+	}
+	if !slices.Equal(given, []string{"draft", "draft"}) {
+		t.Fatalf("the revisions were given the package with the statuses %q, want a draft each time", given)
+	}
+	head := f.hub.Ref(forkOf(n), branchOf(n))
+	if got := f.forkGit(t, n, "log", "--format=%s|%an <%ae>", implemented+".."+head); got != "chore: return package 05_greeting to draft|nightshift <nightshift@localhost>" {
+		t.Errorf("the branch holds the commits %q since the implementation, want one by nightshift that returns the package to draft", got)
+	}
+	if names := f.forkGit(t, n, "diff", "--name-only", implemented, head); names == "" || slices.ContainsFunc(strings.Fields(names), func(name string) bool {
+		return !strings.HasPrefix(name, greetingDir+"/")
+	}) {
+		t.Errorf("returning the package to draft changed %q, want files of the package's directory alone", names)
+	}
+
+	// The revision is taken, reviewed and approved, and its package is
+	// activated as a first one is.
+	f.steps(t, n, 1)
+	if p := f.stored(t, n); p.Phase != plan.PhaseReview || p.Head != *pushed {
+		t.Fatalf("the plan after the revision is %+v, want it in review at the revision's commit %s", p, *pushed)
+	}
+	f.before(t, f.get(t, n))
+	f.approve(t, n)
+	if got := f.toRest(t, n); got.State != item.StateReady {
+		t.Fatalf("the item is %s after the revised plan was approved, want ready", got.State)
+	}
+	if spec := f.packageAt(t, n, f.hub.Ref(forkOf(n), branchOf(n))); spec.Status != "active" {
+		t.Errorf("the revised package has the status %q after its approval, want active", spec.Status)
 	}
 }

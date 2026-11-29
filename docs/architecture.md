@@ -305,7 +305,7 @@ the item its package number and acts on the plan's phase:
 |---|---|
 | `draft` | takes a package the item's branch already holds under its number, or asks for the planner: role `planner`, step name `plan`, the branch `item-<N>`, the input `text` (the item's text; for an issue `# <title>`, the body, and each comment under `## Comment by <author>`), the prompt `/af-spec {input:text} --unattended --number <NN> --no-activate --result {result}`, with ` --defect` for a defect |
 | `review` | asks for the reviewer: role `reviewer`, step name `plan_review`, the accepted head as the commit; its prompt holds the item's text, the package's directory, the verdict object and every finding since the rounds were last counted from zero, with its id, its text and the planner's reply or `no reply` |
-| `revise` | takes a draft of the package that the branch holds beyond the accepted head and that differs from the kept text, as the result of a revision that was not stored, with no reply; otherwise asks for the planner again with the input `findings` and the prompt `/af-spec <package directory> --unattended --findings {input:findings} --no-activate --result {result}` |
+| `revise` | takes a draft of the package that the branch holds beyond the accepted head and that differs from the kept text, as the result of a revision that was not stored, with no reply; otherwise asks for the planner again with the input `findings` and the prompt `/af-spec <package directory> --unattended --findings {input:findings} --no-activate --result {result}`, after it returned a package the branch holds as anything but a draft (a re-opened plan's, activated and implemented) to the accepted text: the package's directory as it was at the accepted head, committed as `chore: return package <name> to draft` by nightshift and pushed, every other file of the branch left as it is |
 | `ended` | moves the item to `awaiting_approval` (`plan ready for approval`) when its plan needs an approval or the reviewer objected to the end; otherwise activates the package, writes `plan approved at creation: <change URL>` and moves it to `ready` (`plan approved at creation`) with no decision |
 
 A session that failed, was interrupted or was not started leaves the plan
@@ -442,7 +442,10 @@ opened that shows the first one's evidence, from the kept text, followed by
 `extra`, with `revise` recommended, also for a plan that needed no
 approval. `ErrNotFound` for an item with no kept package; the item
 service's error for a state that does not allow the move, with the plan
-unchanged.
+unchanged. A `revise` of the re-opened plan is revised by its planner from
+the draft that was approved, which the step of `revise` puts back on the
+branch first; the approval of the revision activates it as a first
+package is.
 
 **The fork and the change** (`internal/change`). `EnsureFork` creates the
 task fork `i<N>` of the workspace (slug `<workspace>--i<N>`) with
