@@ -5,6 +5,7 @@ import (
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
 )
 
 // SetEvaluation makes s call fn in place of its evaluation of a version of
@@ -16,8 +17,19 @@ func SetEvaluation(s *Service, fn func(ctx context.Context, n int64, ch hub.Chan
 }
 
 // SetGate makes s call fn in place of its gate of a version of an item's
-// change.
-func SetGate(s *Service, fn func(ctx context.Context, n int64, ch hub.Change) error) { s.gate = fn }
+// change, and returns what it called before.
+func SetGate(s *Service, fn func(ctx context.Context, n int64, ch hub.Change) error) func(context.Context, int64, hub.Change) error {
+	before := s.gate
+	s.gate = fn
+	return before
+}
+
+// CarryOut calls the handler s registered with the inbox for the kind and
+// the answer of the decision d, as the inbox does when it carries the
+// answer out.
+func CarryOut(ctx context.Context, s *Service, d inbox.Decision) error {
+	return s.answered(d.Kind, d.Answer.Option)(ctx, d)
+}
 
 // SetReport makes s call fn in place of sending the check reports of an
 // item the hub has not taken.
@@ -43,17 +55,28 @@ func StoreGate(ctx context.Context, s *Service, n int64, ch hub.Change, passed b
 // one the hub has not taken.
 func AddReport(ctx context.Context, s *Service, n int64, ch hub.Change, name, status string) error {
 	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO impl_checks (item, change_number, version, name, status) VALUES (?, ?, ?, ?, ?)`,
-			n, ch.Number, ch.Version, name, status)
-		return err
+		return storeReport(ctx, tx, n, Report{Change: ch.Number, Version: ch.Version, Name: name, Status: status})
 	})
 }
 
 // SettleReports notes every check report of the item n as taken by the
 // hub and followed.
 func SettleReports(ctx context.Context, s *Service, n int64) error {
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE impl_checks SET taken = 1, followed = 1 WHERE item = ?`, n)
+	it, err := s.items.Get(ctx, n)
+	if err != nil {
 		return err
-	})
+	}
+	pending, err := s.reports(ctx, n)
+	if err != nil {
+		return err
+	}
+	for _, p := range pending {
+		if err := s.reportTaken(ctx, n, it.Thread, p.Report); err != nil {
+			return err
+		}
+		if err := s.reportFollowed(ctx, n, p.Report); err != nil {
+			return err
+		}
+	}
+	return nil
 }

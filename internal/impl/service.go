@@ -1,7 +1,9 @@
 // Package impl takes a work item from ready to a gated version of its
 // change: it holds a ready item back while a package it depends on is not
 // finished, starts its implementer in the item's task fork, and reads
-// what the session did from the hub, not from the session's account.
+// what the session did from the hub, not from the session's account. It
+// evaluates every version of the change against the hub's policy, runs
+// the package's gate on it and reports the verdict to the hub as a check.
 package impl
 
 import (
@@ -13,7 +15,9 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
+	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/gate"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
@@ -31,6 +35,15 @@ type Scheduler interface {
 	RegisterStep(state string, fn sched.StepFunc)
 	RegisterGuard(name string, g sched.Guard)
 	Wake()
+	// RecordFailure and OpenSessionFailed count a failure of an item's
+	// step that no session of it showed, and take two in a row to the
+	// person.
+	RecordFailure(ctx context.Context, n int64, step, reason, streamPath string) error
+	OpenSessionFailed(ctx context.Context, n int64, step string, failures []sched.Failure) (inbox.Decision, error)
+	// Paused and OnResume say whether an item is held, and when it is let
+	// go again.
+	Paused(n int64) bool
+	OnResume(fn func(ctx context.Context, it item.Item) error)
 }
 
 // Plans is what the service reads of the items' plans: the package text
@@ -50,6 +63,15 @@ type Config struct {
 	Plans   Plans
 	// Sessions runs the sessions the steps ask for.
 	Sessions Scheduler
+	// Runner runs git and the gate as the session user, and ReadFile reads
+	// a file that user wrote.
+	Runner   *command.Runner
+	ReadFile func(ctx context.Context, path string) ([]byte, error)
+	// SessionsDir is the directory of the session user's files; the clone
+	// an item's gate runs in is items/<N>/gate under it.
+	SessionsDir string
+	// GateTimeout is how long each command of a package's gate may run.
+	GateTimeout time.Duration
 	// Clock gives the time by which the default branch's packages are read
 	// again; nil means time.Now.
 	Clock func() time.Time
@@ -68,6 +90,10 @@ type Service struct {
 	changes  *change.Service
 	plans    Plans
 	sessions Scheduler
+	runner   *command.Runner
+	readFile func(ctx context.Context, path string) ([]byte, error)
+	dir      string
+	timeout  time.Duration
 	clock    func() time.Time
 	logger   io.Writer
 
@@ -95,6 +121,18 @@ type Service struct {
 	// likewise.
 	report func(ctx context.Context, n int64) error
 
+	// registered guards handlers and followers: the handlers of the
+	// answers registered through OnAnswer, by kind and option, and what
+	// follows a check's report once the hub took it, by the check's name.
+	registered sync.Mutex
+	handlers   map[answerKey]inbox.Handler
+	followers  map[string]Follower
+
+	// sending makes the check reports be sent one at a time, and blocking
+	// the blocked decisions be opened one at a time.
+	sending  sync.Mutex
+	blocking sync.Mutex
+
 	// guard makes the dependency guard's reads of the hub run one at a
 	// time and guards branches.
 	guard    sync.Mutex
@@ -106,10 +144,13 @@ func New(c Config) *Service {
 	s := &Service{
 		db: c.Store.DB(), log: c.Log, hub: c.Hub, items: c.Items, inbox: c.Inbox, changes: c.Changes,
 		plans: c.Plans, sessions: c.Sessions, clock: c.Clock, logger: c.Logger,
+		runner: c.Runner, readFile: c.ReadFile, dir: c.SessionsDir, timeout: c.GateTimeout,
 		cursor: c.Log.Newest(), branches: map[string]*branchState{},
+		handlers: map[answerKey]inbox.Handler{}, followers: map[string]Follower{},
 	}
 	s.sub = c.Log.SubscribeNow()
 	s.evaluate, s.gate, s.report = s.evaluation, s.gating, s.reporting
+	s.followers[gate.CheckName] = s.gateReported
 	if s.clock == nil {
 		s.clock = time.Now
 	}

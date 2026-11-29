@@ -24,6 +24,7 @@ const (
 	RouteAbandonChange = "POST /api/v1/workspaces/{slug}/changes/{number}/abandon"
 	RouteChange        = "GET /api/v1/workspaces/{slug}/changes/{number}"
 	RouteSetChange     = "PATCH /api/v1/workspaces/{slug}/changes/{number}"
+	RouteReportCheck   = "PUT /api/v1/workspaces/{slug}/changes/{number}/checks/{name}"
 )
 
 // ChangeSource is the branch a change lands, in a task fork of the
@@ -432,6 +433,9 @@ type changeDetails struct {
 	// paths are the files the newest kept version changes.
 	paths    []string
 	overlaps []Overlap
+	// checks are the results reported for the change's versions, one for
+	// each version and name.
+	checks []Check
 }
 
 // detailsOf is the details of the change c, with its first version. The
@@ -712,5 +716,99 @@ func (h *Hub) setChange(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, http.StatusConflict, refusal, "the change is abandoned or landed")
 	default:
 		h.fail(w, r, http.StatusBadRequest, refusal, "a change that is not a draft needs an intent")
+	}
+}
+
+// Check is the result of a check reported for one version of a change.
+type Check struct {
+	Name string `json:"name"`
+	// Status is pending, passed or failed.
+	Status  string `json:"status"`
+	Version int    `json:"version"`
+	Summary string `json:"summary"`
+}
+
+// maxCheckSummary is how many characters the summary of a check has at
+// most.
+const maxCheckSummary = 2000
+
+// Checks is the results of the checks reported for the change number of
+// the workspace slug, by version and then by name.
+func (h *Hub) Checks(slug string, number int64) []Check {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.changeOf(slug, number)
+	if c == nil {
+		return nil
+	}
+	out := slices.Clone(h.detailsOf(c).checks)
+	slices.SortStableFunc(out, func(a, b Check) int {
+		if a.Version != b.Version {
+			return a.Version - b.Version
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
+// Check is the result of the check name reported for the newest version
+// of the change number of the workspace slug that has one, and whether
+// any has.
+func (h *Hub) Check(slug string, number int64, name string) (Check, bool) {
+	var found Check
+	var ok bool
+	for _, c := range h.Checks(slug, number) {
+		if c.Name == name {
+			found, ok = c, true
+		}
+	}
+	return found, ok
+}
+
+// reportCheck takes the result of a check for a version of a change: one
+// result for each version and name, a later report replacing the earlier
+// one whole.
+func (h *Hub) reportCheck(w http.ResponseWriter, r *http.Request) {
+	_, target, ok := h.workspaceAs(w, r, "checks:write")
+	if !ok || h.scripted(w, r, RouteReportCheck) {
+		return
+	}
+	var body struct {
+		Status  string `json:"status"`
+		Version int    `json:"version"`
+		Summary string `json:"summary"`
+	}
+	if !h.decode(w, r, &body) {
+		return
+	}
+	number, _ := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	h.countVersions(target.Slug, number)
+	h.mu.Lock()
+	c := h.changeOf(target.Slug, number)
+	var refusal string
+	var check Check
+	switch {
+	case c == nil:
+		refusal = "no such change"
+	case body.Status != "pending" && body.Status != "passed" && body.Status != "failed":
+		refusal = "status must be pending, passed or failed"
+	case utf8.RuneCountInString(body.Summary) > maxCheckSummary:
+		refusal = "summary has more than 2,000 characters"
+	case body.Version < 1 || body.Version > c.Version:
+		refusal = "the change has no such version"
+	default:
+		check = Check{Name: r.PathValue("name"), Status: body.Status, Version: body.Version, Summary: body.Summary}
+		d := h.detailsOf(c)
+		d.checks = slices.DeleteFunc(d.checks, func(old Check) bool { return old.Name == check.Name && old.Version == check.Version })
+		d.checks = append(d.checks, check)
+	}
+	h.mu.Unlock()
+	switch {
+	case refusal == "":
+		h.answer(w, r, http.StatusOK, "", check)
+	case c == nil:
+		h.fail(w, r, http.StatusNotFound, "change_not_found", refusal)
+	default:
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", refusal)
 	}
 }

@@ -3,7 +3,7 @@
   "spec_id": "06",
   "spec_name": "implementation_and_review",
   "schema_version": 3,
-  "updated_at": "2026-11-29T01:58:08Z",
+  "updated_at": "2026-11-29T02:17:50Z",
   "tasks": [
     {
       "id": 1,
@@ -260,7 +260,159 @@
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/impl:TestEvaluation_OpensOneBlockedDecisionForAVersionOnABlockedPath",
+              "failed": {
+                "at": "2026-11-29T02:08:28Z",
+                "tree": "b7bc4cc6bf5fc779ca3ca79f060a0d61a912e935"
+              },
+              "passed": {
+                "at": "2026-11-29T02:17:46Z",
+                "tree": "90a33b62d79e9ae8e34515d718511396e5552f3f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/impl:TestBlocked_CarriesOutTheAnswer",
+              "failed": {
+                "at": "2026-11-29T02:08:28Z",
+                "tree": "b7bc4cc6bf5fc779ca3ca79f060a0d61a912e935"
+              },
+              "passed": {
+                "at": "2026-11-29T02:17:46Z",
+                "tree": "90a33b62d79e9ae8e34515d718511396e5552f3f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./internal/impl:TestAnswer_OfAPausedItemIsCarriedOutAtItsResume",
+              "failed": {
+                "at": "2026-11-29T02:08:28Z",
+                "tree": "b7bc4cc6bf5fc779ca3ca79f060a0d61a912e935"
+              },
+              "passed": {
+                "at": "2026-11-29T02:17:46Z",
+                "tree": "90a33b62d79e9ae8e34515d718511396e5552f3f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./internal/impl:TestEvaluation_NotesTheFilesOutsideThePlan",
+              "failed": {
+                "at": "2026-11-29T02:08:28Z",
+                "tree": "b7bc4cc6bf5fc779ca3ca79f060a0d61a912e935"
+              },
+              "passed": {
+                "at": "2026-11-29T02:17:46Z",
+                "tree": "90a33b62d79e9ae8e34515d718511396e5552f3f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "tests": [
+            {
+              "test": "./internal/impl:TestGate_PassesAVersionOnACloneAtItsHead",
+              "failed": {
+                "at": "2026-11-29T02:08:28Z",
+                "tree": "b7bc4cc6bf5fc779ca3ca79f060a0d61a912e935"
+              },
+              "passed": {
+                "at": "2026-11-29T02:17:46Z",
+                "tree": "90a33b62d79e9ae8e34515d718511396e5552f3f"
+              }
+            },
+            {
+              "test": "./internal/gate:TestRun_ReadsThePassOfTheGateItRanInAStateDirectoryOfItsOwn",
+              "failed": {
+                "at": "2026-11-29T02:08:28Z",
+                "tree": "b7bc4cc6bf5fc779ca3ca79f060a0d61a912e935"
+              },
+              "passed": {
+                "at": "2026-11-29T02:17:46Z",
+                "tree": "90a33b62d79e9ae8e34515d718511396e5552f3f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.6",
+          "tests": [
+            {
+              "test": "./internal/gate:TestRun_TakesEverythingButAPassAsAFailure",
+              "failed": {
+                "at": "2026-11-29T02:08:28Z",
+                "tree": "b7bc4cc6bf5fc779ca3ca79f060a0d61a912e935"
+              },
+              "passed": {
+                "at": "2026-11-29T02:17:46Z",
+                "tree": "90a33b62d79e9ae8e34515d718511396e5552f3f"
+              }
+            },
+            {
+              "test": "./internal/impl:TestGate_SendsAFailedVersionBackAndCountsTheFailuresInARow",
+              "failed": {
+                "at": "2026-11-29T02:08:28Z",
+                "tree": "b7bc4cc6bf5fc779ca3ca79f060a0d61a912e935"
+              },
+              "passed": {
+                "at": "2026-11-29T02:17:46Z",
+                "tree": "90a33b62d79e9ae8e34515d718511396e5552f3f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.7",
+          "tests": [
+            {
+              "test": "./internal/impl:TestReport_IsSentAgainUntilTheHubTakesIt",
+              "failed": {
+                "at": "2026-11-29T02:08:28Z",
+                "tree": "b7bc4cc6bf5fc779ca3ca79f060a0d61a912e935"
+              },
+              "passed": {
+                "at": "2026-11-29T02:17:46Z",
+                "tree": "90a33b62d79e9ae8e34515d718511396e5552f3f"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.8",
+          "tests": [
+            {
+              "test": "./internal/impl:TestGate_NotesEachOverlappingChangeOnce",
+              "failed": {
+                "at": "2026-11-29T02:08:28Z",
+                "tree": "b7bc4cc6bf5fc779ca3ca79f060a0d61a912e935"
+              },
+              "passed": {
+                "at": "2026-11-29T02:17:46Z",
+                "tree": "90a33b62d79e9ae8e34515d718511396e5552f3f"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 5,

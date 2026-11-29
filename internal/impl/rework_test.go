@@ -385,8 +385,8 @@ func TestRework_AcceptsASessionThatPushedAVersion(t *testing.T) {
 		t.Errorf("the item is %s, want implementing", state)
 	}
 
-	// The finding that waited through the session starts the next rework.
-	f.step(t, it.Number)
+	// The finding that waited through the session starts the next rework,
+	// once the version the session pushed is evaluated.
 	asked := f.sessions.asked()
 	if len(asked) != 2 {
 		t.Fatalf("%d sessions were asked for, want 2", len(asked))

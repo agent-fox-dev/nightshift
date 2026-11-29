@@ -325,7 +325,10 @@ func (d *Daemon) open() error {
 		st.Close()
 		return fmt.Errorf("plans: %w", err)
 	}
-	d.wireImplementation(st, log)
+	if err := d.wireImplementation(st, log); err != nil {
+		st.Close()
+		return fmt.Errorf("implementation: %w", err)
+	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -368,17 +371,26 @@ func (d *Daemon) wirePlanning(st *store.Store, log *event.Log) error {
 	return nil
 }
 
-// wireImplementation builds the service that implements a ready item,
-// over the services that plan one, and registers its step and its start
-// guard with the scheduler.
-func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) {
+// wireImplementation builds the service that implements a ready item and
+// gates every version of its change, over the services that plan one, and
+// registers its step and its start guard with the scheduler. The gate
+// runs as the session user, through the daemon's runner, and its output
+// is read as that user.
+func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) error {
 	d.impl = impl.New(impl.Config{
 		Store: st, Log: log, Hub: d.hub, Items: d.items, Inbox: d.inbox, Changes: d.changes, Plans: d.plans,
-		Sessions: d.sched, Clock: d.clock(), Logger: d.stderr,
+		Sessions: d.sched, Runner: d.runner, ReadFile: d.users.ReadFile, SessionsDir: d.cfg.Sessions.Dir,
+		GateTimeout: d.cfg.Gate.Timeout, Clock: d.clock(), Logger: d.stderr,
 	})
+	// The blocked decision and its handlers are there with or without the
+	// steps: an answer a stopped daemon left is carried out at every start.
+	if err := d.impl.RegisterDecisions(); err != nil {
+		return err
+	}
 	if !d.env.NoImplSteps {
 		d.impl.RegisterSteps()
 	}
+	return nil
 }
 
 // startImplementation runs the reader of the event log through which the

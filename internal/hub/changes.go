@@ -84,3 +84,27 @@ func (c *Client) SetChangeState(ctx context.Context, slug string, number int64, 
 	}
 	return ch, nil
 }
+
+// The results a check is reported with.
+const (
+	CheckPassed = "passed"
+	CheckFailed = "failed"
+)
+
+// ReportCheck reports the result of the check name for the version of the
+// change number of the workspace slug with the worker credential: its
+// status, CheckPassed or CheckFailed, and a summary of at most 2,000
+// characters. The hub holds one result for each version and name; a
+// report replaces the earlier one whole.
+func (c *Client) ReportCheck(ctx context.Context, slug string, number int64, name, status string, version int, summary string) error {
+	body := struct {
+		Status  string `json:"status"`
+		Version int    `json:"version"`
+		Summary string `json:"summary"`
+	}{status, version, summary}
+	path := changePath(slug, number) + "/checks/" + url.PathEscape(name)
+	if err := c.sendJSON(ctx, http.MethodPut, path, body, nil); err != nil {
+		return fmt.Errorf("reporting the check %s for version %d of the change %d of %s: %w", name, version, number, slug, err)
+	}
+	return nil
+}

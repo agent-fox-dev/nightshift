@@ -146,10 +146,3 @@ func (s *Service) openChange(ctx context.Context, rec change.Record, dir, sessio
 	}
 	return opened, err
 }
-
-// evaluation is the evaluation of the current version of the item n's
-// change ch. Until what the hub's policy asks of a version is read, it
-// notes the version as one that is not evaluated.
-func (s *Service) evaluation(ctx context.Context, n int64, ch hub.Change) error {
-	return s.storeVersion(ctx, n, ch.Number, ch.Version, ch.HeadSHA)
-}

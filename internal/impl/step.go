@@ -116,6 +116,11 @@ func (s *Service) next(ctx context.Context, it item.Item) (bool, error) {
 	case !v.evaluated:
 		return s.evaluated(ctx, n, ch)
 	case v.gate == "":
+		if v.blocked != 0 {
+			// A version a rule blocks can never land: it gets no gate, and
+			// waits for the rework the person's answer starts.
+			return false, nil
+		}
 		if err := s.gate(ctx, n, ch); err != nil {
 			return false, err
 		}
@@ -182,15 +187,6 @@ func (s *Service) evaluated(ctx context.Context, n int64, ch hub.Change) (bool, 
 	v, err := s.version(ctx, n, ch.Number, ch.Version)
 	return v.evaluated, err
 }
-
-// gating is the gate on the current version of the change ch of the item
-// n. Until the package's gate is run on a version, it leaves the version
-// without a verdict.
-func (s *Service) gating(context.Context, int64, hub.Change) error { return nil }
-
-// reporting sends the check reports of the item n the hub has not taken.
-// Until a check is reported, there is none to send.
-func (s *Service) reporting(context.Context, int64) error { return nil }
 
 // RestoreFork replaces the fork of the item n when the hub no longer has
 // it. Until a fork's lifetime is watched, every fork is taken as there.

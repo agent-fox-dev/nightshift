@@ -10,13 +10,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/agent-fox-dev/spec/afspec"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
+	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/gate/gatetest"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
@@ -54,6 +57,8 @@ type pkg struct {
 	id, name string
 	// deps are the packages its tasks.json names as dependencies, in order.
 	deps string
+	// paths are what its task touches, in order, greet.go for none.
+	paths string
 	// done has every task done; claimed has its task in progress; sealed
 	// seals the package with its task open.
 	done, claimed, sealed bool
@@ -75,6 +80,12 @@ const greetingDir = ".specs/12_greeting"
 // needing is the package with the dependencies ids, in that order.
 func (p pkg) needing(ids ...string) pkg {
 	p.deps = strings.Join(ids, " ")
+	return p
+}
+
+// touching is the package whose task touches paths, in that order.
+func (p pkg) touching(paths ...string) pkg {
+	p.paths = strings.Join(paths, " ")
 	return p
 }
 
@@ -133,8 +144,12 @@ func (p pkg) build() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	touches := []string{"greet.go"}
+	if p.paths != "" {
+		touches = strings.Fields(p.paths)
+	}
 	tasks, err := afspec.AddTask(*spec.Tasks, afspec.Task{Id: 1, Title: "Greet", Criteria: []string{"REQ-1"},
-		Steps: []string{"write greet"}, Touches: []string{"greet.go"}})
+		Steps: []string{"write greet"}, Touches: touches})
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +248,9 @@ func (k *keptPlans) Kept(_ context.Context, n int64) (plan.Package, error) {
 // request with the next scripted session, calling the request's Accept
 // before a session completes, as the session service does, and recording
 // what it answered. A request nothing is scripted for ends interrupted.
-// It counts how often it was woken.
+// It counts how often it was woken, records the failures it was given and
+// the decisions it was to open for two of them, holds the items a test
+// pauses, and keeps what is to be called at a resume.
 type fakeScheduler struct {
 	mu       sync.Mutex
 	requests []sched.Request
@@ -244,6 +261,88 @@ type fakeScheduler struct {
 	wakes    int
 	// seen, when set, is told of each request as it is asked.
 	seen func(req sched.Request)
+
+	failures []failure
+	opened   []failure
+	// open, when set, opens the decision of two failures in a row.
+	open    func(ctx context.Context, n int64, step string, failures []sched.Failure) (inbox.Decision, error)
+	held    map[int64]bool
+	resumes []func(ctx context.Context, it item.Item) error
+}
+
+// failure is a failure of an item's step the service gave the scheduler:
+// one with RecordFailure, or the ones in a row it opened a decision for.
+type failure struct {
+	item    int64
+	step    string
+	reasons []string
+	stream  string
+}
+
+func (s *fakeScheduler) RecordFailure(_ context.Context, n int64, step, reason, streamPath string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failures = append(s.failures, failure{item: n, step: step, reasons: []string{reason}, stream: streamPath})
+	return nil
+}
+
+func (s *fakeScheduler) OpenSessionFailed(ctx context.Context, n int64, step string, failures []sched.Failure) (inbox.Decision, error) {
+	f := failure{item: n, step: step}
+	for _, one := range failures {
+		f.reasons = append(f.reasons, one.Reason)
+	}
+	s.mu.Lock()
+	s.opened = append(s.opened, f)
+	open := s.open
+	s.mu.Unlock()
+	if open == nil {
+		return inbox.Decision{}, nil
+	}
+	return open(ctx, n, step, failures)
+}
+
+func (s *fakeScheduler) Paused(n int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held[n]
+}
+
+func (s *fakeScheduler) OnResume(fn func(ctx context.Context, it item.Item) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resumes = append(s.resumes, fn)
+}
+
+// pause holds the item n, or lets it go.
+func (s *fakeScheduler) pause(n int64, held bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.held == nil {
+		s.held = map[int64]bool{}
+	}
+	s.held[n] = held
+}
+
+// resume lets the item it go and calls what was registered for a resume.
+func (s *fakeScheduler) resume(ctx context.Context, it item.Item) error {
+	s.pause(it.Number, false)
+	s.mu.Lock()
+	fns := slices.Clone(s.resumes)
+	s.mu.Unlock()
+	for _, fn := range fns {
+		if err := fn(ctx, it); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recorded is the failures the service recorded, and failed the decisions
+// it opened for failures in a row.
+func (s *fakeScheduler) recorded() (failures, opened []failure) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.failures), slices.Clone(s.opened)
 }
 
 // then scripts the next session asked for.
@@ -369,7 +468,10 @@ func (b *lockedBuffer) String() string {
 // hub that holds the workspace demo, with a stub of the plan service's
 // kept packages and a stub scheduler. The service's steps and guard are
 // registered with the stub scheduler. The store is a file the fixture can
-// open again, as a daemon that is started again does.
+// open again, as a daemon that is started again does. The service's
+// commands find a fake speca of the fixture's own, and its gate is a
+// stand-in that counts its calls and leaves no verdict until the fixture
+// is gating.
 type fixture struct {
 	path     string
 	store    *store.Store
@@ -385,6 +487,17 @@ type fixture struct {
 	clock    *testClock
 	logs     *lockedBuffer
 	svc      *impl.Service
+	worker   string
+	speca    *gatetest.Speca
+	runner   *command.Runner
+	// dir is the directory of the session user's files.
+	dir string
+	// real is whether the service's own gate runs, and gates how often
+	// the stand-in was called in its place.
+	real  bool
+	gates atomic.Int64
+	// own is the service's own gate.
+	own func(context.Context, int64, hub.Change) error
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -394,7 +507,9 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{
 		hub: h, client: hub.New(h.URL(), worker, approver), plans: &keptPlans{}, sessions: &fakeScheduler{},
 		clock: &testClock{now: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}, logs: &lockedBuffer{},
+		worker: worker, speca: gatetest.WriteSpeca(t, t.TempDir()), dir: t.TempDir(),
 	}
+	f.runner = f.speca.Runner(t)
 	f.repo = h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
 	f.path = storetest.Path(t)
 	f.open(t)
@@ -438,8 +553,44 @@ func (f *fixture) open(t *testing.T) {
 	f.svc = impl.New(impl.Config{
 		Store: st, Log: log, Hub: f.client, Items: f.items, Inbox: f.inbox, Changes: f.changes,
 		Plans: f.plans, Sessions: f.sessions, Clock: f.clock.Now, Logger: f.logs,
+		Runner: f.runner, SessionsDir: f.dir, GateTimeout: 30 * time.Minute,
+		ReadFile: func(_ context.Context, path string) ([]byte, error) { return os.ReadFile(path) },
 	})
+	// The scheduler's decision of two failures in a row is a real one of
+	// the item's thread, which nothing carries out.
+	if err := f.inbox.RegisterKind(inbox.Kind{Name: sched.KindSessionFailed, Options: []inbox.Option{
+		{Key: "retry", Does: "starts the step again"}, {Key: "abandon", Does: "ends the item"}}}); err != nil {
+		t.Fatal(err)
+	}
+	f.sessions.mu.Lock()
+	f.sessions.resumes = nil
+	f.sessions.open = func(ctx context.Context, n int64, step string, _ []sched.Failure) (inbox.Decision, error) {
+		it, err := f.items.Get(ctx, n)
+		if err != nil {
+			return inbox.Decision{}, err
+		}
+		return f.inbox.Open(ctx, inbox.OpenRequest{Kind: sched.KindSessionFailed, Thread: it.Thread,
+			Question: "The step " + step + " failed twice in a row. Start it again?", Recommended: "retry", Blocks: "the step"})
+	}
+	f.sessions.mu.Unlock()
+	if err := f.svc.RegisterDecisions(); err != nil {
+		t.Fatalf("RegisterDecisions: %v", err)
+	}
 	f.svc.RegisterSteps()
+	f.own = impl.SetGate(f.svc, func(context.Context, int64, hub.Change) error {
+		f.gates.Add(1)
+		return nil
+	})
+	if f.real {
+		impl.SetGate(f.svc, f.own)
+	}
+}
+
+// gating makes the service of f run its own gate, with the fake speca,
+// from now on.
+func (f *fixture) gating() {
+	f.real = true
+	impl.SetGate(f.svc, f.own)
 }
 
 // restart closes the store and makes the services again over what it
