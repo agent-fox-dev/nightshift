@@ -324,6 +324,45 @@ func (s *Subscription) Close() {
 	}
 }
 
+// Follow hands every event of the log after last to handle, in order,
+// until ctx ends: those of sub, when it is not nil, then those of a
+// subscription it makes after the last event handled whenever the log
+// drops the one it reads. When the events after that one are no longer
+// kept, it reads on from now: what they asked for is not made up for.
+func (l *Log) Follow(ctx context.Context, sub *Subscription, last int64, handle func(context.Context, Event)) {
+	for ctx.Err() == nil {
+		if sub == nil {
+			var err error
+			if sub, err = l.Subscribe(ctx, last); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				sub = l.SubscribeNow()
+			}
+		}
+		for _, ev := range sub.Replay {
+			handle(ctx, ev)
+			last = ev.Seq
+		}
+		func() {
+			defer sub.Close()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case ev, ok := <-sub.C:
+					if !ok {
+						return
+					}
+					handle(ctx, ev)
+					last = ev.Seq
+				}
+			}
+		}()
+		sub = nil
+	}
+}
+
 // Subscribers is the number of open subscriptions.
 func (l *Log) Subscribers() int {
 	l.mu.Lock()

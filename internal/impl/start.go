@@ -116,43 +116,9 @@ func (s *Service) start(ctx context.Context, it item.Item) error {
 // item whose decision was answered gets its fork back when it expired. A
 // reader the log dropped reads on from the last event it saw.
 func (s *Service) Follow(ctx context.Context) {
-	last := s.cursor
-	sub := s.sub
-	for ctx.Err() == nil {
-		if sub == nil {
-			var err error
-			sub, err = s.log.Subscribe(ctx, last)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				// The events after the cursor are no longer kept: what
-				// they asked for is not made up for, and the reader goes
-				// on from now.
-				sub = s.log.SubscribeNow()
-			}
-		}
-		for _, ev := range sub.Replay {
-			s.handle(ctx, ev)
-			last = ev.Seq
-		}
-		func() {
-			defer sub.Close()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case ev, ok := <-sub.C:
-					if !ok {
-						return
-					}
-					s.handle(ctx, ev)
-					last = ev.Seq
-				}
-			}
-		}()
-		sub = nil
-	}
+	// Events the log no longer keeps are not made up for: the reader goes
+	// on from now.
+	s.log.Follow(ctx, s.sub, s.cursor, s.handle)
 }
 
 // handle does what the event ev asks of this package.
