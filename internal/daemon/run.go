@@ -25,6 +25,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/forge"
 	"github.com/agent-fox-dev/nightshift/internal/health"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
@@ -102,6 +103,10 @@ type Env struct {
 	// BriefInterval is how often the daily brief's runner looks whether
 	// the brief is due; zero means brief.DefaultInterval.
 	BriefInterval time.Duration
+	// ForgeInterval is how often the writes to the issues items were
+	// imported from are passed over when no move recorded one; zero means
+	// PassInterval.
+	ForgeInterval time.Duration
 	// Wire, when set, is called at each start once every package is wired,
 	// before the inbox carries out the answers a stopped daemon left and
 	// before the API serves, so that a test registers what a later package
@@ -227,6 +232,7 @@ func Run(args []string, env Env) int {
 	d.startSyncTries(context.Background())
 	d.startRules()
 	d.startBrief(context.Background())
+	d.startForge(context.Background())
 	d.stopSessionsAtShutdown()
 	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
@@ -382,6 +388,15 @@ func (d *Daemon) open() (err error) {
 		Interval: d.env.BriefInterval, Logger: d.stderr,
 	})
 	d.brief.Mount(d.api)
+	// The write-back to an item's issue names the item's change and the
+	// commit it landed as, which the planning and the landing keep.
+	d.forge = forge.New(forge.Config{
+		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Hub: d.hub, Change: d.changes.Get, Landing: d.land.Landing,
+		Endpoint: d.hub.Endpoint(), Clock: d.clock(), Interval: orDefault(d.env.ForgeInterval, d.env.PassInterval),
+		Logger: d.stderr,
+	})
+	d.forge.RegisterWith(d.items)
+	d.workspaces.OnRemoved(d.forge.RemoveWorkspace)
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -751,6 +766,18 @@ func (d *Daemon) startBrief(ctx context.Context) {
 	d.runUntilShutdown("brief", d.brief.Run)
 }
 
+// startForge records, before the API serves, the write of every item
+// imported from an issue that a stopped daemon left done or abandoned
+// without one, and then sends the writes until the shutdown step "forge"
+// stops it, before the notifier stops; a failure to record is reported and
+// the daemon goes on, since the next start records them.
+func (d *Daemon) startForge(ctx context.Context) {
+	if err := d.forge.Start(ctx); err != nil {
+		fmt.Fprintln(d.stderr, err)
+	}
+	d.runUntilShutdown("forge", d.forge.Run)
+}
+
 // startScheduler runs the scheduler's passes, which the API's listener is
 // open for, until the shutdown step "scheduler" stops them; the steps
 // still running are ended and waited for, before the notifier and the
@@ -888,6 +915,7 @@ type Daemon struct {
 	rules      *rule.Service
 	stats      *stats.Service
 	brief      *brief.Service
+	forge      *forge.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer

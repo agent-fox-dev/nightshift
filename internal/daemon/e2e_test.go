@@ -28,6 +28,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/cli"
 	"github.com/agent-fox-dev/nightshift/internal/daemon"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/forge"
 	"github.com/agent-fox-dev/nightshift/internal/gate"
 	"github.com/agent-fox-dev/nightshift/internal/gate/gatetest"
 	"github.com/agent-fox-dev/nightshift/internal/health"
@@ -2921,7 +2922,6 @@ func landsItems(t *testing.T, w hubWorkspace) *runningDaemon {
 // id and its change.
 func landingItem(t *testing.T, r *runningDaemon, h *hubtest.Hub, session string, versions ...map[string]string) (int64, string, change.Record) {
 	t.Helper()
-	ctx := t.Context()
 	code, stdout, stderr := r.nightshift("item", "new", "demo", "--text", "Greet the person")
 	if code != 0 {
 		t.Fatalf("item new exit code = %d (stderr %q)", code, stderr)
@@ -2932,6 +2932,14 @@ func landingItem(t *testing.T, r *runningDaemon, h *hubtest.Hub, session string,
 		t.Fatalf("item new printed %q, want the item's number", stdout)
 	}
 	_, thread := threadOf(t, stdout, number)
+	return n, thread, changeToLanding(t, r, h, n, session, versions...)
+}
+
+// changeToLanding gives the item n a change as landingItem does and walks
+// it to landing, and returns the change.
+func changeToLanding(t *testing.T, r *runningDaemon, h *hubtest.Hub, n int64, session string, versions ...map[string]string) change.Record {
+	t.Helper()
+	ctx := t.Context()
 	rec, err := r.d.Changes().EnsureFork(ctx, n)
 	if err != nil {
 		t.Fatalf("EnsureFork: %v", err)
@@ -2962,7 +2970,7 @@ func landingItem(t *testing.T, r *runningDaemon, h *hubtest.Hub, session string,
 			t.Fatalf("moving item %d to %s: %v", n, state, err)
 		}
 	}
-	return n, thread, rec
+	return rec
 }
 
 // verifyingItem is landingItem with the change landed on demo's main, as
@@ -3963,5 +3971,58 @@ func TestDaemon_WritesTheMorningsBriefAndAnswersTheNumbers(t *testing.T) {
 	}
 	if n := briefs(); n != 1 {
 		t.Errorf("after nightshift brief the brief thread holds %d entries, want still 1", n)
+	}
+}
+
+func TestDaemon_WritesBackToAnImportedIssueAcrossAForgeOutage(t *testing.T) {
+	t.Parallel()
+	w := withWorkspace(t, "demo")
+	w.hub.AddIssue("demo", hubtest.Issue{Number: 7, Title: "Greet the person"})
+	c := newTestClock(time.Now())
+	r := startDaemon(t, w.files, daemon.Env{Clock: c.Now, ForgeInterval: 10 * time.Millisecond, PassInterval: passInterval,
+		NoPlanSteps: true, NoImplSteps: true, NoPublishSteps: true})
+	registerWorkspace(t, r, "demo")
+	code, stdout, stderr := r.nightshift("item", "import", "demo", "--issue", "7")
+	if code != 0 {
+		t.Fatalf("item import exit code = %d (stderr %q)", code, stderr)
+	}
+	_, thread := threadOf(t, stdout, "1")
+	if _, err := r.d.Items().Transition(t.Context(), 1, item.StatePlanning, ""); err != nil {
+		t.Fatal(err)
+	}
+	comments := func() []string { return w.hub.PostedComments("demo", 7) }
+
+	rec := changeToLanding(t, r, w.hub, 1, "s-1", map[string]string{"api/greet.go": "package api\n"})
+	eventually(t, r, "the approval's comment on issue 7", func() bool { return len(comments()) == 1 })
+	if got := comments()[0]; !strings.Contains(got, fmt.Sprintf("change %d of demo", rec.Change)) {
+		t.Errorf("issue 7's comment is %q, want it to name change %d of demo", got, rec.Change)
+	}
+	w.hub.FailNext(hubtest.RouteIssueComment, hubtest.ErrorAnswer{Status: http.StatusBadGateway, Name: "forge_unreachable", Message: "the forge did not answer"})
+	itemShows(t, r, 1, "state: "+item.StateVerifying)
+	landed, _ := w.hub.Change("demo", rec.Change)
+	for _, to := range []string{item.StatePublishing, item.StateDone} {
+		if _, err := r.d.Items().Transition(t.Context(), 1, to, ""); err != nil {
+			t.Fatalf("moving item 1 to %s: %v", to, err)
+		}
+	}
+	eventually(t, r, "the done comment's failed try", func() bool { return len(w.hub.Sent(http.MethodPost, "/issues/7/comments")) == 2 })
+	time.Sleep(50 * time.Millisecond)
+	if is, _ := w.hub.Issue("demo", 7); len(comments()) != 1 || is.State != "open" {
+		t.Errorf("before the clock moved issue 7 is %s with the comments %q, want open with the approval's alone", is.State, comments())
+	}
+	itemShows(t, r, 1, "state: "+item.StateDone)
+
+	c.Set(c.Now().Add(10 * time.Minute))
+	eventually(t, r, "the done comment and the close of issue 7", func() bool {
+		is, _ := w.hub.Issue("demo", 7)
+		return len(comments()) == 2 && is.State == "closed"
+	})
+	if got := comments()[1]; !strings.Contains(got, landed.HeadSHA) {
+		t.Errorf("issue 7's second comment is %q, want it to name the landed commit %s", got, landed.HeadSHA)
+	}
+	for _, line := range threadLines(t, r, thread) {
+		if strings.HasPrefix(line, forge.EntryForgeFailed) {
+			t.Errorf("the item's thread holds %q, want no forge_failed entry", line)
+		}
 	}
 }

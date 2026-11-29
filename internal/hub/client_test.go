@@ -986,3 +986,72 @@ func TestClient_ReadsTheFilesABranchChangesAgainstItsMergeBase(t *testing.T) {
 		t.Errorf("Diff of a branch the workspace lacks = %v, want 404 ref_not_found", err)
 	}
 }
+
+func TestClient_CommentsOnAnIssueOnceForAKeyAndClosesIt(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	h.AddIssue("demo", hubtest.Issue{Number: 7, Title: "Crash on start"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+
+	url, err := c.CommentIssue(ctx, "demo", 7, "the plan is approved", "key-1")
+	if err != nil || url == "" {
+		t.Fatalf("CommentIssue = %q, %v; want the comment's URL", url, err)
+	}
+	again, err := c.CommentIssue(ctx, "demo", 7, "the plan is approved", "key-1")
+	if err != nil || again != url {
+		t.Errorf("CommentIssue again with the key = %q, %v; want the first answer %q", again, err, url)
+	}
+	if _, err := c.CommentIssue(ctx, "demo", 7, "done", "key-2"); err != nil {
+		t.Fatalf("CommentIssue with another key: %v", err)
+	}
+	if got, want := h.PostedComments("demo", 7), []string{"the plan is approved", "done"}; !slices.Equal(got, want) {
+		t.Errorf("the issue's posted comments = %q, want %q", got, want)
+	}
+	sent := h.Sent(http.MethodPost, "/api/v1/workspaces/demo/issues/7/comments")
+	if len(sent) != 3 || sent[0].IdempotencyKey != "key-1" || sent[2].IdempotencyKey != "key-2" || sent[0].Bearer != worker {
+		t.Fatalf("the comment requests are %+v, want three with the worker token and the keys key-1, key-1, key-2", sent)
+	}
+	if got := sent[0].JSON(t); !reflect.DeepEqual(got, map[string]any{"body": "the plan is approved"}) {
+		t.Errorf("the comment's body = %v, want only the body", got)
+	}
+
+	for range 2 {
+		if err := c.CloseIssue(ctx, "demo", 7); err != nil {
+			t.Fatalf("CloseIssue: %v", err)
+		}
+	}
+	if is, _ := h.Issue("demo", 7); is.State != "closed" {
+		t.Errorf("the issue is %q after the close, want closed", is.State)
+	}
+	if r := h.LastSent(t, http.MethodPost, "/api/v1/workspaces/demo/issues/7/close"); r.Body != "" || r.Bearer != worker {
+		t.Errorf("the close was sent with the body %q and the bearer %q, want no body and the worker token", r.Body, r.Bearer)
+	}
+	if got := h.PostedComments("demo", 7); len(got) != 2 {
+		t.Errorf("the closes posted comments: %q", got)
+	}
+
+	named := func(err error, status int, name, message string) bool {
+		var he *hub.Error
+		return errors.As(err, &he) && he.Status == status && he.Named(name) && he.Message == message
+	}
+	h.FailNext(hubtest.RouteIssueComment, hubtest.ErrorAnswer{Status: http.StatusBadGateway, Name: "forge_unreachable", Message: "the forge did not answer"})
+	if _, err := c.CommentIssue(ctx, "demo", 7, "retried", "key-3"); !named(err, http.StatusBadGateway, "forge_unreachable", "the forge did not answer") {
+		t.Errorf("a scripted CommentIssue = %v, want 502 forge_unreachable with its message", err)
+	}
+	if _, err := c.CommentIssue(ctx, "demo", 7, "retried", "key-3"); err != nil {
+		t.Errorf("CommentIssue after the scripted error: %v", err)
+	}
+	h.FailNext(hubtest.RouteIssueClose, hubtest.ErrorAnswer{Status: http.StatusBadGateway, Name: "forge_error", Message: "the forge failed"})
+	if err := c.CloseIssue(ctx, "demo", 7); !named(err, http.StatusBadGateway, "forge_error", "the forge failed") {
+		t.Errorf("a scripted CloseIssue = %v, want 502 forge_error with its message", err)
+	}
+	if _, err := c.CommentIssue(ctx, "demo", 8, "lost", "key-4"); !named(err, http.StatusNotFound, "forge_not_found", "the forge answered 404: 404 Not Found") {
+		t.Errorf("CommentIssue on an issue the forge lacks = %v, want 404 forge_not_found", err)
+	}
+	if err := c.CloseIssue(ctx, "demo", 8); !named(err, http.StatusNotFound, "forge_not_found", "the forge answered 404: 404 Not Found") {
+		t.Errorf("CloseIssue of an issue the forge lacks = %v, want 404 forge_not_found", err)
+	}
+}

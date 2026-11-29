@@ -67,6 +67,25 @@ read as drift from the package.
    `TestDaemon_WritesARecordedAnswerAsARuleThatReachesOrigin`). `Sync`
    itself is unchanged.
 
+4. **A write to an imported issue is tried for a day, whatever the hub
+   answers.** ADR 07 takes a refusal that asking again does not change
+   to the person once, without trying it again. The write-back of
+   `internal/forge` tries every failed call again 10 minutes later for 24
+   hours from its first try, the forge's permanent refusals
+   (`forge_not_found`, `forge_rejected`, `forge_credential_missing`)
+   included, and a hub that is not available counts as a failed try; a
+   write that still fails then is given up with one `forge_failed` entry,
+   `could not write to issue #<N>: <error_type>: <message>`, which does
+   not mark the thread unread. The writes of one item go in the order
+   recorded, a later one only once the earlier ones were taken or given
+   up, and the comment carries the Idempotency-Key
+   `nightshift-forge-<write id>`, so that a try repeated after a lost
+   answer posts it once (`internal/forge/forge.go`,
+   `TestPass_GivesUpAWriteThatStillFailsADayAfterItsFirstTry`). Why: the
+   package asks for it; a write holds nothing of the item, so trying it
+   again costs only requests, and a forge credential or permission fixed
+   on the hub in the meantime lets the write through.
+
 ## Consequences
 
 - A rule whose commit landed while another item of its workspace is being
@@ -78,3 +97,6 @@ read as drift from the package.
   alone.
 - A kind declared detached is the kind's own business; a package that
   declares one says why its decisions hold nothing of the item.
+- A forge that refuses a write for good costs up to 145 requests over a
+  day before the write is given up; the item's state and steps are never
+  held by it.

@@ -171,7 +171,10 @@ grepping for declarations.
       `Sent(method, suffix)` (the requests of a method whose path ends in
       the suffix), `LastSent(t, method, suffix)` and `Request.JSON(t)` (the
       body of an API request as a JSON object; `Request.Body` holds it as
-      sent). `Lose(t, client.Ready)` stops the hub for one request of the
+      sent; `Request.IdempotencyKey` its `Idempotency-Key` header).
+      `FailNext(route, ErrorAnswer)` queues a one-shot error of any route
+      `SetError` scripts, answered before its sticky one.
+      `Lose(t, client.Ready)` stops the hub for one request of the
       client, which marks it unreachable there, and starts it again.
     - **the policy's evaluation**: `POST …/policy/evaluate` answers the
       requirements the workspace's stored policy selects for the paths
@@ -246,6 +249,15 @@ grepping for declarations.
       workspace moves the default branch to the change's head only when
       the branch is an ancestor of it, and otherwise leaves the branch
       where it is while the change is landed at its head.
+    - **the forge's issues**: `AddIssue(slug, Issue{…})` answers `GET
+      …/issues/{number}` and its `…/comments` pages (`404
+      forge_not_found` for an issue it was not given); `POST
+      …/issues/{number}/comments` (`RouteIssueComment`, scope
+      `forge:write`, `201 {url}`, a request whose `Idempotency-Key` was
+      answered before answers `200` with that answer and posts nothing)
+      and `POST …/issues/{number}/close` (`RouteIssueClose`, a body's
+      `comment` posted first, closing a closed issue succeeds);
+      `Issue(slug, n)` with its `State` and `PostedComments(slug, n)`.
   - `internal/gate/gatetest`: `WriteSpeca(t, dir)` writes a fake `speca`
     into a directory to put first on `PATH` (`Dir`, `Path`, `Runner(t)`
     for a `command.Runner` that finds it); `Print(t, outputs...)` (one per

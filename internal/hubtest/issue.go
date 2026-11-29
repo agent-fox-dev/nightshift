@@ -1,12 +1,21 @@
 package hubtest
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+)
+
+// The forge's write routes SetError and FailNext script.
+const (
+	RouteIssueComment = "POST /api/v1/workspaces/{slug}/issues/{number}/comments"
+	RouteIssueClose   = "POST /api/v1/workspaces/{slug}/issues/{number}/close"
 )
 
 // CommentsPerPage is how many comments one page of an issue's comments
@@ -20,6 +29,8 @@ type Issue struct {
 	Title  string
 	Body   string
 	Labels []string
+	// State is open or closed; empty is open. The close route closes it.
+	State string
 	// IsPR makes the number a pull request's.
 	IsPR bool
 	// URL is the issue's page on the forge;
@@ -40,6 +51,12 @@ type Issue struct {
 	// with an error; page 1 is the one the issue route carries, so an error
 	// there is answered to the comments route only.
 	PageError map[int]*ErrorAnswer
+
+	// posted are the bodies of the comments posted through the hub, oldest
+	// first, and answered the URL answered for each Idempotency-Key whose
+	// comment was taken.
+	posted   []string
+	answered map[string]string
 }
 
 // Comment is a comment of an issue.
@@ -66,6 +83,10 @@ func (h *Hub) AddIssue(slug string, is Issue) {
 	}
 	is.Labels = slices.Clone(is.Labels)
 	is.Comments = slices.Clone(is.Comments)
+	if is.State == "" {
+		is.State = "open"
+	}
+	is.posted, is.answered = nil, nil
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.issues == nil {
@@ -77,10 +98,36 @@ func (h *Hub) AddIssue(slug string, is Issue) {
 	h.issues[slug][is.Number] = &is
 }
 
+// Issue is the issue number of the workspace slug as the hub holds it
+// now, and whether it holds it.
+func (h *Hub) Issue(slug string, number int64) (Issue, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	is, ok := h.issues[slug][number]
+	if !ok {
+		return Issue{}, false
+	}
+	out := *is
+	out.Labels, out.Comments, out.posted = slices.Clone(is.Labels), slices.Clone(is.Comments), slices.Clone(is.posted)
+	return out, true
+}
+
+// PostedComments is the bodies of the comments posted through the hub on
+// the issue number of the workspace slug, oldest first; a request whose
+// Idempotency-Key was answered before posts none.
+func (h *Hub) PostedComments(slug string, number int64) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if is, ok := h.issues[slug][number]; ok {
+		return slices.Clone(is.posted)
+	}
+	return nil
+}
+
 // issueOf is a copy of the issue of the request's path, its URL filled
-// in, or false once the answer is written.
-func (h *Hub) issueOf(w http.ResponseWriter, r *http.Request) (Issue, bool) {
-	ws, _, ok := h.readableWorkspace(w, r, "forge:read", "forge:write")
+// in, or false once the answer is written. The caller holds one of scopes.
+func (h *Hub) issueOf(w http.ResponseWriter, r *http.Request, scopes ...string) (Issue, bool) {
+	ws, _, ok := h.readableWorkspace(w, r, scopes...)
 	if !ok {
 		return Issue{}, false
 	}
@@ -128,7 +175,7 @@ func commentPage(is Issue, n int) ([]map[string]any, any) {
 }
 
 func (h *Hub) getIssue(w http.ResponseWriter, r *http.Request) {
-	is, ok := h.issueOf(w, r)
+	is, ok := h.issueOf(w, r, "forge:read", "forge:write")
 	if !ok {
 		return
 	}
@@ -142,7 +189,7 @@ func (h *Hub) getIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	body := map[string]any{
 		"issue": map[string]any{
-			"number": is.Number, "title": is.Title, "body": is.Body, "state": "open", "url": is.URL,
+			"number": is.Number, "title": is.Title, "body": is.Body, "state": is.State, "url": is.URL,
 			"author": map[string]any{"login": "reporter"}, "labels": labels,
 			"created_at": commentEpoch.Format(time.RFC3339), "updated_at": commentEpoch.Format(time.RFC3339),
 			"closed_at": nil, "is_pr": is.IsPR,
@@ -158,7 +205,7 @@ func (h *Hub) getIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) getIssueComments(w http.ResponseWriter, r *http.Request) {
-	is, ok := h.issueOf(w, r)
+	is, ok := h.issueOf(w, r, "forge:read", "forge:write")
 	if !ok {
 		return
 	}
@@ -177,4 +224,66 @@ func (h *Hub) getIssueComments(w http.ResponseWriter, r *http.Request) {
 	}
 	items, next := commentPage(is, page)
 	h.answer(w, r, http.StatusOK, "", map[string]any{"items": items, "next_cursor": next})
+}
+
+// postIssueComment posts a comment as Parley does: a request whose
+// Idempotency-Key was answered successfully before is answered 200 with
+// that answer and posts nothing.
+func (h *Hub) postIssueComment(w http.ResponseWriter, r *http.Request) {
+	is, ok := h.issueOf(w, r, "forge:write")
+	if !ok || h.scripted(w, r, RouteIssueComment) {
+		return
+	}
+	var body struct {
+		Body *string `json:"body"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Body == nil {
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "body is required")
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	h.mu.Lock()
+	stored := h.issues[r.PathValue("slug")][is.Number]
+	if url, replay := stored.answered[key]; key != "" && replay {
+		h.mu.Unlock()
+		h.answer(w, r, http.StatusOK, "", map[string]any{"url": url})
+		return
+	}
+	stored.Comments = append(stored.Comments, Comment{Body: *body.Body, Author: "nightshift", CreatedAt: commentEpoch.Format(time.RFC3339)})
+	stored.posted = append(stored.posted, *body.Body)
+	url := fmt.Sprintf("%s#issuecomment-%d", is.URL, len(stored.Comments))
+	if key != "" {
+		if stored.answered == nil {
+			stored.answered = map[string]string{}
+		}
+		stored.answered[key] = url
+	}
+	h.mu.Unlock()
+	h.answer(w, r, http.StatusCreated, "", map[string]any{"url": url})
+}
+
+// closeIssue closes the issue, posting first the comment the body may
+// carry, and again at every repeat, as Parley does; closing a closed issue
+// succeeds.
+func (h *Hub) closeIssue(w http.ResponseWriter, r *http.Request) {
+	is, ok := h.issueOf(w, r, "forge:write")
+	if !ok || h.scripted(w, r, RouteIssueClose) {
+		return
+	}
+	var body struct {
+		Comment *string `json:"comment"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "the body must be a JSON object")
+		return
+	}
+	h.mu.Lock()
+	stored := h.issues[r.PathValue("slug")][is.Number]
+	if body.Comment != nil {
+		stored.Comments = append(stored.Comments, Comment{Body: *body.Comment, Author: "nightshift", CreatedAt: commentEpoch.Format(time.RFC3339)})
+		stored.posted = append(stored.posted, *body.Comment)
+	}
+	stored.State = "closed"
+	h.mu.Unlock()
+	h.answer(w, r, http.StatusOK, "", map[string]any{"number": is.Number, "title": is.Title, "state": "closed", "url": is.URL})
 }

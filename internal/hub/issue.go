@@ -1,7 +1,9 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -86,4 +88,47 @@ func (c *Client) IssueComments(ctx context.Context, slug string, number int64, c
 		return CommentPage{}, fmt.Errorf("reading the comments of the issue #%d of %s: %w", number, slug, err)
 	}
 	return page, nil
+}
+
+// CommentIssue posts body as a comment on the issue number of the
+// workspace slug's forge, with the worker credential and the header
+// Idempotency-Key key, and returns the comment's URL. The hub posts one
+// comment for a key: a repeat it took before answers the first answer.
+// Errors are as Issue's.
+func (c *Client) CommentIssue(ctx context.Context, slug string, number int64, body, key string) (string, error) {
+	data, err := json.Marshal(struct {
+		Body string `json:"body"`
+	}{body})
+	if err != nil {
+		return "", err
+	}
+	req, err := c.NewRequest(ctx, http.MethodPost, issuePath(slug, number)+"/comments", bytes.NewReader(data))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", key)
+	resp, err := c.Do(ctx, Worker, req)
+	if err != nil {
+		return "", fmt.Errorf("commenting on the issue #%d of %s: %w", number, slug, err)
+	}
+	defer resp.Body.Close()
+	var answer struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+		return "", fmt.Errorf("commenting on the issue #%d of %s: decoding the answer: %w", number, slug, err)
+	}
+	return answer.URL, nil
+}
+
+// CloseIssue closes the issue number of the workspace slug's forge, with
+// the worker credential and no body, so that no comment is posted with
+// it; closing a closed issue succeeds. Errors are as Issue's.
+func (c *Client) CloseIssue(ctx context.Context, slug string, number int64) error {
+	var closed Issue
+	if err := c.call(ctx, http.MethodPost, issuePath(slug, number)+"/close", &closed); err != nil {
+		return fmt.Errorf("closing the issue #%d of %s: %w", number, slug, err)
+	}
+	return nil
 }
