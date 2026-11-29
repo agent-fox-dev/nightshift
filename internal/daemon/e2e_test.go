@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -3621,4 +3622,132 @@ func TestDaemon_GivesThePlannerTheNotesOfARunningPlanAndOfOneBeforeThePerson(t *
 		pending, err := r.d.Notes().Pending(t.Context(), 1)
 		return err == nil && len(pending) == 0
 	})
+}
+
+// pushAs clones branch of the git remote url with the token pat, as the
+// person does with a credential of their own, commits files on it and
+// pushes it.
+func pushAs(t *testing.T, pat, url, branch string, files map[string]string) {
+	t.Helper()
+	dir := t.TempDir()
+	auth := "http.extraHeader=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x:"+pat))
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
+			"GIT_AUTHOR_NAME=person", "GIT_AUTHOR_EMAIL=person@example.com",
+			"GIT_COMMITTER_NAME=person", "GIT_COMMITTER_EMAIL=person@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	git("-c", auth, "clone", "-q", "--branch", branch, url, ".")
+	for name, content := range files {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", "-A")
+	git("commit", "-q", "-m", "Finish the package by hand")
+	git("-c", auth, "push", "-q", "origin", branch)
+}
+
+func TestDaemon_LandsTheVersionThePersonPushedToAnItemTheyTookOver(t *testing.T) {
+	t.Parallel()
+	f := newImplFlow(t, "")
+	f.leave(t, "first.sh", "echo boom >&2\nexit 1\n")
+	f.faux.Script(t, agrees)
+	r := f.implementsAndLands(t)
+	n, thread, rec := f.ready(t, r)
+
+	id := waitingOn(t, r, n, sched.KindSessionFailed)
+	number, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := r.d.Inbox().Decision(t.Context(), number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(d.Options, func(o inbox.Option) bool { return o.Key == "take_over" }) {
+		t.Fatalf("the session_failed decision offers %+v, want take_over among its options", d.Options)
+	}
+	if code, _, stderr := r.nightshift("decide", id, "--option", "take_over"); code != 0 {
+		t.Fatalf("decide exit code = %d (stderr %q)", code, stderr)
+	}
+	itemShows(t, r, n, "taken over")
+
+	// The thread says where to push, once the take-over has held the item:
+	// the marker shows from its record on.
+	var url, branch string
+	eventually(t, r, "the taken_over entry", func() bool {
+		for _, line := range threadLines(t, r, thread) {
+			if rest, ok := strings.CutPrefix(line, "taken_over "); ok {
+				_, where, _ := strings.Cut(rest, "; push to branch ")
+				where, _, _ = strings.Cut(where, ", then run")
+				branch, url, _ = strings.Cut(where, " of ")
+				return true
+			}
+		}
+		return false
+	})
+	if url != rec.GitURL || branch != rec.Branch {
+		t.Fatalf("the taken_over entry names the branch %q of %q, want %q of %q", branch, url, rec.Branch, rec.GitURL)
+	}
+	before, _ := f.hub.Change("demo", rec.Change)
+	sessions, checks := len(f.hub.Sessions()), len(f.hub.Checks("demo", rec.Change))
+	person := f.hub.AddToken(hubtest.Token{Name: "person", Permissions: []string{"git:read", "git:write"}})
+	// The person finishes the package, as the implementer would have.
+	files := implDone.Files(t)
+	files["api/greet.go"] = "package api\n\n// Greet greets the person.\nfunc Greet() string { return \"hello\" }\n"
+	pushAs(t, person, url, branch, files)
+
+	pushed := before.Version + 1
+	if c, _ := f.hub.Change("demo", rec.Change); c.Version != pushed {
+		t.Fatalf("the hub's change is at version %d after the push, want %d", c.Version, pushed)
+	}
+	if pushes := f.hub.Pushes(); pushes[len(pushes)-1].Credential != person {
+		t.Errorf("the last push bore %q, want the person's token", pushes[len(pushes)-1].Credential)
+	}
+	time.Sleep(5 * passInterval)
+	if got := len(f.hub.Sessions()); got != sessions {
+		t.Errorf("the hub registered %d sessions while the item was taken over, want none", got-sessions)
+	}
+	if got := len(f.hub.Checks("demo", rec.Change)); got != checks {
+		t.Errorf("the hub received %d check reports while the item was taken over, want none", got-checks)
+	}
+
+	if code, stdout, stderr := r.nightshift("item", "resume", strconv.FormatInt(n, 10)); code != 0 || stdout != fmt.Sprintf("resumed item %d\n", n) {
+		t.Fatalf("item resume exit code = %d with %q (stderr %q), want 0 with resumed item %d", code, stdout, stderr, n)
+	}
+	eventually(t, r, "the person's version landed", func() bool {
+		c, _ := f.hub.Change("demo", rec.Change)
+		return c.State == "landed"
+	})
+
+	if got := landBodies(t, f.hub, rec.Change); len(got) == 0 || got[len(got)-1]["expected_version"] != float64(pushed) {
+		t.Errorf("the land requests' bodies are %v, want the last for version %d", got, pushed)
+	}
+	for _, name := range []string{gate.CheckName, review.CheckName, land.ReleaseCheck} {
+		if got := checksOf(f.hub, rec.Change, name); !strings.HasPrefix(got[pushed], "passed") {
+			t.Errorf("the hub holds the results %v of the check %s, want passed on version %d", got, name, pushed)
+		}
+	}
+	for _, s := range f.hub.Sessions()[sessions:] {
+		if s.Archetype == session.RoleImplementer {
+			t.Errorf("an implementer session %s started after the resume, want none", s.ID)
+		}
+	}
+	eventually(t, r, "the item to leave landing", func() bool {
+		it, err := r.d.Items().Get(t.Context(), n)
+		return err == nil && slices.Contains([]string{item.StateVerifying, item.StatePublishing, item.StateDone}, it.State)
+	})
+	if _, obj := r.request(t, http.MethodGet, fmt.Sprintf("/api/v1/items/%d", n)); fmt.Sprint(obj["markers"]) != "[]" {
+		t.Errorf("the item's markers are %v, want none", obj["markers"])
+	}
 }

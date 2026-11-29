@@ -167,6 +167,41 @@ item and keeps beside it the version of the item's change at that moment.
   that fails after the daemon listened closes the listen address with the
   store, as `open` says of every failure
   (`TestRun_AKindOfTheTakeOverThatIsNotDeclaredEndsTheStart`).
+- **`item resume` gives a taken-over item back**, through
+  `takeover.Service.GiveBack`, which the daemon registers with
+  `Scheduler.OnResume`; an item that is not taken over is resumed as any
+  paused one, with no version read and nothing written. A current version
+  greater than the one stored at the take-over is the person's: for an
+  item that is `implementing`, `reviewing` or `landing` every open
+  decision of it is closed as `superseded by version <n>`, and the steps
+  of those states gate and review that version, which has no gate verdict;
+  before an implementation the item goes on with its step. GiveBack starts
+  nothing itself. The take-over ends, with its time and the version where
+  it was read, in one transaction with the `given_back` entry and
+  `item.updated`, so the resume's answer shows no `taken over`
+  (`TestGiveBack_ClosesTheDecisionsOfAnItemWithANewerVersionForItsStep`,
+  `TestGiveBack_LetsTheItemGoOnWithTheStepOfItsState`,
+  `TestGiveBack_ChangesNothingAtTheResumeOfAnItemNotTakenOver`).
+- **A take-over ends at the resume whatever fails**: the pause is cleared
+  before the functions of the resume run and cannot be set again from
+  one. A version that cannot be read ends it with no version and closes
+  nothing (`TestGiveBack_EndsTheTakeOverAllTheSameWhenTheVersionCannotBeRead`);
+  a decision that cannot be closed is written to the log and the
+  take-over ends all the same, since a take-over that outlived its pause
+  would keep the item from landing with nothing left to resume.
+- **The scheduler lets go an item whose decision was answered with an
+  option another package added**, such as `take_over` on
+  `session_failed` and `session_limit`, once the inbox has carried the
+  answer out. The scheduler settled only the answers its own handlers
+  carry out, so an item whose `session_failed` was answered `take_over`
+  was held after its give back for good (`internal/sched/decisions.go`
+  `pendingAnswers`, `TestPass_HoldsAnItemWhoseAnswerIsNotCarriedOutYet`).
+- **The person's version in the take-over flow finishes the package**:
+  the item fails in its first implementation, so the package at its
+  branch head still has a task to do, for which the implementation's step
+  would start a first implementation rather than gate; the test pushes the
+  finished package, as a person who fixes the item does
+  (`TestDaemon_LandsTheVersionThePersonPushedToAnItemTheyTookOver`).
 
 ## Consequences
 
@@ -181,12 +216,14 @@ item and keeps beside it the version of the item's change at that moment.
 - A plan whose rounds ended with a finding of the person pending is
   revised and reviewed once more, past its number of rounds.
 - A taken-over item carries both markers, `paused` and `taken over`, and
-  neither a step, a session nor a landing runs for it until `item resume`.
+  neither a step, a session nor a landing runs for it until `item resume`,
+  after which what the person pushed is gated, reviewed and landed as an
+  implementer's version, with no implementer session before the gate.
 - Every decision of the five kinds offers `take_over` as its last option,
   never recommended unless its opener says so.
 - Tests: `internal/note/note_test.go`, `internal/note/routes_test.go`,
   `internal/takeover/takeover_test.go`, `internal/takeover/routes_test.go`,
-  `internal/takeover/decision_test.go`,
+  `internal/takeover/decision_test.go`, `internal/takeover/giveback_test.go`,
   `TestItemTakeOver_PrintsWhereToPushOrTheRefusal` and
   `TestItemTakeOver_RefusesAWrongCommandLine` (`internal/cli/cli_test.go`),
   `TestItemNote_PrintsTheNoteOrTheRefusal` and

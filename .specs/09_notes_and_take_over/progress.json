@@ -3,7 +3,7 @@
   "spec_id": "09",
   "spec_name": "notes_and_take_over",
   "schema_version": 3,
-  "updated_at": "2026-11-29T15:22:50Z",
+  "updated_at": "2026-11-29T15:38:43Z",
   "tasks": [
     {
       "id": 1,
@@ -570,7 +570,89 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestGiveBack_ClosesTheDecisionsOfAnItemWithANewerVersionForItsStep",
+              "failed": {
+                "at": "2026-11-29T15:30:01Z",
+                "tree": "9c8cf2cf8592fa9248ecd6c56261c4b07c53aad8"
+              },
+              "passed": {
+                "at": "2026-11-29T15:38:36Z",
+                "tree": "39b72fea58c4466a9d8a1f1109445ef38e1a6005"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestGiveBack_LetsTheItemGoOnWithTheStepOfItsState",
+              "failed": {
+                "at": "2026-11-29T15:30:01Z",
+                "tree": "9c8cf2cf8592fa9248ecd6c56261c4b07c53aad8"
+              },
+              "passed": {
+                "at": "2026-11-29T15:38:36Z",
+                "tree": "39b72fea58c4466a9d8a1f1109445ef38e1a6005"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestGiveBack_EndsTheTakeOverAllTheSameWhenTheVersionCannotBeRead",
+              "failed": {
+                "at": "2026-11-29T15:30:01Z",
+                "tree": "9c8cf2cf8592fa9248ecd6c56261c4b07c53aad8"
+              },
+              "passed": {
+                "at": "2026-11-29T15:38:36Z",
+                "tree": "39b72fea58c4466a9d8a1f1109445ef38e1a6005"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestGiveBack_ChangesNothingAtTheResumeOfAnItemNotTakenOver",
+              "failed": {
+                "at": "2026-11-29T15:30:01Z",
+                "tree": "9c8cf2cf8592fa9248ecd6c56261c4b07c53aad8"
+              },
+              "passed": {
+                "at": "2026-11-29T15:38:36Z",
+                "tree": "39b72fea58c4466a9d8a1f1109445ef38e1a6005"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_LandsTheVersionThePersonPushedToAnItemTheyTookOver",
+              "failed": {
+                "at": "2026-11-29T15:30:01Z",
+                "tree": "9c8cf2cf8592fa9248ecd6c56261c4b07c53aad8"
+              },
+              "passed": {
+                "at": "2026-11-29T15:38:36Z",
+                "tree": "39b72fea58c4466a9d8a1f1109445ef38e1a6005"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 6,

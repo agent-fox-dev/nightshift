@@ -535,8 +535,9 @@ func (d *Daemon) wireNotes(st *store.Store, log *event.Log) {
 // wireTakeOver builds the service that hands an item to the person, over
 // the scheduler, whose pause flag holds a taken-over item, and the
 // services that plan, implement and land an item, and registers its
-// route, the marker of a taken-over item, after the landing's, and the
-// landing condition that keeps it from landing. It is there with or
+// route, the marker of a taken-over item, after the landing's, the
+// landing condition that keeps it from landing, and the function that
+// gives the item back at its resume. It is there with or
 // without the steps: a take-over holds the item whatever runs its steps.
 func (d *Daemon) wireTakeOver(st *store.Store, log *event.Log) error {
 	d.takeover = takeover.New(takeover.Config{
@@ -548,6 +549,8 @@ func (d *Daemon) wireTakeOver(st *store.Store, log *event.Log) error {
 		return err
 	}
 	d.takeover.Mount(d.api)
+	// The resume of a taken-over item gives it back.
+	d.sched.OnResume(d.takeover.GiveBack)
 	// The option take_over goes to kinds the scheduler, the implementation,
 	// the review and the landing declared, with or without their steps.
 	var opts takeover.Options = d.inbox

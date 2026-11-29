@@ -55,8 +55,8 @@ func (c *clock) advance(d time.Duration) {
 }
 
 // kinds are the decision kinds that offer the take-over, with the options
-// their packages declare them with, and the kind test, which stands for a
-// kind that offers no take-over.
+// their packages declare them with, and the kinds test and approval,
+// which stand for kinds that offer no take-over.
 var kinds = []inbox.Kind{
 	{Name: sched.KindSessionFailed, Options: []inbox.Option{{Key: "retry", Does: "start the step again"},
 		{Key: "abandon", Does: "end the item without landing"}}},
@@ -71,6 +71,8 @@ var kinds = []inbox.Kind{
 	{Name: land.KindConflict, Options: []inbox.Option{{Key: "retry", Does: "start the implementer on the conflict once more"},
 		{Key: "abandon", Does: "end the item without landing"}}},
 	{Name: "test", Options: []inbox.Option{{Key: "yes", Does: "goes on"}}},
+	{Name: land.KindApproval, Options: []inbox.Option{{Key: "approve", Does: "approves the version"},
+		{Key: "abandon", Does: "ends the item without landing"}}},
 }
 
 // waitTimeout bounds how long a test waits for the scheduler's goroutines.
@@ -285,8 +287,10 @@ func (c *counter) get(n int64) int {
 // the version source, the hub, the holder and the lander, mounted on an
 // API server with the item and inbox routes.
 // With a scheduler, a real one over a fake session runner holds the
-// items, its passes run every few milliseconds, its routes are mounted
-// and its step for implementing counts its calls and asks for a session.
+// items, its passes run every few milliseconds, its routes are mounted,
+// the service's GiveBack is called at each resume, its step for
+// implementing counts its calls and asks for a session, and its steps of
+// the other states before verifying count their calls.
 type fixture struct {
 	path      string
 	scheduled bool
@@ -349,6 +353,12 @@ func (f *fixture) open(t *testing.T) {
 			_, err := f.sched.RunSession(ctx, sched.Request{Spec: session.Spec{Item: it.Number, Role: session.RoleImplementer, Step: "implement"}})
 			return err
 		})
+		for _, state := range []string{item.StatePlanning, item.StateAwaitingApproval, item.StateReady, item.StateReviewing, item.StateLanding} {
+			f.sched.RegisterStep(state, func(_ context.Context, it item.Item) error {
+				f.steps.add(it.Number)
+				return nil
+			})
+		}
 		f.sched.Mount(f.srv)
 		f.holder.next = f.sched
 	}
@@ -369,6 +379,7 @@ func (f *fixture) open(t *testing.T) {
 	}
 	f.svc.Mount(f.srv)
 	if f.scheduled {
+		f.sched.OnResume(f.svc.GiveBack)
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() {

@@ -416,14 +416,24 @@ func TestPass_HoldsAnItemWhoseAnswerIsNotCarriedOutYet(t *testing.T) {
 	completed := session.RunResult{Outcome: session.Completed}
 	for _, tc := range []struct {
 		name, kind, option string
+		// added is whether another service added the option to the kind,
+		// and carries it out with a handler of its own.
+		added bool
 	}{
-		{"session_failed answered retry", sched.KindSessionFailed, "retry"},
-		{"session_limit answered continue", sched.KindSessionLimit, "continue"},
-		{"a decision another service opened answered", "test", "yes"},
+		{"session_failed answered retry", sched.KindSessionFailed, "retry", false},
+		{"session_limit answered continue", sched.KindSessionLimit, "continue", false},
+		{"a decision another service opened answered", "test", "yes", false},
+		{"session_failed answered an option another service added", sched.KindSessionFailed, "elsewhere", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t, 3, func(c *sched.Config) { c.MaxSessions = 2 })
+			if tc.added {
+				if err := f.inbox.AddOption(tc.kind, inbox.Option{Key: tc.option, Does: "handled elsewhere"}); err != nil {
+					t.Fatal(err)
+				}
+				f.inbox.OnAnswer(tc.kind, tc.option, func(context.Context, inbox.Decision) error { return nil })
+			}
 			var actions []action
 			switch tc.kind {
 			case sched.KindSessionFailed:
