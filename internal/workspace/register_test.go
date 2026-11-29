@@ -350,7 +350,9 @@ func TestRegister_RefusesAFailingHealthCommand(t *testing.T) {
 		output     []any
 	}{
 		{name: "exits 3", command: "seq 1 60; exit 3", want: "health command exited 3", output: sixty},
-		{name: "times out", command: "echo started; sleep 60", timeout: "100ms", want: "health command timed out", output: []any{"started"}},
+		// The command touches started once it has written its line, and the
+		// timeout fires then, so that the line is there whatever the load.
+		{name: "times out", command: "echo started; touch started; sleep 60", timeout: "100ms", want: "health command timed out", output: []any{"started"}},
 		{name: "clone fails", command: "true", gitAnswer: http.StatusInternalServerError, want: "cannot clone demo: ", prefixOnly: true},
 	}
 	for _, tt := range tests {
@@ -365,13 +367,14 @@ func TestRegister_RefusesAFailingHealthCommand(t *testing.T) {
 					f.repo.SetAnswer(tt.gitAnswer)
 				}
 				body := map[string]any{"slug": "demo", "health_command": tt.command, "adopt_policy": adopt}
+				var fired <-chan time.Time
 				if tt.timeout != "" {
 					body["health_timeout"] = tt.timeout
+					fired = fireOnceStarted(t, f, tt.timeout)
 				}
 
-				start := time.Now()
 				r := f.register(t, body)
-				elapsed := time.Since(start)
+				answered := time.Now()
 
 				if r.status != http.StatusConflict || r.body["error_type"] != "conflict" {
 					t.Fatalf("answer = %d %s, want 409 conflict", r.status, r.raw)
@@ -383,8 +386,17 @@ func TestRegister_RefusesAFailingHealthCommand(t *testing.T) {
 				if got, ok := r.body["output"]; tt.output != nil && !reflect.DeepEqual(got, tt.output) || tt.output == nil && ok {
 					t.Errorf("output = %#v, want %#v", got, tt.output)
 				}
-				if elapsed > 5*time.Second {
-					t.Errorf("the answer took %v, want it within 5s", elapsed)
+				if fired != nil {
+					// The command sleeps for 60s: an answer soon after the
+					// timeout is one that ended it there.
+					select {
+					case at := <-fired:
+						if took := answered.Sub(at); took > 5*time.Second {
+							t.Errorf("the answer came %v after the timeout, want it within 5s", took)
+						}
+					default:
+						t.Error("the answer came before the timeout fired")
+					}
 				}
 				f.assertNoneStored(t)
 				if puts := f.hub.PolicyPuts("demo"); len(puts) != 0 {
@@ -396,6 +408,42 @@ func TestRegister_RefusesAFailingHealthCommand(t *testing.T) {
 			})
 		}
 	}
+}
+
+// fireOnceStarted makes the timeout of f's health commands fire once the
+// command has created the file started in the clone of demo. The runner
+// also runs the clone's git commands, whose timeouts are not timeout and
+// stay on the wall clock; a health command given another timeout than
+// timeout never fires the channel returned, which gives the moment the
+// timeout fired.
+func fireOnceStarted(t *testing.T, f *fixture, timeout string) <-chan time.Time {
+	t.Helper()
+	ctx := t.Context()
+	marker := filepath.Join(f.clones, "demo", "started")
+	fired := make(chan time.Time, 1)
+	f.runner.SetTimer(func(d time.Duration) <-chan time.Time {
+		if d.String() != timeout {
+			return time.After(d)
+		}
+		fire := make(chan time.Time, 1)
+		go func() {
+			for {
+				if _, err := os.Stat(marker); err == nil {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+			now := time.Now()
+			fired <- now
+			fire <- now
+		}()
+		return fire
+	})
+	return fired
 }
 
 func TestRegister_RejectsAnInvalidBody(t *testing.T) {
