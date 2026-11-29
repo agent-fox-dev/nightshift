@@ -102,14 +102,14 @@ func TestRun_EndsTheProcessesTheCommandStarted(t *testing.T) {
 	t.Parallel()
 	const waits = "echo started; sleep 300 & echo $! > pid; wait"
 	tests := []struct {
-		name    string
-		line    string
-		timeout time.Duration
-		cancel  bool
+		name     string
+		line     string
+		timesOut bool
+		cancel   bool
 	}{
-		{name: "timeout", line: waits, timeout: 100 * time.Millisecond},
-		{name: "cancelled context", line: waits, timeout: time.Minute, cancel: true},
-		{name: "exit leaving a child", line: "echo started; sleep 300 & echo $! > pid", timeout: time.Minute},
+		{name: "timeout", line: waits, timesOut: true},
+		{name: "cancelled context", line: waits, cancel: true},
+		{name: "exit leaving a child", line: "echo started; sleep 300 & echo $! > pid"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -118,22 +118,42 @@ func TestRun_EndsTheProcessesTheCommandStarted(t *testing.T) {
 			pidFile := filepath.Join(dir, "pid")
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
+			// childStarted waits until the command has written its child's
+			// pid, after its line, and reports whether it did before ctx ended.
+			childStarted := func() bool {
+				for ctx.Err() == nil {
+					if data, _ := os.ReadFile(pidFile); strings.HasSuffix(string(data), "\n") {
+						return true
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+				return false
+			}
 			if tt.cancel {
 				// Cancel once the child has started, and 50ms after the start.
 				go func() {
 					time.Sleep(50 * time.Millisecond)
-					for ctx.Err() == nil {
-						if data, _ := os.ReadFile(pidFile); strings.HasSuffix(string(data), "\n") {
-							cancel()
-							return
-						}
-						time.Sleep(5 * time.Millisecond)
+					if childStarted() {
+						cancel()
 					}
 				}()
 			}
 			var runner command.Runner
+			if tt.timesOut {
+				// Time out once the child has started: a wall-clock timeout
+				// can fire before a loaded machine has run the line at all.
+				runner.SetTimer(func(time.Duration) <-chan time.Time {
+					timeout := make(chan time.Time, 1)
+					go func() {
+						if childStarted() {
+							timeout <- time.Now()
+						}
+					}()
+					return timeout
+				})
+			}
 			start := time.Now()
-			res, err := runner.Run(ctx, command.Spec{Dir: dir, Line: tt.line, Timeout: tt.timeout, TailLines: 10})
+			res, err := runner.Run(ctx, command.Spec{Dir: dir, Line: tt.line, Timeout: time.Minute, TailLines: 10})
 			elapsed := time.Since(start)
 			switch {
 			case tt.cancel:
@@ -146,9 +166,8 @@ func TestRun_EndsTheProcessesTheCommandStarted(t *testing.T) {
 			case err != nil:
 				t.Fatalf("Run: %v", err)
 			default:
-				wantTimedOut := tt.timeout < time.Second
-				if res.TimedOut != wantTimedOut || !slices.Equal(res.Tail, []string{"started"}) {
-					t.Errorf("result %+v, want timed out %v with the tail [started]", res, wantTimedOut)
+				if res.TimedOut != tt.timesOut || !slices.Equal(res.Tail, []string{"started"}) {
+					t.Errorf("result %+v, want timed out %v with the tail [started]", res, tt.timesOut)
 				}
 			}
 			if elapsed >= 5*time.Second {
