@@ -157,24 +157,34 @@ type hubState struct{ down atomic.Bool }
 func (h *hubState) Available(hub.Credential) bool { return !h.down.Load() }
 
 // holder records the items held, and holds them with next when it is
-// set.
+// set, else writes what the hold is for in a transaction of log; before, when set, is called once, at the next hold, before
+// anything else.
 type holder struct {
-	mu    sync.Mutex
-	held  []int64
-	next  takeover.Holder
-	fails error
+	mu     sync.Mutex
+	held   []int64
+	next   takeover.Holder
+	fails  error
+	before func()
+	log    *event.Log
 }
 
-func (h *holder) HoldItem(ctx context.Context, n int64) error {
+func (h *holder) HoldItem(ctx context.Context, n int64, with func(tx *event.Tx) error) error {
 	h.mu.Lock()
 	h.held = append(h.held, n)
-	next, fails := h.next, h.fails
+	next, fails, before := h.next, h.fails, h.before
+	h.before = nil
 	h.mu.Unlock()
+	if before != nil {
+		before()
+	}
 	if fails != nil {
 		return fails
 	}
 	if next != nil {
-		return next.HoldItem(ctx, n)
+		return next.HoldItem(ctx, n, with)
+	}
+	if with != nil {
+		return h.log.Tx(ctx, with)
 	}
 	return nil
 }
@@ -336,7 +346,7 @@ func (f *fixture) open(t *testing.T) {
 	f.inbox.Mount(f.srv)
 	f.items = item.New(st, f.inbox, log, ws, f.clock.time, io.Discard)
 	f.items.Mount(f.srv)
-	f.holder, f.lander = &holder{}, &lander{}
+	f.holder, f.lander = &holder{log: log}, &lander{}
 	if f.scheduled {
 		f.sched, err = sched.New(sched.Config{Log: log, Store: st, Items: f.items, Inbox: f.inbox, Runner: f.runner,
 			Workspaces: ws, MaxParallel: 3, Interval: 2 * time.Millisecond, Clock: f.clock.time, Logger: io.Discard})

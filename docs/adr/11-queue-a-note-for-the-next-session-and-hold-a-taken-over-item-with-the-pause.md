@@ -156,6 +156,9 @@ item and keeps beside it the version of the item's change at that moment.
   and an item whose own flag is set already is left as it is with no
   error; `item resume` clears the flag as any other
   (`internal/sched/pause.go`, `TestHoldItem_HoldsTheItemAsAPauseDoes`).
+  Its `with` writes what the hold is for in the transaction that sets
+  the flag, or in one of its own where the flag is set already, under the
+  lock a pause and a resume take.
 - **The marker `taken over` and the landing condition `taken over` read
   the take-overs alone**, and the marker the item's state it is given: a
   marker or condition that read the item's markers or asked
@@ -166,16 +169,25 @@ item and keeps beside it the version of the item's change at that moment.
   unique index over the items of the take-overs without an end), and
   `TakeOver` holds no lock of its own across the hold, so that a function
   the scheduler calls at a resume, under its pause lock, can read the
-  take-overs. Once a take-over is stored it goes on though its caller
-  goes away; a hold that fails removes it. A close of the five kinds'
+  take-overs. The take-over is stored by the hold's `with`, with the
+  item's flag and under the pause lock, so that a resume of an item that
+  was paused before, which gives it back under that lock, comes either
+  before the take-over, and the item is taken over and held, or after
+  it, and gives it back: a take-over stored before its hold was ended by
+  a resume between the two, and the hold then left the item paused and
+  not taken over
+  (`TestTakeOver_OfAPausedItemIsHeldThoughItsResumeComesAsItIsHeld`).
+  Once the hold begins it goes on though its caller goes away; a hold
+  that fails stores nothing. A close of the five kinds'
   decisions that fails after the hold is written to the log, and the
   take-over goes on to its entry and is answered: the item is held, and a
   retry would only answer `already taken over`
   (`TestTakeOver_GoesOnWhenItsDecisionsCannotBeClosed`). The take-over
   appends `item.updated` itself, since the hold appends none for an item a
   pause held before.
-- **A take-over stored before its hold is held at the next start**: a
-  daemon that stopped between the two writes holds, before the scheduler
+- **A take-over that lasts without its hold is held at the next start**:
+  a daemon that stopped after a resume cleared the item's flag and before
+  the resume's give back ended the take-over holds, before the scheduler
   starts, the item of every take-over that lasts (`takeover.Service.Recover`,
   `TestRecover_HoldsTheItemsOfTheTakeOversADaemonStoppedBeforeTheirHold`).
 - **A take-over whose version cannot be read while the hub is

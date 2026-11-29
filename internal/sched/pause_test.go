@@ -718,7 +718,7 @@ func TestHoldItem_HoldsTheItemAsAPauseDoes(t *testing.T) {
 			tc.before(t, f, n)
 			events := len(f.events(t))
 
-			if err := f.sched.HoldItem(ctx, n); err != nil {
+			if err := f.sched.HoldItem(ctx, n, nil); err != nil {
 				t.Fatalf("HoldItem(%d): %v", n, err)
 			}
 
@@ -767,7 +767,7 @@ func TestHoldItem_RefusesAnUnknownOrEndedItem(t *testing.T) {
 			n := tc.item(t, f)
 			events := len(f.events(t))
 
-			err := f.sched.HoldItem(ctx, n)
+			err := f.sched.HoldItem(ctx, n, nil)
 
 			if err == nil || errors.Is(err, item.ErrNotFound) != tc.notFound {
 				t.Errorf("HoldItem(%d) = %v, want an error (item.ErrNotFound: %t)", n, err, tc.notFound)

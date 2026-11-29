@@ -92,6 +92,45 @@ func TestTakeOver_HoldsTheItemUntilItIsGivenBack(t *testing.T) {
 	}
 }
 
+func TestTakeOver_OfAPausedItemIsHeldThoughItsResumeComesAsItIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, true)
+	it := f.in(t, item.StateImplementing)
+	n := it.Number
+	if _, err := f.sched.PauseItem(ctx, n); err != nil {
+		t.Fatalf("PauseItem(%d): %v", n, err)
+	}
+	// The person's resume of the paused item comes as the take-over holds
+	// it.
+	f.holder.before = func() {
+		if _, err := f.sched.ResumeItem(ctx, n); err != nil {
+			t.Errorf("ResumeItem(%d): %v", n, err)
+		}
+	}
+
+	if _, err := f.svc.TakeOver(ctx, n, takeover.ViaCommand); err != nil {
+		t.Fatalf("TakeOver(%d): %v", n, err)
+	}
+
+	_, lasting, err := f.svc.Lasting(ctx, n)
+	if err != nil || !lasting || !f.sched.Paused(n) {
+		t.Errorf("after the take-over the item is taken over %t (%v) and paused %t, want both", lasting, err, f.sched.Paused(n))
+	}
+	if got := f.get(t, n).Markers; !slices.Contains(got, takeover.Marker) {
+		t.Errorf("the item's markers are %v, want taken over", got)
+	}
+	var kinds []string
+	for _, e := range f.entries(t, it.Thread) {
+		if e.Kind == takeover.EntryTakenOver || e.Kind == takeover.EntryGivenBack {
+			kinds = append(kinds, e.Kind)
+		}
+	}
+	if !slices.Equal(kinds, []string{takeover.EntryTakenOver}) {
+		t.Errorf("the thread holds the entries %v, want [taken_over] alone", kinds)
+	}
+}
+
 func TestRecover_HoldsTheItemsOfTheTakeOversADaemonStoppedBeforeTheirHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -88,9 +88,11 @@ type Hub interface {
 	Available(hub.Credential) bool
 }
 
-// Holder holds an item with its own pause flag; *sched.Scheduler is one.
+// Holder holds an item with its own pause flag, and writes with, when it
+// is not nil, in the transaction that sets the flag, under the lock a
+// resume takes; *sched.Scheduler is one.
 type Holder interface {
-	HoldItem(ctx context.Context, n int64) error
+	HoldItem(ctx context.Context, n int64, with func(tx *event.Tx) error) error
 }
 
 // Lander takes a landing condition; *land.Service is one.
@@ -178,9 +180,12 @@ func New(c Config) *Service {
 // ErrEnded; one with no change yet with ErrNoChange; one that is taken
 // over already with ErrTakenOver; and, when the version cannot be read,
 // ErrHubUnavailable while the hub is unavailable to the worker token,
-// else ErrHub with the first line of the error. Once the take-over is
-// stored it goes on though ctx ends; a hold that fails removes it and
-// returns the error.
+// else ErrHub with the first line of the error. The take-over is stored
+// with the hold's flag, under the scheduler's lock of a pause and a
+// resume, so that a resume, which gives the item back under that lock,
+// comes either before it, and the item is taken over and held, or after
+// it, and gives it back; a hold that fails stores nothing and returns the
+// error. Once the hold begins it goes on though ctx ends.
 //
 // TakeOver holds no lock of its own across the hold, so that a function
 // the scheduler calls at a resume may read the take-overs; at most one
@@ -217,16 +222,16 @@ func (s *Service) TakeOver(ctx context.Context, n int64, via string) (Result, er
 		message, _, _ := strings.Cut(err.Error(), "\n")
 		return Result{}, &failure{is: ErrHub, message: message}
 	}
-	id, err := s.insert(ctx, n, v.Number, via)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	// The take-over is stored: what follows it is done though the caller
-	// goes away.
+	// The hold stores the take-over: what follows it is done though the
+	// caller goes away.
 	ctx = context.WithoutCancel(ctx)
-	if err := s.holder.HoldItem(ctx, n); err != nil {
-		if _, rmErr := s.db.ExecContext(ctx, `DELETE FROM takeovers WHERE id = ?`, id); rmErr != nil {
-			err = errors.Join(err, fmt.Errorf("removing the take-over: %w", rmErr))
+	err = s.holder.HoldItem(ctx, n, func(tx *event.Tx) error { return s.insert(ctx, tx, n, v.Number, via) })
+	if err != nil {
+		if errors.Is(err, ErrTakenOver) {
+			return Result{}, err
 		}
 		return Result{}, fmt.Errorf("item %d: holding it: %w", n, err)
 	}
@@ -290,7 +295,7 @@ func (s *Service) Recover(ctx context.Context) error {
 		case it.State == item.StateDone || it.State == item.StateAbandoned:
 			continue
 		}
-		if err := s.holder.HoldItem(ctx, n); err != nil {
+		if err := s.holder.HoldItem(ctx, n, nil); err != nil {
 			errs = append(errs, fmt.Errorf("item %d: holding it: %w", n, err))
 		}
 	}
@@ -302,20 +307,22 @@ func alreadyTakenOver(n int64) error {
 	return &failure{is: ErrTakenOver, message: fmt.Sprintf("item %d is already taken over", n)}
 }
 
-// insert stores a take-over of the item n at version, by via, started at
-// the clock's time, and returns its id; one that lasts already is
-// ErrTakenOver.
-func (s *Service) insert(ctx context.Context, n int64, version int, via string) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO takeovers (item, version, via, started) VALUES (?, ?, ?, ?)`,
-		n, version, via, s.clock().UnixNano())
-	if err != nil {
-		// Another take-over of the item was stored since it was read.
-		if _, lasting, lerr := s.Lasting(ctx, n); lerr == nil && lasting {
-			return 0, alreadyTakenOver(n)
-		}
-		return 0, fmt.Errorf("item %d: storing its take-over: %w", n, err)
+// insert stores in tx a take-over of the item n at version, by via,
+// started at the clock's time; one that lasts already is ErrTakenOver.
+func (s *Service) insert(ctx context.Context, tx *event.Tx, n int64, version int, via string) error {
+	var lasting int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM takeovers WHERE item = ? AND ended IS NULL`, n).Scan(&lasting); err != nil {
+		return fmt.Errorf("item %d: reading its take-over: %w", n, err)
 	}
-	return res.LastInsertId()
+	if lasting > 0 {
+		// Another take-over of the item was stored since it was read.
+		return alreadyTakenOver(n)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO takeovers (item, version, via, started) VALUES (?, ?, ?, ?)`,
+		n, version, via, s.clock().UnixNano()); err != nil {
+		return fmt.Errorf("item %d: storing its take-over: %w", n, err)
+	}
+	return nil
 }
 
 // closeOpen closes the open decisions of the item n of the kinds, of
