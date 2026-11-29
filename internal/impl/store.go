@@ -117,6 +117,10 @@ func init() {
 		// that was evaluated last, whether or not they were written to its
 		// thread.
 		`ALTER TABLE impl_items ADD COLUMN outside_now TEXT NOT NULL DEFAULT '[]'`,
+		// The findings a version's review came with, and the decision a
+		// disagreement about it opened.
+		`ALTER TABLE impl_versions ADD COLUMN review_findings TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE impl_versions ADD COLUMN review_decision INTEGER NOT NULL DEFAULT 0`,
 	)
 }
 

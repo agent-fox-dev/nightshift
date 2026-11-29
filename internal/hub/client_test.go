@@ -635,3 +635,36 @@ func TestClient_ReadsFilesAndDirectoriesAtARevision(t *testing.T) {
 		t.Errorf("File at a revision the repository lacks = %v, want 404 ref_not_found", err)
 	}
 }
+
+func TestClient_ReadsTheDiffOfAVersionOfAChange(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	repo := h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+	repo.AddCommitTo(t, "feature", map[string]string{"greet.go": "package greet\n"}, "Greet")
+	ch, err := c.OpenChange(ctx, "demo", hub.NewChange{Source: hub.ChangeSource{WorkspaceSlug: "demo", Branch: "feature"},
+		Title: "Greet", Intent: "Greet the person."})
+	if err != nil {
+		t.Fatalf("OpenChange: %v", err)
+	}
+	repo.AddCommitTo(t, "feature", map[string]string{"greet.go": "package greet\n\nconst hello = \"hello\"\n"}, "Say hello")
+
+	// Each version's diff is the one against its own base, whole.
+	for version, line := range map[int]string{1: "+package greet", 2: "+const hello = \"hello\""} {
+		text, truncated, err := c.ChangeDiff(ctx, "demo", ch.Number, version)
+		if err != nil || truncated || !strings.Contains(text, "+++ b/greet.go") || !strings.Contains(text, line) {
+			t.Errorf("ChangeDiff of version %d = %q, %v, %v; want the patch of greet.go with the line %q, not cut", version, text, truncated, err, line)
+		}
+	}
+
+	h.SetDiff("demo", ch.Number, 2, "+cut here", true)
+	if text, truncated, err := c.ChangeDiff(ctx, "demo", ch.Number, 2); err != nil || !truncated || text != "+cut here" {
+		t.Errorf("ChangeDiff of a diff the hub cut = %q, %v, %v; want its text and that it was cut", text, truncated, err)
+	}
+	var he *hub.Error
+	if _, _, err := c.ChangeDiff(ctx, "demo", ch.Number, 9); !errors.As(err, &he) || he.Status != http.StatusNotFound {
+		t.Errorf("ChangeDiff of a version the change does not have = %v, want 404", err)
+	}
+}

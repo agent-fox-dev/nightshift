@@ -30,6 +30,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
+	"github.com/agent-fox-dev/nightshift/internal/review"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
@@ -96,11 +97,11 @@ type Env struct {
 	// a new item stays new until something else moves it, so that a test
 	// walks its items through their states by hand.
 	NoPlanSteps bool
-	// NoImplSteps starts the daemon without the steps that implement an
-	// item, their start guard and the move to implementing of an item
-	// whose implementer started: a ready item stays ready until something
-	// else moves it, so that a test walks its items through their states
-	// by hand, with steps of its own.
+	// NoImplSteps starts the daemon without the steps that implement and
+	// review an item, their start guard and the move to implementing of
+	// an item whose implementer started: a ready item stays ready until
+	// something else moves it, so that a test walks its items through
+	// their states by hand, with steps of its own.
 	NoImplSteps bool
 
 	// Stdin is what the session helper reads its command from; nil means
@@ -373,9 +374,10 @@ func (d *Daemon) wirePlanning(st *store.Store, log *event.Log) error {
 
 // wireImplementation builds the service that implements a ready item and
 // gates every version of its change, over the services that plan one, and
-// registers its step and its start guard with the scheduler. The gate
-// runs as the session user, through the daemon's runner, and its output
-// is read as that user.
+// the one that has every gated version reviewed, and registers their
+// steps and the start guard with the scheduler. The gate runs as the
+// session user, through the daemon's runner, and its output is read as
+// that user.
 func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) error {
 	d.impl = impl.New(impl.Config{
 		Store: st, Log: log, Hub: d.hub, Items: d.items, Inbox: d.inbox, Changes: d.changes, Plans: d.plans,
@@ -387,8 +389,17 @@ func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) error {
 	if err := d.impl.RegisterDecisions(); err != nil {
 		return err
 	}
+	// The review of every gated version, over the implementation; its
+	// decision and its handlers are there with or without the steps too.
+	d.review = review.New(review.Config{
+		Hub: d.hub, Items: d.items, Inbox: d.inbox, Changes: d.changes, Impl: d.impl, Sessions: d.sched, Logger: d.stderr,
+	})
+	if err := d.review.RegisterDecisions(); err != nil {
+		return err
+	}
 	if !d.env.NoImplSteps {
 		d.impl.RegisterSteps()
+		d.review.RegisterSteps()
 	}
 	return nil
 }
@@ -557,6 +568,7 @@ type Daemon struct {
 	changes    *change.Service
 	plans      *plan.Service
 	impl       *impl.Service
+	review     *review.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
@@ -616,6 +628,10 @@ func (d *Daemon) Plans() *plan.Service { return d.plans }
 // sessions and holds an item back for the packages its package depends
 // on.
 func (d *Daemon) Impl() *impl.Service { return d.impl }
+
+// Review reviews every gated version of an item's change and takes a
+// disagreement to the person.
+func (d *Daemon) Review() *review.Service { return d.review }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

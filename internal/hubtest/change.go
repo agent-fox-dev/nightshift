@@ -25,6 +25,7 @@ const (
 	RouteChange        = "GET /api/v1/workspaces/{slug}/changes/{number}"
 	RouteSetChange     = "PATCH /api/v1/workspaces/{slug}/changes/{number}"
 	RouteReportCheck   = "PUT /api/v1/workspaces/{slug}/changes/{number}/checks/{name}"
+	RouteChangeDiff    = "GET /api/v1/workspaces/{slug}/changes/{number}/diff"
 )
 
 // ChangeSource is the branch a change lands, in a task fork of the
@@ -436,6 +437,8 @@ type changeDetails struct {
 	// checks are the results reported for the change's versions, one for
 	// each version and name.
 	checks []Check
+	// diffs are the diffs a test gave the change's versions, by version.
+	diffs map[int]scriptedDiff
 }
 
 // detailsOf is the details of the change c, with its first version. The
@@ -811,4 +814,82 @@ func (h *Hub) reportCheck(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.fail(w, r, http.StatusBadRequest, "invalid_request", refusal)
 	}
+}
+
+// scriptedDiff is a diff a test gave a version of a change, and whether
+// the hub says it cut it.
+type scriptedDiff struct {
+	text      string
+	truncated bool
+}
+
+// SetDiff makes text what the hub answers as the diff of the version of
+// the change number of the workspace slug, in place of the one its
+// repositories give, with the header that says the hub cut it when
+// truncated.
+func (h *Hub) SetDiff(slug string, number int64, version int, text string, truncated bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if c := h.changeOf(slug, number); c != nil {
+		d := h.detailsOf(c)
+		if d.diffs == nil {
+			d.diffs = map[int]scriptedDiff{}
+		}
+		d.diffs[version] = scriptedDiff{text: text, truncated: truncated}
+	}
+}
+
+// getChangeDiff answers the diff of a version of a change against the
+// version's base as a patch, the newest version's when the query names
+// none: 404 not_found for a version the change does not have.
+func (h *Hub) getChangeDiff(w http.ResponseWriter, r *http.Request) {
+	_, target, ok := h.workspaceAs(w, r, "changes:read", "changes:write")
+	if !ok || h.scripted(w, r, RouteChangeDiff) {
+		return
+	}
+	if format := r.URL.Query().Get("format"); format != "patch" {
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "the fake hub answers a diff with format=patch only")
+		return
+	}
+	number, _ := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	if err := h.keepVersions(target, number); err != nil {
+		h.fail(w, r, http.StatusInternalServerError, "internal", "reading the change's versions: "+err.Error())
+		return
+	}
+	h.mu.Lock()
+	c := h.changeOf(target.Slug, number)
+	if c == nil {
+		h.mu.Unlock()
+		h.fail(w, r, http.StatusNotFound, "change_not_found", "no such change")
+		return
+	}
+	d := h.detailsOf(c)
+	version := len(d.versions)
+	if asked := r.URL.Query().Get("version"); asked != "" && asked != "latest" {
+		// A version that is no number is one the change does not have.
+		version, _ = strconv.Atoi(asked)
+	}
+	if version < 1 || version > len(d.versions) {
+		h.mu.Unlock()
+		h.fail(w, r, http.StatusNotFound, "not_found", "the change has no such version")
+		return
+	}
+	v := d.versions[version-1]
+	diff, given := d.diffs[version]
+	h.mu.Unlock()
+	if !given {
+		repo := h.Repository(target.OrgSlug, target.Slug)
+		out, err := gitBytes(repo.Dir(), "diff", v.BaseSHA, v.HeadSHA)
+		if err != nil {
+			h.fail(w, r, http.StatusNotFound, "ref_not_found", "the version's commits are gone: "+err.Error())
+			return
+		}
+		diff.text = string(out)
+	}
+	h.note(r, http.StatusOK, "")
+	w.Header().Set("Content-Type", "text/x-diff")
+	if diff.truncated {
+		w.Header().Set("X-Parley-Truncated", "true")
+	}
+	io.WriteString(w, diff.text)
 }

@@ -201,6 +201,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteChange, h.getChange)
 	mux.HandleFunc(RouteSetChange, h.setChange)
 	mux.HandleFunc(RouteReportCheck, h.reportCheck)
+	mux.HandleFunc(RouteChangeDiff, h.getChangeDiff)
 	mux.HandleFunc(RouteFile, h.getFile)
 	mux.HandleFunc(RouteTree, h.getTree)
 	mux.HandleFunc("/git/", h.gitEndpoint)
