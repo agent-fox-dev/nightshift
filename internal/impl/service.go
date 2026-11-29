@@ -24,11 +24,13 @@ import (
 )
 
 // Scheduler is what the service asks of the scheduler: the sessions of
-// its steps, and a place for its steps and its start guard.
+// its steps, a place for its steps and its start guard, and a pass when
+// an item got work to do.
 type Scheduler interface {
 	RunSession(ctx context.Context, req sched.Request) (session.RunResult, error)
 	RegisterStep(state string, fn sched.StepFunc)
 	RegisterGuard(name string, g sched.Guard)
+	Wake()
 }
 
 // Plans is what the service reads of the items' plans: the package text
@@ -85,6 +87,13 @@ type Service struct {
 	// the service's evaluation; a test replaces it to see what is
 	// evaluated.
 	evaluate func(ctx context.Context, n int64, ch hub.Change) error
+	// gate runs the gate on the current version of an item's change and
+	// stores its verdict with the version; a test replaces it likewise.
+	gate func(ctx context.Context, n int64, ch hub.Change) error
+	// report sends the check reports of an item the hub has not taken and
+	// does what follows the verdict of each it took; a test replaces it
+	// likewise.
+	report func(ctx context.Context, n int64) error
 
 	// guard makes the dependency guard's reads of the hub run one at a
 	// time and guards branches.
@@ -100,7 +109,7 @@ func New(c Config) *Service {
 		cursor: c.Log.Newest(), branches: map[string]*branchState{},
 	}
 	s.sub = c.Log.SubscribeNow()
-	s.evaluate = s.evaluation
+	s.evaluate, s.gate, s.report = s.evaluation, s.gating, s.reporting
 	if s.clock == nil {
 		s.clock = time.Now
 	}
@@ -110,12 +119,13 @@ func New(c Config) *Service {
 	return s
 }
 
-// RegisterSteps registers the service's step of the state ready and its
-// start guard with the scheduler, and makes the follower move an item to
+// RegisterSteps registers the service's step of the states ready and
+// implementing and its start guard with the scheduler, and makes the follower move an item to
 // implementing when its implementer starts. Without it the service does
 // nothing by itself.
 func (s *Service) RegisterSteps() {
 	s.sessions.RegisterGuard(GuardName, s.DependencyGuard)
 	s.sessions.RegisterStep(item.StateReady, s.Step)
+	s.sessions.RegisterStep(item.StateImplementing, s.Step)
 	s.moves.Store(true)
 }

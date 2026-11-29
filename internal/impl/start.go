@@ -10,7 +10,6 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/item"
-	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 )
 
@@ -23,11 +22,14 @@ const StepName = "implement"
 const startReason = "implementer session started"
 
 // Step is the step of the items this package drives. An item that is
-// ready gets its implementer; an item in any other state is left as it
-// is.
+// ready gets its implementer, an implementing item what it needs next;
+// an item in any other state is left as it is.
 func (s *Service) Step(ctx context.Context, it item.Item) error {
-	if it.State == item.StateReady {
+	switch it.State {
+	case item.StateReady:
 		return s.start(ctx, it)
+	case item.StateImplementing:
+		return s.advance(ctx, it.Number)
 	}
 	return nil
 }
@@ -40,8 +42,9 @@ func (s *Service) Step(ctx context.Context, it item.Item) error {
 // change is opened once the session pushed its branch. The item stays
 // ready until the session starts, so that the scheduler's start order and
 // guards hold for it; it stays ready too when the session was not started
-// or did not complete, and the step is called again. While the hub is not
-// available nothing is sent.
+// or did not complete, and the step is called again. After a session that
+// completed the call goes on as the step of an implementing item does.
+// While the hub is not available nothing is sent.
 func (s *Service) start(ctx context.Context, it item.Item) error {
 	if !s.hub.Available(hub.Worker) {
 		return nil
@@ -70,37 +73,15 @@ func (s *Service) start(ctx context.Context, it item.Item) error {
 		}
 		version = ch.Version
 	}
-	st, err := s.read(ctx, it.Number)
-	if err != nil {
-		return err
-	}
-	if err := s.storeStart(ctx, it.Number, dir, rec.Change, version); err != nil {
-		return err
-	}
 	// The item may have moved while the hub was asked.
 	if now, err := s.items.Get(ctx, it.Number); err != nil || now.State != item.StateReady {
 		return err
 	}
-	res, err := s.sessions.RunSession(ctx, sched.Request{
-		Spec: session.Spec{
-			Item: it.Number, Role: session.RoleImplementer, Step: StepName, Fork: rec.Fork, Branch: rec.Branch,
-			Prompt: "/af-impl " + dir + " --unattended --no-merge --result {result}",
-			Accept: func(ctx context.Context, res session.RunResult) error { return s.accept(ctx, it.Number, res) },
-		},
-		Class: st.class,
-	})
-	switch {
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case errors.Is(err, sched.ErrNotStarted):
-		return nil
-	case err != nil:
+	on, err := s.implement(ctx, it.Number, rec, dir, version)
+	if err != nil || !on {
 		return err
 	}
-	if res.Outcome != session.Completed {
-		return nil
-	}
-	return s.implemented(ctx, it.Number, res)
+	return s.advance(ctx, it.Number)
 }
 
 // Follow reads the event log from where it stood when the service was

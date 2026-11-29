@@ -194,3 +194,80 @@ func (s *Service) storeVersion(ctx context.Context, n, change int64, version int
 		return err
 	})
 }
+
+// SetClass sets the class the sessions of the item n are asked for with
+// from now on: a repair goes before the other items' sessions. An item no
+// class was set for is asked for with the zero class, by which the
+// scheduler places it by its state.
+func (s *Service) SetClass(ctx context.Context, n int64, class sched.Class) error {
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO impl_items (item, class) VALUES (?, ?)
+			ON CONFLICT (item) DO UPDATE SET class = excluded.class`, n, class)
+		return err
+	})
+}
+
+// Class is the class set for the sessions of the item n, the zero class
+// for an item none was set for.
+func (s *Service) Class(ctx context.Context, n int64) (sched.Class, error) {
+	st, err := s.read(ctx, n)
+	return st.class, err
+}
+
+// versionState is what the store holds of one version of an item's
+// change: whether it was evaluated, and the gate's verdict on it, empty
+// until there is one.
+type versionState struct {
+	evaluated bool
+	gate      string
+}
+
+// version is what the store holds of the version of the change of the
+// item n, the zero value for a version nothing was stored of.
+func (s *Service) version(ctx context.Context, n, change int64, version int) (versionState, error) {
+	var v versionState
+	err := s.db.QueryRowContext(ctx, `SELECT evaluated, gate_verdict FROM impl_versions
+		WHERE item = ? AND change_number = ? AND version = ?`, n, change, version).Scan(&v.evaluated, &v.gate)
+	if errors.Is(err, sql.ErrNoRows) {
+		return versionState{}, nil
+	}
+	if err != nil {
+		return versionState{}, fmt.Errorf("item %d: reading version %d of its change: %w", n, version, err)
+	}
+	return v, nil
+}
+
+// setEvaluated notes the version of the change of the item n with its
+// head as evaluated: what the hub's policy asks of it was read and dealt
+// with.
+func (s *Service) setEvaluated(ctx context.Context, n, change int64, version int, head string) error {
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO impl_versions (item, change_number, version, head, evaluated) VALUES (?, ?, ?, ?, 1)
+			ON CONFLICT (item, change_number, version) DO UPDATE SET evaluated = 1`, n, change, version, head)
+		return err
+	})
+}
+
+// setGate stores the gate's verdict on the version of the change of the
+// item n with its head, gatePassed or gateFailed, with the gate's summary
+// and the end of its output.
+func (s *Service) setGate(ctx context.Context, n, change int64, version int, head, verdict, summary, tail string) error {
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO impl_versions (item, change_number, version, head, gate_verdict, gate_summary, gate_tail)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (item, change_number, version) DO UPDATE SET gate_verdict = excluded.gate_verdict,
+				gate_summary = excluded.gate_summary, gate_tail = excluded.gate_tail`, n, change, version, head, verdict, summary, tail)
+		return err
+	})
+}
+
+// unsettled is how many check reports of the item n the hub has not
+// taken, or took without what follows their verdict being done.
+func (s *Service) unsettled(ctx context.Context, n int64) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM impl_checks WHERE item = ? AND (taken = 0 OR followed = 0)`, n).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("item %d: reading its check reports: %w", n, err)
+	}
+	return count, nil
+}

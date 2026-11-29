@@ -25,6 +25,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
@@ -232,6 +233,7 @@ func (k *keptPlans) Kept(_ context.Context, n int64) (plan.Package, error) {
 // request with the next scripted session, calling the request's Accept
 // before a session completes, as the session service does, and recording
 // what it answered. A request nothing is scripted for ends interrupted.
+// It counts how often it was woken.
 type fakeScheduler struct {
 	mu       sync.Mutex
 	requests []sched.Request
@@ -239,6 +241,9 @@ type fakeScheduler struct {
 	script   []func(req sched.Request) (session.RunResult, error)
 	guards   map[string]sched.Guard
 	steps    map[string]sched.StepFunc
+	wakes    int
+	// seen, when set, is told of each request as it is asked.
+	seen func(req sched.Request)
 }
 
 // then scripts the next session asked for.
@@ -255,7 +260,11 @@ func (s *fakeScheduler) RunSession(ctx context.Context, req sched.Request) (sess
 	if len(s.script) > 0 {
 		run, s.script = s.script[0], s.script[1:]
 	}
+	seen := s.seen
 	s.mu.Unlock()
+	if seen != nil {
+		seen(req)
+	}
 	if run == nil {
 		return session.RunResult{Outcome: session.Interrupted}, nil
 	}
@@ -288,6 +297,19 @@ func (s *fakeScheduler) RegisterGuard(name string, g sched.Guard) {
 		s.guards = map[string]sched.Guard{}
 	}
 	s.guards[name] = g
+}
+
+func (s *fakeScheduler) Wake() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.wakes++
+}
+
+// woken is how often the service woke the scheduler.
+func (s *fakeScheduler) woken() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.wakes
 }
 
 // asked is the requests the service made, in order.
@@ -346,8 +368,11 @@ func (b *lockedBuffer) String() string {
 // real item service, inbox, event log and change service, against a fake
 // hub that holds the workspace demo, with a stub of the plan service's
 // kept packages and a stub scheduler. The service's steps and guard are
-// registered with the stub scheduler.
+// registered with the stub scheduler. The store is a file the fixture can
+// open again, as a daemon that is started again does.
 type fixture struct {
+	path     string
+	store    *store.Store
 	hub      *hubtest.Hub
 	repo     *hubtest.Repository
 	client   *hub.Client
@@ -371,7 +396,20 @@ func newFixture(t *testing.T) *fixture {
 		clock: &testClock{now: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}, logs: &lockedBuffer{},
 	}
 	f.repo = h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
-	st := storetest.Open(t)
+	f.path = storetest.Path(t)
+	f.open(t)
+	return f
+}
+
+// open opens the fixture's store and makes the services over it.
+func (f *fixture) open(t *testing.T) {
+	t.Helper()
+	st, err := store.Open(f.path)
+	if err != nil {
+		t.Fatalf("opening the store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	f.store = st
 	log, err := event.Open(st, time.Now)
 	if err != nil {
 		t.Fatal(err)
@@ -402,7 +440,16 @@ func newFixture(t *testing.T) *fixture {
 		Plans: f.plans, Sessions: f.sessions, Clock: f.clock.Now, Logger: f.logs,
 	})
 	f.svc.RegisterSteps()
-	return f
+}
+
+// restart closes the store and makes the services again over what it
+// kept, as a daemon that is started again does.
+func (f *fixture) restart(t *testing.T) {
+	t.Helper()
+	if err := f.store.Close(); err != nil {
+		t.Fatalf("closing the store: %v", err)
+	}
+	f.open(t)
 }
 
 // planned creates a change request whose kept package is the greeting
@@ -490,6 +537,66 @@ func (f *fixture) pushing(t *testing.T, files map[string]string, result string) 
 		}
 		return session.RunResult{ID: "s-1", Outcome: session.Completed, ResultFile: []byte(result)}, nil
 	}
+}
+
+// working gives a planned item its fork and its change with the greeting
+// package, and moves it to implementing. With finished the implementer's
+// tree, every task done, is pushed as the change's version 2; without it
+// the change stays at version 1, whose package has its task to do.
+func (f *fixture) working(t *testing.T, finished bool) (item.Item, change.Record) {
+	t.Helper()
+	it := f.planned(t)
+	rec := f.drafted(t, it.Number, greeting.files(t))
+	if finished {
+		f.push(t, rec, "hello")
+	}
+	return f.move(t, it.Number, item.StateImplementing), rec
+}
+
+// push commits the finished greeting package with a greeting of its own
+// to the branch of the change rec names, which is a new version of it.
+func (f *fixture) push(t *testing.T, rec change.Record, word string) {
+	t.Helper()
+	files := implemented(t, greeting.finished())
+	files["greet.go"] = "package greet\n\n// Greet greets the person.\nfunc Greet() string { return \"" + word + "\" }\n"
+	f.hub.Repository("acme", rec.Fork).AddCommitTo(t, rec.Branch, files, "Say "+word)
+}
+
+// version is the version the hub's change of rec has now.
+func (f *fixture) version(t *testing.T, rec change.Record) int {
+	t.Helper()
+	c, ok := f.hub.Change(rec.Workspace, rec.Change)
+	if !ok {
+		t.Fatalf("the hub has no change %d of %s", rec.Change, rec.Workspace)
+	}
+	return c.Version
+}
+
+// step calls the step of the item n as it is now.
+func (f *fixture) step(t *testing.T, n int64) {
+	t.Helper()
+	if err := f.svc.Step(context.Background(), f.get(t, n)); err != nil {
+		t.Fatalf("Step(%d): %v", n, err)
+	}
+}
+
+// waiting is the findings that wait for the item n.
+func (f *fixture) waiting(t *testing.T, n int64) []impl.Finding {
+	t.Helper()
+	w, err := f.svc.Waiting(context.Background(), n)
+	if err != nil {
+		t.Fatalf("Waiting(%d): %v", n, err)
+	}
+	return w
+}
+
+// ids is the ids of findings, in order.
+func ids(findings []impl.Finding) []string {
+	out := []string{}
+	for _, f := range findings {
+		out = append(out, f.ID)
+	}
+	return out
 }
 
 // evaluated is one call of the evaluation: the item, and the change and

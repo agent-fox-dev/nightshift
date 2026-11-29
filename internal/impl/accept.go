@@ -147,24 +147,6 @@ func (s *Service) openChange(ctx context.Context, rec change.Record, dir, sessio
 	return opened, err
 }
 
-// implemented is what follows an implementer session of the item n that
-// completed, and so was accepted: the open items its result names become
-// linked items, and the version it pushed is evaluated.
-func (s *Service) implemented(ctx context.Context, n int64, res session.RunResult) error {
-	if err := s.HandleResult(ctx, n, res.ResultFile); err != nil {
-		return err
-	}
-	rec, err := s.changes.Get(ctx, n)
-	if err != nil {
-		return err
-	}
-	ch, err := s.hub.Change(ctx, rec.Workspace, rec.Change)
-	if err != nil {
-		return err
-	}
-	return s.evaluate(ctx, n, ch)
-}
-
 // evaluation is the evaluation of the current version of the item n's
 // change ch. Until what the hub's policy asks of a version is read, it
 // notes the version as one that is not evaluated.

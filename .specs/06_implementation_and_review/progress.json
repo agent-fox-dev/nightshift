@@ -3,7 +3,7 @@
   "spec_id": "06",
   "spec_name": "implementation_and_review",
   "schema_version": 3,
-  "updated_at": "2026-11-29T01:47:45Z",
+  "updated_at": "2026-11-29T01:58:08Z",
   "tasks": [
     {
       "id": 1,
@@ -126,7 +126,137 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/impl:TestRework_StoresFindingsAndSendsTheItemBack",
+              "failed": {
+                "at": "2026-11-29T01:54:19Z",
+                "tree": "c33e0982e3a92af5d0cda7d8f83aee15c6b5437a"
+              },
+              "passed": {
+                "at": "2026-11-29T01:58:05Z",
+                "tree": "8745a36835c9b58838917d6ca327db3e759ccf99"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/impl:TestRework_RefusesWhatItCannotStore",
+              "failed": {
+                "at": "2026-11-29T01:54:19Z",
+                "tree": "c33e0982e3a92af5d0cda7d8f83aee15c6b5437a"
+              },
+              "passed": {
+                "at": "2026-11-29T01:58:05Z",
+                "tree": "8745a36835c9b58838917d6ca327db3e759ccf99"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/impl:TestStep_StartsAReworkWithTheFindingsWaiting",
+              "failed": {
+                "at": "2026-11-29T01:54:19Z",
+                "tree": "c33e0982e3a92af5d0cda7d8f83aee15c6b5437a"
+              },
+              "passed": {
+                "at": "2026-11-29T01:58:05Z",
+                "tree": "8745a36835c9b58838917d6ca327db3e759ccf99"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/impl:TestRework_WritesTheRepliesOfASessionItRefuses",
+              "failed": {
+                "at": "2026-11-29T01:54:19Z",
+                "tree": "c33e0982e3a92af5d0cda7d8f83aee15c6b5437a"
+              },
+              "passed": {
+                "at": "2026-11-29T01:58:05Z",
+                "tree": "8745a36835c9b58838917d6ca327db3e759ccf99"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./internal/impl:TestRework_AcceptsASessionThatPushedAVersion",
+              "failed": {
+                "at": "2026-11-29T01:54:19Z",
+                "tree": "c33e0982e3a92af5d0cda7d8f83aee15c6b5437a"
+              },
+              "passed": {
+                "at": "2026-11-29T01:58:05Z",
+                "tree": "8745a36835c9b58838917d6ca327db3e759ccf99"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.6",
+          "tests": [
+            {
+              "test": "./internal/impl:TestRework_RefusesASessionWithoutANewVersion",
+              "failed": {
+                "at": "2026-11-29T01:54:19Z",
+                "tree": "c33e0982e3a92af5d0cda7d8f83aee15c6b5437a"
+              },
+              "passed": {
+                "at": "2026-11-29T01:58:05Z",
+                "tree": "8745a36835c9b58838917d6ca327db3e759ccf99"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.7",
+          "tests": [
+            {
+              "test": "./internal/impl:TestStep_DoesWhatAnImplementingItemNeedsNext",
+              "failed": {
+                "at": "2026-11-29T01:54:19Z",
+                "tree": "c33e0982e3a92af5d0cda7d8f83aee15c6b5437a"
+              },
+              "passed": {
+                "at": "2026-11-29T01:58:05Z",
+                "tree": "8745a36835c9b58838917d6ca327db3e759ccf99"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.8",
+          "tests": [
+            {
+              "test": "./internal/impl:TestStep_AsksForSessionsWithTheClassSetForTheItem",
+              "failed": {
+                "at": "2026-11-29T01:54:19Z",
+                "tree": "c33e0982e3a92af5d0cda7d8f83aee15c6b5437a"
+              },
+              "passed": {
+                "at": "2026-11-29T01:58:05Z",
+                "tree": "8745a36835c9b58838917d6ca327db3e759ccf99"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,
