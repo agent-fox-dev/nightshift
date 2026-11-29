@@ -101,6 +101,9 @@ type LandAnswer struct {
 	// LandingReason, when set, is what the change answers as its
 	// landing's reason from this answer on.
 	LandingReason string
+	// Hold, when set, holds the answer until it is closed; a request
+	// whose client gives up meanwhile gets no answer.
+	Hold <-chan struct{}
 }
 
 // Approval is a verdict recorded for a version of a change.
@@ -415,7 +418,17 @@ func (h *Hub) land(w http.ResponseWriter, r *http.Request) {
 	number, _ := strconv.ParseInt(r.PathValue("number"), 10, 64)
 	h.mu.Lock()
 	scripted, ok := h.scriptedLand(target.Slug, number, body.SessionID != nil && *body.SessionID != "")
+	quit := h.quit
 	h.mu.Unlock()
+	if ok && scripted.Hold != nil {
+		select {
+		case <-scripted.Hold:
+		case <-r.Context().Done():
+			panic(http.ErrAbortHandler)
+		case <-quit:
+			panic(http.ErrAbortHandler)
+		}
+	}
 	if ok {
 		h.answerLand(w, r, target.Slug, number, scripted)
 		return

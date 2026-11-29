@@ -1233,11 +1233,11 @@ const passInterval = 50 * time.Millisecond
 
 // start starts a daemon on the flow's files whose helper finds the fake
 // claude and the scripted provider, with wire registering the steps the
-// later packages would. It plans and implements no item: the test walks
-// its items through their states.
+// later packages would. It plans, implements and lands no item: the test
+// walks its items through their states.
 func (f sessionFlow) start(t *testing.T, wire func(*daemon.Daemon)) *runningDaemon {
 	t.Helper()
-	return f.startWith(t, daemon.Env{Wire: wire, NoPlanSteps: true, NoImplSteps: true})
+	return f.startWith(t, daemon.Env{Wire: wire, NoPlanSteps: true, NoImplSteps: true, NoLandSteps: true})
 }
 
 // startWith is start with the rest of env as the test sets it.
@@ -2511,8 +2511,10 @@ func (f implFlow) reworks(t *testing.T, script string) {
 // speca, the fake claude and the scripted provider.
 func (f implFlow) implements(t *testing.T) *runningDaemon {
 	t.Helper()
+	// The flow ends where the item is landing: nothing lands it.
 	r := startDaemon(t, f.files, daemon.Env{
 		NoPlanSteps:  true,
+		NoLandSteps:  true,
 		HelperEnv:    append(sessiontest.Env(sessiontest.PathWith(f.speca.Dir(), f.claude.Bin())), f.faux.Env()),
 		SessionGrace: 200 * time.Millisecond,
 		PassInterval: passInterval,

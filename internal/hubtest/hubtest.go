@@ -222,7 +222,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc("/git/", h.gitEndpoint)
 	mux.HandleFunc("GET /api/v1/workspaces/{slug}", h.getWorkspace)
 	mux.HandleFunc("POST /api/v1/workspaces/{slug}/sync", h.syncWorkspace)
-	mux.HandleFunc("GET /api/v1/workspaces/{slug}/policy", h.getPolicy)
+	mux.HandleFunc(RoutePolicy, h.getPolicy)
 	mux.HandleFunc("PUT /api/v1/workspaces/{slug}/policy", h.putPolicy)
 	mux.HandleFunc(RouteEvaluatePolicy, h.evaluatePolicy)
 	mux.HandleFunc("GET /api/v1/workspaces/{slug}/issues/{number}", h.getIssue)

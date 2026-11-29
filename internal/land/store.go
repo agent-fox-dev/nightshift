@@ -1,0 +1,159 @@
+package land
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/store"
+)
+
+func init() {
+	store.Register("land",
+		// Per item: the version the release check was last reported on
+		// and its status; the version of a land request sent and not yet
+		// answered, 0 for none; the commit the change landed as; the
+		// failed lands in a row with their reasons, as a JSON array, and
+		// the time before which no land is asked again; the conflicts in
+		// a row with the last report, as JSON; the version the person
+		// approved; whether the item is a repair; and the time before
+		// which the hub is not asked for it after an error. A time is
+		// RFC 3339 in UTC, empty for none.
+		`CREATE TABLE land_items (
+			item INTEGER PRIMARY KEY,
+			release_version INTEGER NOT NULL DEFAULT 0,
+			release_status TEXT NOT NULL DEFAULT '',
+			land_sent INTEGER NOT NULL DEFAULT 0,
+			landed_sha TEXT NOT NULL DEFAULT '',
+			failed_lands INTEGER NOT NULL DEFAULT 0,
+			failure_reasons TEXT NOT NULL DEFAULT '[]',
+			next_land_at TEXT NOT NULL DEFAULT '',
+			conflicts INTEGER NOT NULL DEFAULT 0,
+			last_conflict TEXT NOT NULL DEFAULT '',
+			approved_version INTEGER NOT NULL DEFAULT 0,
+			repair INTEGER NOT NULL DEFAULT 0,
+			hub_wait_until TEXT NOT NULL DEFAULT ''
+		)`,
+		// Per workspace: the time before which it is not synced again.
+		`CREATE TABLE land_workspaces (
+			slug TEXT PRIMARY KEY,
+			sync_wait_until TEXT NOT NULL DEFAULT ''
+		)`,
+	)
+}
+
+// Record is what the service keeps of an item's landing: the version
+// its release check was last reported on and the status reported, the
+// version of a land request sent and not yet answered (0 for none), the
+// commit its change landed as, the failed lands in a row with their
+// reasons and the time before which no land is asked again, the
+// conflicts in a row with the last report, the version the person
+// approved, whether it is a repair, and the time before which the hub is
+// not asked for it after an error.
+type Record struct {
+	Item            int64
+	ReleaseVersion  int
+	Release         string
+	LandSent        int
+	LandedSHA       string
+	FailedLands     int
+	FailureReasons  []string
+	NextLand        time.Time
+	Conflicts       int
+	LastConflict    *hub.ConflictReport
+	ApprovedVersion int
+	Repair          bool
+	HubWaitUntil    time.Time
+}
+
+// Landing returns what the service keeps of the landing of the item n;
+// an item it keeps nothing of has an empty record.
+func (s *Service) Landing(ctx context.Context, n int64) (Record, error) {
+	rec := Record{Item: n}
+	var reasons, nextLand, conflict, hubWait string
+	var repair int
+	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT release_version, release_status, land_sent, landed_sha,
+		failed_lands, failure_reasons, next_land_at, conflicts, last_conflict, approved_version, repair, hub_wait_until
+		FROM land_items WHERE item = ?`, n).Scan(&rec.ReleaseVersion, &rec.Release, &rec.LandSent, &rec.LandedSHA,
+		&rec.FailedLands, &reasons, &nextLand, &rec.Conflicts, &conflict, &rec.ApprovedVersion, &repair, &hubWait)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, nil
+	}
+	if err != nil {
+		return Record{}, fmt.Errorf("reading the landing of item %d: %w", n, err)
+	}
+	rec.Repair = repair != 0
+	if err := json.Unmarshal([]byte(reasons), &rec.FailureReasons); err != nil {
+		return Record{}, fmt.Errorf("the stored failures of item %d: %w", n, err)
+	}
+	if conflict != "" {
+		rec.LastConflict = &hub.ConflictReport{}
+		if err := json.Unmarshal([]byte(conflict), rec.LastConflict); err != nil {
+			return Record{}, fmt.Errorf("the stored conflict of item %d: %w", n, err)
+		}
+	}
+	if rec.NextLand, err = parseTime(nextLand); err != nil {
+		return Record{}, fmt.Errorf("the stored next land of item %d: %w", n, err)
+	}
+	if rec.HubWaitUntil, err = parseTime(hubWait); err != nil {
+		return Record{}, fmt.Errorf("the stored wait of item %d: %w", n, err)
+	}
+	return rec, nil
+}
+
+// updateItem sets the columns set names, with args, in the row of the
+// item n, which it creates when there is none.
+func (s *Service) updateItem(ctx context.Context, n int64, set string, args ...any) error {
+	tx, err := s.cfg.Store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO land_items (item) VALUES (?)`, n); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE land_items SET `+set+` WHERE item = ?`, append(args, n)...); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// syncWait is the time before which the workspace slug is not synced
+// again; zero for none.
+func (s *Service) syncWait(ctx context.Context, slug string) (time.Time, error) {
+	var until string
+	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT sync_wait_until FROM land_workspaces WHERE slug = ?`, slug).Scan(&until)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading the sync of %s: %w", slug, err)
+	}
+	return parseTime(until)
+}
+
+// setSyncWait stores until as the time before which the workspace slug
+// is not synced again.
+func (s *Service) setSyncWait(ctx context.Context, slug string, until time.Time) error {
+	_, err := s.cfg.Store.DB().ExecContext(ctx, `INSERT INTO land_workspaces (slug, sync_wait_until) VALUES (?, ?)
+		ON CONFLICT (slug) DO UPDATE SET sync_wait_until = excluded.sync_wait_until`, slug, formatTime(until))
+	return err
+}
+
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func parseTime(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	return time.Parse(time.RFC3339Nano, s)
+}

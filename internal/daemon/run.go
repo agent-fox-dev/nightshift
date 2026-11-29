@@ -28,6 +28,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/review"
@@ -104,6 +105,10 @@ type Env struct {
 	// something else moves it, so that a test walks its items through
 	// their states by hand, with steps of its own.
 	NoImplSteps bool
+	// NoLandSteps starts the daemon without the step that lands an item:
+	// an item in landing stays there until something else moves it, so
+	// that a test that walks an item up to landing finds it there.
+	NoLandSteps bool
 
 	// Stdin is what the session helper reads its command from; nil means
 	// the process's standard input.
@@ -332,6 +337,7 @@ func (d *Daemon) open() error {
 		st.Close()
 		return fmt.Errorf("implementation: %w", err)
 	}
+	d.wireLanding(st)
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -404,6 +410,20 @@ func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) error {
 		d.review.RegisterSteps()
 	}
 	return nil
+}
+
+// wireLanding builds the service that lands an item's reviewed change,
+// over the services that implement and review it, registers the markers
+// that name what an item in landing waits for, and its step.
+func (d *Daemon) wireLanding(st *store.Store) {
+	d.land = land.New(land.Config{
+		Hub: d.hub, Store: st, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Sessions: d.sched,
+		Changes: d.changes, Impl: d.impl, Notifier: d.notifier, Now: d.clock(),
+	})
+	d.land.RegisterMarkers()
+	if !d.env.NoLandSteps {
+		d.land.RegisterSteps()
+	}
 }
 
 // startImplementation runs the reader of the event log through which the
@@ -586,6 +606,7 @@ type Daemon struct {
 	plans      *plan.Service
 	impl       *impl.Service
 	review     *review.Service
+	land       *land.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
@@ -649,6 +670,11 @@ func (d *Daemon) Impl() *impl.Service { return d.impl }
 // Review reviews every gated version of an item's change and takes a
 // disagreement to the person.
 func (d *Daemon) Review() *review.Service { return d.review }
+
+// Land lands the items whose change was reviewed, under the hub's
+// landing policy; the packages built after it add their conditions and
+// land changes of their own through it.
+func (d *Daemon) Land() *land.Service { return d.land }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

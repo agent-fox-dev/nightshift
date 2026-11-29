@@ -1,0 +1,422 @@
+package land_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agent-fox-dev/nightshift/internal/api"
+	"github.com/agent-fox-dev/nightshift/internal/change"
+	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/impl"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/land"
+	"github.com/agent-fox-dev/nightshift/internal/notify"
+	"github.com/agent-fox-dev/nightshift/internal/policy"
+	"github.com/agent-fox-dev/nightshift/internal/sched"
+	"github.com/agent-fox-dev/nightshift/internal/store"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
+	"github.com/agent-fox-dev/nightshift/internal/workspace"
+)
+
+// clientToken is the token of the fixture's API server.
+const clientToken = "test-client-token"
+
+// testClock is a clock a test moves.
+type testClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+// advance moves the clock on by d.
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+// call is one call of a function of the implementation the service made.
+type call struct {
+	Fn                    string
+	Item                  int64
+	Name, Status, Summary string
+}
+
+// fakeImpl stands in for the implementation: it records every call, and
+// reports a check on the current version of the item's change on the hub,
+// as the implementation does. OnAnswer registers the handler with the
+// inbox as it is.
+type fakeImpl struct {
+	f     *fixture
+	mu    sync.Mutex
+	calls []call
+}
+
+func (m *fakeImpl) record(c call) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, c)
+}
+
+// called is every call recorded, in order.
+func (m *fakeImpl) called() []call {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.calls)
+}
+
+// reports is the ReportCheck calls recorded, in order.
+func (m *fakeImpl) reports() []call {
+	var out []call
+	for _, c := range m.called() {
+		if c.Fn == "ReportCheck" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (m *fakeImpl) Rework(_ context.Context, n int64, findings []impl.Finding) error {
+	m.record(call{Fn: "Rework", Item: n})
+	return nil
+}
+
+func (m *fakeImpl) ReportCheck(ctx context.Context, n int64, name, status, summary string) error {
+	m.record(call{Fn: "ReportCheck", Item: n, Name: name, Status: status, Summary: summary})
+	rec, err := m.f.changes.Get(ctx, n)
+	if err != nil {
+		return err
+	}
+	ch, err := m.f.client.Change(ctx, rec.Workspace, rec.Change)
+	if err != nil {
+		return err
+	}
+	return m.f.client.ReportCheck(ctx, rec.Workspace, rec.Change, name, status, ch.Version, summary)
+}
+
+func (m *fakeImpl) OpenBlocked(_ context.Context, n int64, _ []impl.Requirement) (inbox.Decision, error) {
+	m.record(call{Fn: "OpenBlocked", Item: n})
+	return inbox.Decision{}, nil
+}
+
+func (m *fakeImpl) RestoreFork(_ context.Context, n int64) error {
+	m.record(call{Fn: "RestoreFork", Item: n})
+	return nil
+}
+
+func (m *fakeImpl) OnAnswer(kind, option string, fn inbox.Handler) {
+	m.f.inbox.OnAnswer(kind, option, fn)
+}
+
+func (m *fakeImpl) CarryOutKept(_ context.Context, n int64) (int, error) {
+	m.record(call{Fn: "CarryOutKept", Item: n})
+	return 0, nil
+}
+
+// fakeChanges stands in for the change service: it gives each item the
+// change the fixture opened for it.
+type fakeChanges struct {
+	mu      sync.Mutex
+	records map[int64]change.Record
+}
+
+func (c *fakeChanges) set(rec change.Record) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.records == nil {
+		c.records = map[int64]change.Record{}
+	}
+	c.records[rec.Item] = rec
+}
+
+func (c *fakeChanges) Get(_ context.Context, n int64) (change.Record, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rec, ok := c.records[n]
+	if !ok {
+		return change.Record{}, fmt.Errorf("item %d: %w", n, change.ErrNotFound)
+	}
+	return rec, nil
+}
+
+// fakeNotifier records the events it is given.
+type fakeNotifier struct {
+	mu     sync.Mutex
+	events []notify.Event
+}
+
+func (n *fakeNotifier) Notify(e notify.Event) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.events = append(n.events, e)
+}
+
+// fixture is a land service over a copy of the store template with a
+// clock the test moves, the real item service, inbox and workspace
+// service, the hub client against a fake hub that holds the workspaces
+// demo and other, the stub scheduler and stand-ins for the change
+// service, the implementation and the notifier. Both workspaces are
+// stored green, and their policy's default requires nightshift's three
+// checks on the version itself. The item routes are mounted on srv.
+type fixture struct {
+	hub        *hubtest.Hub
+	client     *hub.Client
+	worker     string
+	store      *store.Store
+	inbox      *inbox.Inbox
+	items      *item.Service
+	workspaces *workspace.Service
+	sessions   *impltest.Scheduler
+	changes    *fakeChanges
+	impl       *fakeImpl
+	notifier   *fakeNotifier
+	clock      *testClock
+	srv        *api.Server
+	svc        *land.Service
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	f := &fixture{
+		hub: h, client: hub.New(h.URL(), worker, approver), worker: worker,
+		sessions: &impltest.Scheduler{}, changes: &fakeChanges{}, notifier: &fakeNotifier{},
+		clock: &testClock{now: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)},
+	}
+	f.impl = &fakeImpl{f: f}
+	f.store = storetest.Open(t)
+	log, err := event.Open(f.store, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.workspaces = workspace.New(f.store, f.client, nil, t.TempDir())
+	for _, slug := range []string{"demo", "other"} {
+		h.AddWorkspace(t, hubtest.Workspace{Slug: slug})
+		h.SetPolicy(slug, hubtest.Policy{Default: hubtest.Requirement{Checks: policy.Checks, FreshChecks: true}})
+		f.insertWorkspace(t, slug)
+	}
+	f.inbox = inbox.New(f.store, log, time.Now, f.workspaces)
+	f.items = item.New(f.store, f.inbox, log, f.workspaces, time.Now, io.Discard)
+	f.svc = land.New(land.Config{
+		Hub: f.client, Store: f.store, Items: f.items, Inbox: f.inbox, Workspaces: f.workspaces,
+		Sessions: f.sessions, Changes: f.changes, Impl: f.impl, Notifier: f.notifier,
+		Now: f.clock.Now, PollInterval: time.Millisecond,
+	})
+	// The scheduler's marker paused comes before the service's, as the
+	// daemon registers them.
+	f.items.RegisterMarker(sched.MarkerPaused, func(_ context.Context, it item.Item) bool { return f.sessions.Paused(it.Number) })
+	f.svc.RegisterMarkers()
+	f.svc.RegisterSteps()
+	f.srv = api.New(clientToken, api.HubReporterFunc(func() api.HubState { return api.HubState{} }))
+	f.items.Mount(f.srv)
+	return f
+}
+
+// insertWorkspace stores the workspace slug as green, without its
+// registration.
+func (f *fixture) insertWorkspace(t *testing.T, slug string) {
+	t.Helper()
+	_, err := f.store.DB().Exec(`INSERT INTO workspaces
+		(slug, git_url, health_command, health_timeout_ns, daily_tokens, state, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		slug, "http://hub/git/acme/"+slug+".git", "true", int64(time.Minute), 1000, string(workspace.Green),
+		time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		t.Fatalf("inserting %s: %v", slug, err)
+	}
+}
+
+// setState stores state as the state of the workspace slug.
+func (f *fixture) setState(t *testing.T, slug string, state workspace.State) {
+	t.Helper()
+	if err := f.workspaces.SetState(context.Background(), slug, state); err != nil {
+		t.Fatalf("SetState(%s, %s): %v", slug, state, err)
+	}
+}
+
+// landingItem creates an item of the workspace slug and walks it to
+// landing, and gives it an open change on the hub at version 2 with
+// nightshift-gate and nightshift-review passed on version 2.
+func (f *fixture) landingItem(t *testing.T, slug string) item.Item {
+	t.Helper()
+	ctx := context.Background()
+	it, err := f.items.Create(ctx, item.NewItem{Workspace: slug, Text: "Greet the person"})
+	if err != nil {
+		t.Fatalf("creating an item: %v", err)
+	}
+	for _, to := range []string{item.StateReady, item.StateImplementing, item.StateReviewing, item.StateLanding} {
+		if it, err = f.items.Transition(ctx, it.Number, to, ""); err != nil {
+			t.Fatalf("moving item %d to %s: %v", it.Number, to, err)
+		}
+	}
+	name := fmt.Sprintf("i%d", it.Number)
+	branch := fmt.Sprintf("item-%d", it.Number)
+	fork, err := f.client.CreateFork(ctx, slug, name, "")
+	if err != nil {
+		t.Fatalf("CreateFork: %v", err)
+	}
+	repo := f.hub.Repository("acme", fork.Workspace.Slug)
+	file := fmt.Sprintf("greet%d.go", it.Number)
+	repo.AddCommitTo(t, branch, map[string]string{file: "package main // hello\n"}, "Greet")
+	ch, err := f.client.OpenChange(ctx, slug, hub.NewChange{
+		Source: hub.ChangeSource{WorkspaceSlug: fork.Workspace.Slug, Branch: branch}, Title: "Greet", Intent: "Because",
+	})
+	if err != nil {
+		t.Fatalf("OpenChange: %v", err)
+	}
+	repo.AddCommitTo(t, branch, map[string]string{file: "package main // hello again\n"}, "Greet again")
+	if c, ok := f.hub.Change(slug, ch.Number); !ok || c.Version != 2 {
+		t.Fatalf("the change of item %d is %+v, want version 2", it.Number, c)
+	}
+	for _, check := range []string{"nightshift-gate", "nightshift-review"} {
+		if err := f.client.ReportCheck(ctx, slug, ch.Number, check, hub.CheckPassed, 2, ""); err != nil {
+			t.Fatalf("reporting %s: %v", check, err)
+		}
+	}
+	f.changes.set(change.Record{Item: it.Number, Workspace: slug, Fork: fork.Workspace.Slug, Branch: branch, Change: ch.Number})
+	return it
+}
+
+// change is the number of the change of the item n.
+func (f *fixture) change(t *testing.T, n int64) int64 {
+	t.Helper()
+	rec, err := f.changes.Get(context.Background(), n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec.Change
+}
+
+// get is the item n as it is stored now.
+func (f *fixture) get(t *testing.T, n int64) item.Item {
+	t.Helper()
+	it, err := f.items.Get(context.Background(), n)
+	if err != nil {
+		t.Fatalf("Get(%d): %v", n, err)
+	}
+	return it
+}
+
+// landingStep is the step the service registered for landing.
+func (f *fixture) landingStep(t *testing.T) sched.StepFunc {
+	t.Helper()
+	step := f.sessions.Step(item.StateLanding)
+	if step == nil {
+		t.Fatal("the service registered no step for landing")
+	}
+	return step
+}
+
+// step calls the step the service registered for landing with the item n.
+func (f *fixture) step(t *testing.T, n int64) {
+	t.Helper()
+	if err := f.landingStep(t)(context.Background(), f.get(t, n)); err != nil {
+		t.Fatalf("the step of item %d: %v", n, err)
+	}
+}
+
+// conditions is the first landing condition of the item n that does not
+// hold.
+func (f *fixture) conditions(t *testing.T, n int64) land.Condition {
+	t.Helper()
+	got, err := f.svc.Conditions(context.Background(), n)
+	if err != nil {
+		t.Fatalf("Conditions(%d): %v", n, err)
+	}
+	return got
+}
+
+// lands is the land requests the hub saw for the change of the item n.
+func (f *fixture) lands(t *testing.T, n int64) int {
+	t.Helper()
+	rec, err := f.changes.Get(context.Background(), n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(f.hub.LandRequests(rec.Workspace, rec.Change))
+}
+
+// syncs is the syncs the hub saw for the workspace slug.
+func (f *fixture) syncs(slug string) int {
+	return len(f.hub.Sent(http.MethodPost, "/workspaces/"+slug+"/sync"))
+}
+
+// released is the reports of nightshift-release the implementation was
+// asked for.
+func (f *fixture) released() []call {
+	var out []call
+	for _, c := range f.impl.reports() {
+		if c.Name == land.ReleaseCheck {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// markers is the markers the item routes answer for the item n.
+func (f *fixture) markers(t *testing.T, n int64) []string {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/items/%d", n), nil)
+	req.Header.Set("Authorization", "Bearer "+clientToken)
+	rec := httptest.NewRecorder()
+	f.srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET item %d: %d %s", n, rec.Code, rec.Body)
+	}
+	var obj struct {
+		Markers []string `json:"markers"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &obj); err != nil {
+		t.Fatalf("the item object: %v", err)
+	}
+	return obj.Markers
+}
+
+// landingOf is the hub's requests of the workspace slug that sync it or
+// land one of its changes, as "sync" and "land", in order.
+func (f *fixture) landingOf(slug string) []string {
+	var out []string
+	prefix := "/api/v1/workspaces/" + slug + "/"
+	for _, r := range f.hub.Requests() {
+		switch {
+		case r.Method != http.MethodPost || !strings.HasPrefix(r.Path, prefix):
+		case strings.HasSuffix(r.Path, "/sync"):
+			out = append(out, "sync")
+		case strings.HasSuffix(r.Path, "/land"):
+			out = append(out, "land")
+		}
+	}
+	return out
+}
+
+// eventually waits until ok holds, and fails the test with what when it
+// does not within a few seconds.
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("not within 5s: %s", what)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}

@@ -162,6 +162,9 @@ func (h *Hub) getPolicy(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, http.StatusForbidden, "insufficient_scope", "the token lacks changes:read")
 		return
 	}
+	if h.scripted(w, r, RoutePolicy) {
+		return
+	}
 	slug := r.PathValue("slug")
 	h.mu.Lock()
 	st := h.policyOf(slug)
@@ -380,6 +383,10 @@ func cloneRequirement(req Requirement) Requirement {
 // RouteEvaluatePolicy is the route that says which requirements of a
 // workspace's policy a list of paths would select; SetError scripts it.
 const RouteEvaluatePolicy = "POST /api/v1/workspaces/{slug}/policy/evaluate"
+
+// RoutePolicy is the read of a workspace's policy, which SetError scripts
+// too.
+const RoutePolicy = "GET /api/v1/workspaces/{slug}/policy"
 
 // maxEvaluatedPaths is the most paths one evaluation takes.
 const maxEvaluatedPaths = 2000

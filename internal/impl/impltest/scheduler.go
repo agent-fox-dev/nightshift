@@ -36,6 +36,7 @@ type Scheduler struct {
 	open     func(ctx context.Context, n int64, step string, failures []sched.Failure) (inbox.Decision, error)
 	held     map[int64]bool
 	resumes  []func(ctx context.Context, it item.Item) error
+	pauses   []func(ctx context.Context, it item.Item) error
 	asking   func(n int64)
 }
 
@@ -104,6 +105,13 @@ func (s *Scheduler) OnResume(fn func(ctx context.Context, it item.Item) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.resumes = append(s.resumes, fn)
+}
+
+// OnPause keeps fn to be called at a pause.
+func (s *Scheduler) OnPause(fn func(ctx context.Context, it item.Item) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pauses = append(s.pauses, fn)
 }
 
 // ForgetResumes drops what was to be called at a resume, as a daemon that

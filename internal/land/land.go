@@ -7,9 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/impl"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/sched"
+	"github.com/agent-fox-dev/nightshift/internal/store"
+	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
 // The kinds of an Outcome.
@@ -36,10 +44,55 @@ const (
 // the attempt's end before it answers it as running.
 const landWait = 30
 
+// Scheduler is the part of the scheduler the service uses: whether an
+// item or its workspace is paused, what is called at a pause, the
+// decision of failures in a row, and the registration of a step.
+type Scheduler interface {
+	Paused(n int64) bool
+	OnPause(fn func(ctx context.Context, it item.Item) error)
+	OpenSessionFailed(ctx context.Context, n int64, step string, failures []sched.Failure) (inbox.Decision, error)
+	RegisterStep(state string, fn sched.StepFunc)
+}
+
+// Changes gives an item's change: the workspace of its target branch and
+// its number there.
+type Changes interface {
+	Get(ctx context.Context, n int64) (change.Record, error)
+}
+
+// Impl is what the service uses of the implementation: a rework, the
+// report of a check on the current version of an item's change, the
+// blocked decision, the restoring of an expired fork, the handlers of an
+// item's decisions, which keep the answers of a paused item, and the
+// carrying out of the answers kept.
+type Impl interface {
+	Rework(ctx context.Context, n int64, findings []impl.Finding) error
+	ReportCheck(ctx context.Context, n int64, name, status, summary string) error
+	OpenBlocked(ctx context.Context, n int64, reqs []impl.Requirement) (inbox.Decision, error)
+	RestoreFork(ctx context.Context, n int64) error
+	OnAnswer(kind, option string, fn inbox.Handler)
+	CarryOutKept(ctx context.Context, n int64) (int, error)
+}
+
+// Workspaces reads and sets a registered workspace's state.
+type Workspaces interface {
+	Get(ctx context.Context, slug string) (workspace.Workspace, error)
+	SetState(ctx context.Context, slug string, state workspace.State) error
+}
+
 // Config is what a Service is built from. A zero interval or count takes
-// its default.
+// its default. LandChange needs Hub alone; the step and the conditions
+// need the rest.
 type Config struct {
-	Hub *hub.Client
+	Hub        *hub.Client
+	Store      *store.Store
+	Items      *item.Service
+	Inbox      *inbox.Inbox
+	Workspaces Workspaces
+	Sessions   Scheduler
+	Changes    Changes
+	Impl       Impl
+	Notifier   inbox.Notifier
 	// Now is the clock of what the service stores; time.Now when nil.
 	Now func() time.Time
 	// PollInterval is how often a running land attempt is read, and
@@ -58,6 +111,13 @@ type Config struct {
 // Service lands items' changes.
 type Service struct {
 	cfg Config
+
+	// mu guards the conditions registered, the function a sync's result
+	// is given to and the workspaces' locks.
+	mu         sync.Mutex
+	conditions []namedCondition
+	onSync     func(ctx context.Context, res SyncResult) error
+	locks      map[string]chan struct{}
 }
 
 // New returns a service built from cfg.
@@ -80,7 +140,7 @@ func New(cfg Config) *Service {
 	if cfg.PassInterval <= 0 {
 		cfg.PassInterval = DefaultPassInterval
 	}
-	return &Service{cfg: cfg}
+	return &Service{cfg: cfg, locks: map[string]chan struct{}{}}
 }
 
 // Request names the version of a change LandChange lands, and the agent

@@ -12,6 +12,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/land"
+	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
 // lander is a land service over the hub client and a fake hub that holds
@@ -214,6 +215,19 @@ func TestLandChange_MapsEveryAnswerOfTheHubToAnOutcome(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a red workspace and a paused item", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		n := f.landingItem(t, "demo").Number
+		f.setState(t, "demo", workspace.Red)
+		f.sessions.Pause(n)
+		if _, err := f.svc.LandChange(t.Context(), land.Request{Workspace: "demo", Change: f.change(t, n), Version: 2}); err != nil {
+			t.Fatalf("LandChange: %v", err)
+		}
+		if got := f.lands(t, n); got != 1 {
+			t.Errorf("the hub saw %d land requests, want 1 whatever the landing conditions say", got)
+		}
+	})
 	t.Run("no answer, from a stopped hub", func(t *testing.T) {
 		t.Parallel()
 		l := newLander(t, land.Config{})
@@ -325,7 +339,9 @@ func TestLandChange_FollowsARunningAttemptToItsEnd(t *testing.T) {
 	for _, first := range firsts {
 		t.Run(first.name+" for longer than the limit", func(t *testing.T) {
 			t.Parallel()
-			l := newLander(t, land.Config{PollLimit: 5 * time.Millisecond})
+			// The limit counts from before the land request, which a busy test
+			// process may take some milliseconds to answer.
+			l := newLander(t, land.Config{PollLimit: 250 * time.Millisecond})
 			answer := first.answer
 			answer.Attempt = &running
 			answer.Then = []hubtest.Attempt{running}
