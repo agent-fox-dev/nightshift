@@ -1,0 +1,260 @@
+package health
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/agent-fox-dev/nightshift/internal/command"
+	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/notify"
+	"github.com/agent-fox-dev/nightshift/internal/workspace"
+)
+
+// The kinds of the entries the service writes to an item's thread.
+const (
+	entryHealth       = "health"
+	entryHealthFailed = "health_failed"
+)
+
+// VerifyStep is the step of an item in verifying. In a green workspace
+// with no open incident it runs the health command on the commit the
+// item's change landed as, or on the head of the default branch when the
+// item waited while the workspace was red, since its own commit holds
+// without the repair what made the workspace red. A pass moves the item to
+// publishing; a failure turns the workspace red and opens an incident of
+// the item, which stays verifying. While the workspace is red, or another
+// item's incident is open, the item waits; in a held workspace it is left
+// as it is. A health command that could not be run decides nothing: the
+// error is returned, and the scheduler calls the step again.
+func (s *Service) VerifyStep(ctx context.Context, it item.Item) error {
+	unlock, err := s.lock(ctx, it.Workspace)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	inc, open, err := s.Incident(ctx, it.Workspace)
+	if err != nil {
+		return err
+	}
+	if open && (inc.Item == it.Number || inc.RepairItem == it.Number) {
+		return s.announce(ctx, inc, it)
+	}
+	ws, err := s.cfg.Workspaces.Get(ctx, it.Workspace)
+	if err != nil {
+		return err
+	}
+	switch {
+	case open || ws.State == workspace.Red:
+		return s.wait(ctx, it, inc.ID)
+	case ws.State != workspace.Green:
+		return nil
+	}
+	commit, err := s.commitOf(ctx, it)
+	if err != nil {
+		return err
+	}
+	res, err := s.cfg.Workspaces.RunHealth(ctx, it.Workspace, commit, TailLines)
+	if err != nil {
+		return fmt.Errorf("item %d: the health command on %s: %w", it.Number, commit, err)
+	}
+	if res.ExitCode == 0 && !res.TimedOut {
+		return s.pass(ctx, it, commit)
+	}
+	return s.fail(ctx, it, commit, res)
+}
+
+// commitOf is the commit the health command of the item runs on: the
+// head of its workspace's default branch for an item that waited while
+// the workspace was red, else the commit its change landed as. A change
+// that cannot be read or has not landed is an error.
+func (s *Service) commitOf(ctx context.Context, it item.Item) (string, error) {
+	waited, err := s.waited(ctx, it.Number)
+	if err != nil {
+		return "", err
+	}
+	if waited {
+		w, err := s.cfg.Hub.Workspace(ctx, it.Workspace)
+		if err != nil {
+			return "", fmt.Errorf("item %d: %w", it.Number, err)
+		}
+		if w.HeadSHA == "" {
+			return "", fmt.Errorf("item %d: the hub gives no head of the default branch of %s", it.Number, it.Workspace)
+		}
+		return w.HeadSHA, nil
+	}
+	rec, err := s.cfg.Changes.Get(ctx, it.Number)
+	if err != nil {
+		return "", fmt.Errorf("item %d: the change: %w", it.Number, err)
+	}
+	ch, err := s.cfg.Hub.Change(ctx, rec.Workspace, rec.Change)
+	if err != nil {
+		return "", fmt.Errorf("item %d: %w", it.Number, err)
+	}
+	if ch.State != "landed" || ch.Landed == nil || ch.Landed.SHA == "" {
+		return "", fmt.Errorf("item %d: the change %s#%d is %s, not landed", it.Number, rec.Workspace, rec.Change, ch.State)
+	}
+	return ch.Landed.SHA, nil
+}
+
+// pass writes that the health command passed on commit to the item's
+// thread and moves the item to publishing. That it waited is forgotten
+// only then, so that a step called again after a move that failed runs on
+// the same commit.
+func (s *Service) pass(ctx context.Context, it item.Item, commit string) error {
+	if _, err := s.cfg.Inbox.Append(ctx, it.Thread, inbox.Entry{Kind: entryHealth, Text: "health command passed on " + commit}); err != nil {
+		return err
+	}
+	if _, err := s.cfg.Items.Transition(ctx, it.Number, item.StatePublishing, ""); err != nil {
+		return err
+	}
+	_, err := s.cfg.Store.DB().ExecContext(ctx, `DELETE FROM health_waited WHERE item = ?`, it.Number)
+	return err
+}
+
+// fail opens the incident of the item's failed health command on commit,
+// with the entry that says so in the same transaction, and announces it.
+// The incident comes before the workspace's state: a stop between the two
+// leaves an open incident, which the item's next step announces, rather
+// than a red workspace no incident would ever make green again.
+func (s *Service) fail(ctx context.Context, it item.Item, commit string, res command.Result) error {
+	output := res.Tail[max(0, len(res.Tail)-TailLines):]
+	result := "exited " + strconv.Itoa(res.ExitCode)
+	if res.TimedOut {
+		result = "timed out"
+	}
+	reason := "health command " + result + " on " + commit
+	runs, err := json.Marshal([]Run{{Commit: commit, Result: result, Output: output}})
+	if err != nil {
+		return err
+	}
+	var id int64
+	err = s.cfg.Log.Tx(ctx, func(tx *event.Tx) error {
+		row := tx.QueryRowContext(ctx, `INSERT INTO health_incidents (workspace, item, commit_sha, phase, reason, runs, opened_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+			it.Workspace, it.Number, commit, PhaseRepairing, reason, string(runs), s.now())
+		if err := row.Scan(&id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM health_waited WHERE item = ?`, it.Number); err != nil {
+			return err
+		}
+		_, err := s.cfg.Inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: entryHealthFailed, Text: reason})
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("item %d: storing the incident: %w", it.Number, err)
+	}
+	return s.announce(ctx, Incident{ID: id, Workspace: it.Workspace, Item: it.Number}, it)
+}
+
+// announce makes the workspace of the incident inc of the item it red,
+// and tells the person once per incident.
+func (s *Service) announce(ctx context.Context, inc Incident, it item.Item) error {
+	ws, err := s.cfg.Workspaces.Get(ctx, inc.Workspace)
+	if err != nil {
+		return err
+	}
+	if ws.State != workspace.Red {
+		if err := s.cfg.Workspaces.SetState(ctx, inc.Workspace, workspace.Red); err != nil {
+			return err
+		}
+	}
+	db := s.cfg.Store.DB()
+	var notified bool
+	if err := db.QueryRowContext(ctx, `SELECT notified FROM health_incidents WHERE id = ?`, inc.ID).Scan(&notified); err != nil {
+		return err
+	}
+	if notified {
+		return nil
+	}
+	if s.cfg.Notifier != nil {
+		s.cfg.Notifier.Notify(notify.Event{Event: EventWorkspaceRed, Time: s.cfg.Now(), Workspace: inc.Workspace, Item: inc.Item,
+			Thread: threadPath(it.Thread)})
+	}
+	_, err = db.ExecContext(ctx, `UPDATE health_incidents SET notified = 1 WHERE id = ?`, inc.ID)
+	return err
+}
+
+// wait records that the item waited while its workspace was red, for the
+// incident id, 0 for none, so that its health command later runs on the
+// head of the default branch.
+func (s *Service) wait(ctx context.Context, it item.Item, id int64) error {
+	_, err := s.cfg.Store.DB().ExecContext(ctx, `INSERT INTO health_waited (item, workspace, incident, since) VALUES (?, ?, ?, ?)
+		ON CONFLICT (item) DO NOTHING`, it.Number, it.Workspace, id, s.now())
+	return err
+}
+
+// waited reports whether the item n waited while its workspace was red.
+func (s *Service) waited(ctx context.Context, n int64) (bool, error) {
+	var one int
+	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT 1 FROM health_waited WHERE item = ?`, n).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Incident is the open incident of the workspace slug, and whether it has
+// one.
+func (s *Service) Incident(ctx context.Context, slug string) (Incident, bool, error) {
+	inc := Incident{Workspace: slug}
+	var runs, opened string
+	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT id, item, commit_sha, phase, reason, runs, repair_item, opened_at
+		FROM health_incidents WHERE workspace = ? AND phase <> ?`, slug, PhaseClosed).
+		Scan(&inc.ID, &inc.Item, &inc.Commit, &inc.Phase, &inc.Reason, &runs, &inc.RepairItem, &opened)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Incident{}, false, nil
+	}
+	if err != nil {
+		return Incident{}, false, err
+	}
+	if err := json.Unmarshal([]byte(runs), &inc.Runs); err != nil {
+		return Incident{}, false, fmt.Errorf("the runs of incident %d: %w", inc.ID, err)
+	}
+	for _, r := range inc.Runs {
+		if r.Result != resultPassed {
+			inc.Output = r.Output
+			break
+		}
+	}
+	if inc.OpenedAt, err = time.Parse(time.RFC3339Nano, opened); err != nil {
+		return Incident{}, false, fmt.Errorf("the time incident %d was opened: %w", inc.ID, err)
+	}
+	return inc, true, nil
+}
+
+// resultPassed is the result of a run of the health command that passed.
+const resultPassed = "passed"
+
+// now is the clock's time as the store keeps it.
+func (s *Service) now() string { return s.cfg.Now().UTC().Format(time.RFC3339Nano) }
+
+// lock takes the lock of the workspace slug, waiting while another step of
+// it holds it, and returns what gives it back; a wait the context ends
+// returns its error. One step at a time per workspace makes two failures
+// on it one incident.
+func (s *Service) lock(ctx context.Context, slug string) (func(), error) {
+	s.mu.Lock()
+	ch, ok := s.locks[slug]
+	if !ok {
+		ch = make(chan struct{}, 1)
+		s.locks[slug] = ch
+	}
+	s.mu.Unlock()
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// threadPath is the API path of the thread id.
+func threadPath(id int64) string { return "/api/v1/threads/" + strconv.FormatInt(id, 10) }

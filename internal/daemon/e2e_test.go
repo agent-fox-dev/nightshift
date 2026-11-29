@@ -2876,12 +2876,12 @@ printf '{"skill":"af-impl","mode":"rework","outcome":"reworked","replies":[{"id"
 	}
 }
 
-// landsItems starts a daemon on w's files that lands its items and plans
-// and implements none, with demo registered: the test walks its items up
-// to landing.
+// landsItems starts a daemon on w's files that lands its items and plans,
+// implements and verifies none, with demo registered: the test walks its
+// items up to landing, and finds them in verifying once landed.
 func landsItems(t *testing.T, w hubWorkspace) *runningDaemon {
 	t.Helper()
-	r := startDaemon(t, w.files, daemon.Env{NoPlanSteps: true, NoImplSteps: true, PassInterval: passInterval})
+	r := startDaemon(t, w.files, daemon.Env{NoPlanSteps: true, NoImplSteps: true, NoPublishSteps: true, PassInterval: passInterval})
 	registerWorkspace(t, r, "demo")
 	return r
 }
@@ -2939,6 +2939,21 @@ func landingItem(t *testing.T, r *runningDaemon, h *hubtest.Hub, session string,
 		}
 	}
 	return n, thread, rec
+}
+
+// verifyingItem is landingItem with the change landed on demo's main, as
+// a land does, and the item walked on to verifying, for a daemon started
+// with NoLandSteps, whose step would otherwise land the change itself. It
+// returns the item's number, its thread's id, its change and the landed
+// commit.
+func verifyingItem(t *testing.T, r *runningDaemon, h *hubtest.Hub, versions ...map[string]string) (int64, string, change.Record, string) {
+	t.Helper()
+	n, thread, rec := landingItem(t, r, h, "", versions...)
+	landed := h.LandOnDefault(t, "demo", rec.Change)
+	if _, err := r.d.Items().Transition(t.Context(), n, item.StateVerifying, ""); err != nil {
+		t.Fatalf("moving item %d to verifying: %v", n, err)
+	}
+	return n, thread, rec, landed
 }
 
 // itemShows waits until `nightshift item show <n>` prints every one of
@@ -3103,6 +3118,27 @@ func TestDaemon_HoldsAWorkspaceWhosePolicyLostTheChecksUntilThePersonAdoptsThem(
 	doc := policy.Document{Revision: p.Revision, Default: policy.Requirement{Checks: p.Default.Checks, FreshChecks: p.Default.FreshChecks}}
 	if p.Revision != replaced+1 || len(policy.Missing(doc)) != 0 {
 		t.Errorf("the hub's policy is at revision %d with default %+v, want revision %d requiring the three checks", p.Revision, p.Default, replaced+1)
+	}
+	if _, shown, _ := r.nightshift("workspace", "show", "demo"); !strings.HasPrefix(shown, "demo: green\n") {
+		t.Errorf("workspace show printed %q, want demo: green", shown)
+	}
+}
+
+func TestDaemon_RunsTheHealthCommandOnTheLandedCommitOfAVerifyingItem(t *testing.T) {
+	t.Parallel()
+	w := withWorkspace(t, "demo")
+	r := startDaemon(t, w.files, daemon.Env{NoPlanSteps: true, NoImplSteps: true, NoLandSteps: true, PassInterval: passInterval})
+	registerWorkspace(t, r, "demo")
+	// The file is on main only once the change has landed.
+	health := "test -f api/greet.go"
+	if _, err := r.d.Workspaces().Set(t.Context(), "demo", workspace.Settings{HealthCommand: &health}); err != nil {
+		t.Fatalf("setting the health command: %v", err)
+	}
+	n, thread, _, landed := verifyingItem(t, r, w.hub, map[string]string{"api/greet.go": "package api\n"})
+
+	itemShows(t, r, n, "state: "+item.StatePublishing)
+	if want := "health health command passed on " + landed; !slices.Contains(threadLines(t, r, thread), want) {
+		t.Errorf("thread show printed\n%s\nwant the entry %q", strings.Join(threadLines(t, r, thread), "\n"), want)
 	}
 	if _, shown, _ := r.nightshift("workspace", "show", "demo"); !strings.HasPrefix(shown, "demo: green\n") {
 		t.Errorf("workspace show printed %q, want demo: green", shown)

@@ -62,6 +62,11 @@ type Change struct {
 	// LandingReason is what the change object answers as its landing's
 	// reason.
 	LandingReason string `json:"-"`
+	// Reverts is the number of the change this one reverts, and
+	// RevertedBy the number of the change that reverts it, 0 for none;
+	// the change object answers null for none.
+	Reverts    int64 `json:"-"`
+	RevertedBy int64 `json:"-"`
 }
 
 // forkName is the form of a fork's name: 1 to 32 characters of a to z,
@@ -673,7 +678,7 @@ func (h *Hub) changeObject(target Workspace, number int64, include []string) (ma
 		"intent": c.Intent, "source": c.Source, "session_id": sessionID, "version": c.Version, "head_sha": c.HeadSHA,
 		"base_sha": d.versions[len(d.versions)-1].BaseSHA, "paths": orEmpty(paths), "paths_truncated": len(d.paths) > maxChangePaths,
 		"landing": map[string]any{"status": status, "reason": c.LandingReason, "requirements": requirements},
-		"landed":  landed,
+		"landed":  landed, "reverts": orNull(c.Reverts), "reverted_by": orNull(c.RevertedBy),
 	}
 	if slices.Contains(include, "checks") {
 		applying := []map[string]any{}
@@ -977,4 +982,12 @@ func (h *Hub) getChangeDiff(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Parley-Truncated", "true")
 	}
 	io.WriteString(w, diff.text)
+}
+
+// orNull is n, or nil for 0, which a JSON answer gives as null.
+func orNull(n int64) any {
+	if n == 0 {
+		return nil
+	}
+	return n
 }

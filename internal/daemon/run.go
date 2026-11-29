@@ -24,6 +24,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/health"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
@@ -109,6 +110,11 @@ type Env struct {
 	// an item in landing stays there until something else moves it, so
 	// that a test that walks an item up to landing finds it there.
 	NoLandSteps bool
+	// NoPublishSteps starts the daemon without the step that verifies an
+	// item: an item in verifying stays there until something else moves
+	// it, so that a test that walks an item up to verifying finds it
+	// there.
+	NoPublishSteps bool
 
 	// Stdin is what the session helper reads its command from; nil means
 	// the process's standard input.
@@ -342,6 +348,7 @@ func (d *Daemon) open() error {
 		st.Close()
 		return fmt.Errorf("landing: %w", err)
 	}
+	d.wireHealth(st, log)
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -435,6 +442,19 @@ func (d *Daemon) wireLanding(st *store.Store) error {
 		d.land.RegisterSteps()
 	}
 	return nil
+}
+
+// wireHealth builds the service that runs the health command on every
+// landed commit, over the services that plan, implement and land an
+// item, and registers its step.
+func (d *Daemon) wireHealth(st *store.Store, log *event.Log) {
+	d.health = health.New(health.Config{
+		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Changes: d.changes,
+		Plans: d.plans, Impl: d.impl, Land: d.land, Hub: d.hub, Notifier: d.notifier, Now: d.clock(),
+	})
+	if !d.env.NoPublishSteps {
+		d.sched.RegisterStep(item.StateVerifying, d.health.VerifyStep)
+	}
 }
 
 // startImplementation runs the reader of the event log through which the
@@ -630,6 +650,7 @@ type Daemon struct {
 	impl       *impl.Service
 	review     *review.Service
 	land       *land.Service
+	health     *health.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer

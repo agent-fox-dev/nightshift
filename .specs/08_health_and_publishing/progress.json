@@ -3,11 +3,77 @@
   "spec_id": "08",
   "spec_name": "health_and_publishing",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-29T11:37:08Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_MovesAHealthyLandingToPublishing",
+              "failed": {
+                "at": "2026-11-29T11:32:46Z",
+                "tree": "96128de4d227feb49e75c0a384ff8968031c91ff"
+              },
+              "passed": {
+                "at": "2026-11-29T11:37:06Z",
+                "tree": "3e088552e965a91f0708bdf48adbffcbc9bc9fe4"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_TurnsTheWorkspaceRedWhenTheHealthCommandFails",
+              "failed": {
+                "at": "2026-11-29T11:32:46Z",
+                "tree": "96128de4d227feb49e75c0a384ff8968031c91ff"
+              },
+              "passed": {
+                "at": "2026-11-29T11:37:06Z",
+                "tree": "3e088552e965a91f0708bdf48adbffcbc9bc9fe4"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_DecidesNothingWhenTheHealthCommandCannotRun",
+              "failed": {
+                "at": "2026-11-29T11:32:46Z",
+                "tree": "96128de4d227feb49e75c0a384ff8968031c91ff"
+              },
+              "passed": {
+                "at": "2026-11-29T11:37:06Z",
+                "tree": "3e088552e965a91f0708bdf48adbffcbc9bc9fe4"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/health:TestVerifyStep_WaitsWhileTheWorkspaceIsRedAndThenRunsOnTheHead",
+              "failed": {
+                "at": "2026-11-29T11:32:46Z",
+                "tree": "96128de4d227feb49e75c0a384ff8968031c91ff"
+              },
+              "passed": {
+                "at": "2026-11-29T11:37:06Z",
+                "tree": "3e088552e965a91f0708bdf48adbffcbc9bc9fe4"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,
