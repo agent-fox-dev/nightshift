@@ -325,7 +325,10 @@ is given the waiting findings of the person in its input `notes` (the
 prompt line `Findings of the person, each of which must be followed:
 {input:notes}`), and its accept moves them to the history with the reply
 `given with the first implementation`. A hand-over that fails removes the
-note. `ReviseWith` and the part of the `awaiting_approval` step that asks
+note. A close of decisions that fails after the hand-over is kept with the
+note (`notes.closes`, bounded by the newest decision of the thread at the
+note's keep) and tried again at each `item.updated` of the item and at the
+start (`closeLeft`). `ReviseWith` and the part of the `awaiting_approval` step that asks
 again run under a lock of the item in the planning service, so that a
 plan being sent back is not asked about in between; the note service's
 lock of the item is taken before it, never after, and an approval's move

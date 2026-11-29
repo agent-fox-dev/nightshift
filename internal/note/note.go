@@ -237,7 +237,7 @@ func (s *Service) Add(ctx context.Context, n int64, text string) (Note, error) {
 	if err != nil {
 		return s.handFailed(ctx, it, nt, err)
 	}
-	if err := s.keep(ctx, it, nt, handed); err != nil {
+	if err := s.keep(ctx, it, nt, handed, ""); err != nil {
 		return Note{}, err
 	}
 	return nt, nil
@@ -285,11 +285,20 @@ func (s *Service) remove(ctx context.Context, nt Note) {
 }
 
 // keep records that the note nt of it was handed to handed, nobody for an
-// empty one, and appends it to the item's thread, in one transaction.
-func (s *Service) keep(ctx context.Context, it item.Item, nt Note, handed string) error {
+// empty one, and that the decisions of the kind closes, none for an empty
+// one, are left to close (closeLeft), and appends it to the item's thread,
+// in one transaction.
+func (s *Service) keep(ctx context.Context, it item.Item, nt Note, handed, closes string) error {
 	err := s.log.Tx(ctx, func(tx *event.Tx) error {
 		if handed != "" {
 			if _, err := tx.ExecContext(tx.Context(), `UPDATE notes SET handed_to = ? WHERE id = ?`, handed, nt.ID); err != nil {
+				return err
+			}
+		}
+		if closes != "" {
+			if _, err := tx.ExecContext(tx.Context(), `UPDATE notes SET closes = ?,
+				closes_through = (SELECT COALESCE(MAX(id), 0) FROM decisions WHERE thread_id = ?) WHERE id = ?`,
+				closes, it.Thread, nt.ID); err != nil {
 				return err
 			}
 		}
@@ -403,34 +412,52 @@ func (s *Service) handOver(ctx context.Context, n int64) error {
 
 // Recover hands over, as handOver does, the notes no session will carry
 // of every item that has one, so that a note a daemon left when it
-// stopped, or whose hand-over failed, reaches the item's implementer. The
+// stopped, or whose hand-over failed, reaches the item's implementer, and
+// closes the decisions a note of an item left open (closeLeft). The
 // errors of the items are returned together, each of the rest handed.
 func (s *Service) Recover(ctx context.Context) error {
-	q, err := s.db.QueryContext(ctx, `SELECT DISTINCT item FROM notes WHERE delivered_session = '' AND handed_to != ?
-		ORDER BY item`, ToImplementer)
+	handing, err := s.itemsWhere(ctx, `delivered_session = '' AND handed_to != ?`, ToImplementer)
 	if err != nil {
-		return fmt.Errorf("reading the notes: %w", err)
+		return err
 	}
-	var numbers []int64
-	for q.Next() {
-		var n int64
-		if err := q.Scan(&n); err != nil {
-			q.Close()
-			return fmt.Errorf("reading the notes: %w", err)
-		}
-		numbers = append(numbers, n)
-	}
-	q.Close()
-	if err := q.Err(); err != nil {
-		return fmt.Errorf("reading the notes: %w", err)
+	closing, err := s.itemsWhere(ctx, `closes != ''`)
+	if err != nil {
+		return err
 	}
 	var errs []error
-	for _, n := range numbers {
+	for _, n := range handing {
 		if err := s.handOver(ctx, n); err != nil && !errors.Is(err, item.ErrNotFound) {
 			errs = append(errs, err)
 		}
 	}
+	for _, n := range closing {
+		if err := s.closeLeft(ctx, n); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// itemsWhere is the items, in ascending order, that have a note the
+// condition where selects.
+func (s *Service) itemsWhere(ctx context.Context, where string, args ...any) ([]int64, error) {
+	q, err := s.db.QueryContext(ctx, `SELECT DISTINCT item FROM notes WHERE `+where+` ORDER BY item`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading the notes: %w", err)
+	}
+	defer q.Close()
+	var numbers []int64
+	for q.Next() {
+		var n int64
+		if err := q.Scan(&n); err != nil {
+			return nil, fmt.Errorf("reading the notes: %w", err)
+		}
+		numbers = append(numbers, n)
+	}
+	if err := q.Err(); err != nil {
+		return nil, fmt.Errorf("reading the notes: %w", err)
+	}
+	return numbers, nil
 }
 
 // row is a pending note as stored, with whom it was handed to and the

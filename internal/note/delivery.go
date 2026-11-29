@@ -71,7 +71,8 @@ type ended struct {
 // planning settles what a session carried only after the session's end
 // is logged (ADR 11). A session that failed or was interrupted is given
 // nothing. At an update of the item, the notes no session will carry are
-// handed to its implementer first (handOver).
+// handed to its implementer first (handOver), and the decisions a note
+// left open are closed (closeLeft).
 func (s *Service) HandleEvent(ctx context.Context, ev event.Event) {
 	var n int64
 	implementer := ""
@@ -105,6 +106,9 @@ func (s *Service) HandleEvent(ctx context.Context, ev event.Event) {
 		// handed to the implementer at the item's next change.
 		if err := s.handOver(ctx, n); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(s.logger, "item %d: handing over its notes: %v\n", n, err)
+		}
+		if err := s.closeLeft(ctx, n); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(s.logger, "%v\n", err)
 		}
 	default:
 		return
