@@ -1,10 +1,14 @@
 package hubtest_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"syscall"
@@ -375,5 +379,70 @@ func TestHub_RecordsAVersionForEveryHeadOfAChangesSourceBranch(t *testing.T) {
 	}
 	if kind := versions[3].Kind; kind != "commit" {
 		t.Errorf("the version of the API's commit is of the kind %q, want commit", kind)
+	}
+}
+
+func TestHub_RunsNoAutomaticGitMaintenanceInItsRepositories(t *testing.T) {
+	t.Parallel()
+	// The automatic maintenance git starts in the background after a
+	// command writes in a repository while the hub copies it for a fork,
+	// and the fork's creation fails at random. demo is set up so that such
+	// a maintenance, were it started, runs in the foreground and leaves a
+	// commit-graph behind.
+	tests := []struct {
+		name string
+		// move moves a ref of demo as the case's git command does.
+		move func(t *testing.T, h *hubtest.Hub, worker string)
+	}{
+		{name: "a push through the git endpoint", move: func(t *testing.T, h *hubtest.Hub, worker string) {
+			fork := h.Repository("acme", "demo--f")
+			sha := fork.AddCommitTo(t, "work", map[string]string{"a.txt": "1"}, "one")
+			auth := "http.extraHeader=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x:"+worker))
+			git(t, fork.Dir(), "-c", auth, "push", "-q", h.Repository("acme", "demo").URL(), sha+":refs/heads/pushed")
+			if got := h.Repository("acme", "demo").BranchHead(t, "pushed"); got != sha {
+				t.Fatalf("the pushed branch is at %q, want %s", got, sha)
+			}
+		}},
+		{name: "the keeping of a change's versions when its fork expires", move: func(t *testing.T, h *hubtest.Hub, worker string) {
+			h.Repository("acme", "demo--f").AddCommitTo(t, "work", map[string]string{"a.txt": "1"}, "one")
+			status, answer := apiRequest(t, h, http.MethodPost, "/api/v1/workspaces/demo/changes", worker,
+				map[string]any{"source": map[string]any{"workspace_slug": "demo--f", "branch": "work"}, "draft": true})
+			if status != http.StatusCreated {
+				t.Fatalf("opening the change answered %d: %v", status, answer)
+			}
+			h.ExpireFork(t, "demo--f")
+			if h.Ref("demo", "refs/parley/changes/1/1") == "" {
+				t.Fatal("the expiry kept no version of the change in demo")
+			}
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := hubtest.New(t)
+			dir := h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"}).Dir()
+			h.AddWorkspace(t, hubtest.Workspace{Slug: "demo--f", Kind: "fork"})
+			worker, _ := h.GoodTokens()
+			for _, kv := range [][2]string{{"maintenance.autoDetach", "false"}, {"maintenance.commit-graph.enabled", "true"}, {"maintenance.commit-graph.auto", "-1"}} {
+				git(t, dir, "config", kv[0], kv[1])
+			}
+
+			tc.move(t, h, worker)
+			if found, _ := filepath.Glob(filepath.Join(dir, "objects", "info", "commit-graph*")); len(found) != 0 {
+				t.Errorf("demo's repository holds %v, want no commit-graph: git ran its automatic maintenance there", found)
+			}
+		})
+	}
+}
+
+// git runs git with args in dir, without the user's or the system's
+// configuration.
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
 	}
 }
