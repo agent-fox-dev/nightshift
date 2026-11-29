@@ -19,6 +19,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/gitclone"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/keylock"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 )
 
@@ -88,10 +89,10 @@ type Service struct {
 	registering map[string]bool
 	// clones takes a workspace's clone one user at a time: a health run, or
 	// the removal of the clone.
-	clones slugLocks
+	clones keylock.Map[string]
 	// rules takes a workspace's record of the rules protect wrote one user at
 	// a time: a protection, an unprotection, or the removal of the record.
-	rules slugLocks
+	rules keylock.Map[string]
 
 	// extMu guards what other packages register: the source of the tokens
 	// used today, the decorations of the workspace object, and the guards
@@ -240,11 +241,11 @@ func (s *Service) Remove(ctx context.Context, slug string) error {
 	}
 	// A protection being written finishes, its record included, before the
 	// records go; a health run in the clone finishes before the clone goes.
-	defer s.rules.lock(slug)()
+	defer s.rules.Lock(slug)()
 	if err := s.delete(ctx, slug); err != nil {
 		return err
 	}
-	unlockClone := s.clones.lock(slug)
+	unlockClone := s.clones.Lock(slug)
 	// The workspace is gone once its row is, so a clone that cannot be
 	// removed does not fail the removal: it is a stray one, which the next
 	// start removes.
@@ -302,7 +303,7 @@ func (e *startError) Error() string {
 }
 
 func (s *Service) runHealth(ctx context.Context, w Workspace, commit string, tailLines int) (command.Result, error) {
-	defer s.clones.lock(w.Slug)()
+	defer s.clones.Lock(w.Slug)()
 	dir := s.cloneDir(w.Slug)
 	// The token is revoked before the health command, foreign code, runs.
 	err := s.hub.WithFetchToken(ctx, w.Slug, func(token string) error {
@@ -333,28 +334,6 @@ func (s *Service) runHealth(ctx context.Context, w Workspace, commit string, tai
 		return command.Result{}, &startError{err: err}
 	}
 	return res, nil
-}
-
-// slugLocks hands out one mutex per slug.
-type slugLocks struct {
-	mu sync.Mutex
-	m  map[string]*sync.Mutex
-}
-
-// lock locks slug's mutex and returns its unlock.
-func (l *slugLocks) lock(slug string) (unlock func()) {
-	l.mu.Lock()
-	if l.m == nil {
-		l.m = map[string]*sync.Mutex{}
-	}
-	m, ok := l.m[slug]
-	if !ok {
-		m = &sync.Mutex{}
-		l.m[slug] = m
-	}
-	l.mu.Unlock()
-	m.Lock()
-	return m.Unlock
 }
 
 // isClone reports whether dir holds a .git directory of its own.

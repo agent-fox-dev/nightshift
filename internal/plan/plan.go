@@ -22,6 +22,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/keylock"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
@@ -304,17 +305,17 @@ type Service struct {
 	// activation is how long the program that activates a package may run.
 	activation time.Duration
 
-	// mu guards numbering, the lock of each workspace under which its
-	// package numbers are given, and prepares, the functions called before
-	// an approval or a revision is carried out, in the order registered.
-	mu        sync.Mutex
-	numbering map[string]*sync.Mutex
-	prepares  []prepare
-
-	// awaiting holds the lock of each item under which its plan is sent
-	// back, and under which the step of awaiting_approval reads the plan's
-	// decision and asks again; mu guards it.
-	awaiting map[int64]*sync.Mutex
+	// mu guards prepares, the functions called before an approval or a
+	// revision is carried out, in the order registered.
+	mu       sync.Mutex
+	prepares []prepare
+	// numbering is the lock of each workspace under which its package
+	// numbers are given.
+	numbering keylock.Map[string]
+	// awaiting is the lock of each item under which its plan is sent back,
+	// and under which the step of awaiting_approval reads the plan's
+	// decision and asks again.
+	awaiting keylock.Map[int64]
 
 	// sentBack is called by ReviseWith for the item once its plan
 	// decisions are closed and before its plan changes, in the same
@@ -326,8 +327,7 @@ type Service struct {
 func New(c Config) *Service {
 	s := &Service{db: c.Store.DB(), log: c.Log, items: c.Items, inbox: c.Inbox, changes: c.Changes, hub: c.Hub,
 		sessions: c.Sessions, runner: c.Runner, clonesDir: c.ClonesDir, rounds: c.Rounds, tree: c.Tree, fork: c.Fork,
-		executable: c.Executable, activate: c.Activate, activation: c.ActivationTimeout, numbering: map[string]*sync.Mutex{},
-		awaiting: map[int64]*sync.Mutex{}}
+		executable: c.Executable, activate: c.Activate, activation: c.ActivationTimeout}
 	if s.activation <= 0 {
 		s.activation = activateTimeout
 	}

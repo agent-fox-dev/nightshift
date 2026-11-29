@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"sync"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
@@ -32,7 +31,7 @@ func (s *Service) Number(ctx context.Context, n int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer s.lockNumbers(it.Workspace)()
+	defer s.numbering.Lock(it.Workspace)()
 	// Asked again under the lock: another call for the item may have
 	// stored its number while this one waited.
 	if p, err := s.Get(ctx, n); err != nil || p.Number != "" {
@@ -86,20 +85,6 @@ func (s *Service) Number(ctx context.Context, n int64) (string, error) {
 
 // formatNumber is a package number as its directory's prefix.
 func formatNumber(n int) string { return fmt.Sprintf("%02d", n) }
-
-// lockNumbers takes the lock under which the package numbers of
-// workspace are given and returns its release.
-func (s *Service) lockNumbers(workspace string) func() {
-	s.mu.Lock()
-	l := s.numbering[workspace]
-	if l == nil {
-		l = &sync.Mutex{}
-		s.numbering[workspace] = l
-	}
-	s.mu.Unlock()
-	l.Lock()
-	return l.Unlock
-}
 
 // packageDir is a numbered package directory: its name and its numeric
 // prefix as a number.

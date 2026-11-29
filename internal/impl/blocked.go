@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
@@ -125,9 +124,7 @@ func (s *Service) CarryOutKept(ctx context.Context, n int64) (int, error) {
 // carried out. An answer is forgotten once its handler returned nil; one
 // that fails stays, with those after it, for the next call.
 func (s *Service) carryOut(ctx context.Context, n int64) (int, error) {
-	lock := s.carrying(n)
-	lock.Lock()
-	defer lock.Unlock()
+	defer s.carrying.Lock(n)()
 	kept, err := s.held(ctx, n)
 	if err != nil {
 		return 0, err
@@ -151,18 +148,6 @@ func (s *Service) carryOut(ctx context.Context, n int64) (int, error) {
 		carried++
 	}
 	return carried, nil
-}
-
-// carrying is the lock of the item n's kept answers.
-func (s *Service) carrying(n int64) *sync.Mutex {
-	s.registered.Lock()
-	defer s.registered.Unlock()
-	lock, ok := s.carries[n]
-	if !ok {
-		lock = &sync.Mutex{}
-		s.carries[n] = lock
-	}
-	return lock
 }
 
 // revise carries out the answer revise of the blocked decision d: the

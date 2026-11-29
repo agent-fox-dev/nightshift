@@ -17,6 +17,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/keylock"
 	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/store"
@@ -159,10 +160,11 @@ type Config struct {
 type Service struct {
 	cfg Config
 
-	// mu guards locks, one per workspace, the pending tries of the syncs,
-	// one per workspace at most, and whether the tries are stopped.
+	// locks holds one lock per workspace.
+	locks keylock.Ctx[string]
+	// mu guards the pending tries of the syncs, one per workspace at most,
+	// and whether the tries are stopped.
 	mu      sync.Mutex
-	locks   map[string]chan struct{}
 	tries   map[string]*syncTry
 	stopped bool
 	// triesCtx is the context of every try, which stopTries ends, and
@@ -189,7 +191,7 @@ func New(cfg Config) *Service {
 	if cfg.Logger == nil {
 		cfg.Logger = io.Discard
 	}
-	s := &Service{cfg: cfg, locks: map[string]chan struct{}{}, tries: map[string]*syncTry{}}
+	s := &Service{cfg: cfg, tries: map[string]*syncTry{}}
 	s.triesCtx, s.stopTries = context.WithCancel(context.Background())
 	return s
 }
@@ -356,19 +358,7 @@ func (s *Service) setDecision(ctx context.Context, slug string, id int64) error 
 // returns its error. One push of a workspace at a time keeps its count of
 // failures one count.
 func (s *Service) lock(ctx context.Context, slug string) (func(), error) {
-	s.mu.Lock()
-	ch, ok := s.locks[slug]
-	if !ok {
-		ch = make(chan struct{}, 1)
-		s.locks[slug] = ch
-	}
-	s.mu.Unlock()
-	select {
-	case ch <- struct{}{}:
-		return func() { <-ch }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return s.locks.Lock(ctx, slug)
 }
 
 // threadPath is the API path of the thread id.

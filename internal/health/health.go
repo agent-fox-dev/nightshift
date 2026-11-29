@@ -5,7 +5,6 @@ package health
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
@@ -15,6 +14,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/keylock"
 	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
@@ -194,9 +194,8 @@ type Config struct {
 type Service struct {
 	cfg Config
 
-	// mu guards locks, one per workspace.
-	mu    sync.Mutex
-	locks map[string]chan struct{}
+	// locks holds one lock per workspace.
+	locks keylock.Ctx[string]
 }
 
 // New returns a service built from cfg.
@@ -204,7 +203,7 @@ func New(cfg Config) *Service {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Service{cfg: cfg, locks: map[string]chan struct{}{}}
+	return &Service{cfg: cfg}
 }
 
 // Incident is one failed health command of a workspace and what the

@@ -318,19 +318,7 @@ func (s *Service) now() string { return s.cfg.Now().UTC().Format(time.RFC3339Nan
 // returns its error. One step at a time per workspace makes two failures
 // on it one incident.
 func (s *Service) lock(ctx context.Context, slug string) (func(), error) {
-	s.mu.Lock()
-	ch, ok := s.locks[slug]
-	if !ok {
-		ch = make(chan struct{}, 1)
-		s.locks[slug] = ch
-	}
-	s.mu.Unlock()
-	select {
-	case ch <- struct{}{}:
-		return func() { <-ch }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return s.locks.Lock(ctx, slug)
 }
 
 // threadPath is the API path of the thread id.

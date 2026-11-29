@@ -16,6 +16,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/keylock"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
@@ -117,14 +118,15 @@ type Service struct {
 	cfg Config
 
 	// mu guards the conditions registered, the function a sync's result
-	// is given to, the workspaces' locks, the items' release locks and the
-	// functions approvals are handed to, by owner.
+	// is given to and the functions approvals are handed to, by owner.
 	mu         sync.Mutex
 	conditions []namedCondition
 	onSync     func(ctx context.Context, res SyncResult) error
-	locks      map[string]chan struct{}
-	releases   map[int64]chan struct{}
 	owners     map[string]func(context.Context, Approval) error
+	// locks is the landing of each workspace, releases the release check
+	// of each item; a test sets releases.Waiting.
+	locks    keylock.Ctx[string]
+	releases keylock.Ctx[int64]
 
 	// approving makes approval decisions be opened one at a time, so that
 	// a request has one open decision at most.
@@ -134,10 +136,6 @@ type Service struct {
 	// handling of a policy answer, one at a time, so that a workspace has
 	// one open policy decision at most.
 	policyMu sync.Mutex
-
-	// releaseWait, when set, is called with the item whose release lock
-	// a caller is about to wait for; tests set it.
-	releaseWait func(n int64)
 }
 
 // New returns a service built from cfg.
@@ -160,7 +158,7 @@ func New(cfg Config) *Service {
 	if cfg.PassInterval <= 0 {
 		cfg.PassInterval = DefaultPassInterval
 	}
-	return &Service{cfg: cfg, locks: map[string]chan struct{}{}, releases: map[int64]chan struct{}{}}
+	return &Service{cfg: cfg}
 }
 
 // Request names the version of a change LandChange lands, and the agent

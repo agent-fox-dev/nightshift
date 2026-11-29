@@ -13,12 +13,12 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"sync"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/keylock"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 )
 
@@ -92,16 +92,15 @@ type Service struct {
 	items *item.Service
 	inbox *inbox.Inbox
 
-	// mu guards locks, the lock of each item.
-	mu    sync.Mutex
-	locks map[int64]*sync.Mutex
+	// locks is the lock of each item.
+	locks keylock.Map[int64]
 }
 
 // New returns the service kept in st, which writes through log, asks the
 // hub through h with the worker credential, reads the items from items and
 // writes to their threads through in.
 func New(st *store.Store, log *event.Log, h *hub.Client, items *item.Service, in *inbox.Inbox) *Service {
-	return &Service{db: st.DB(), log: log, hub: h, items: items, inbox: in, locks: map[int64]*sync.Mutex{}}
+	return &Service{db: st.DB(), log: log, hub: h, items: items, inbox: in}
 }
 
 // RegisterWith makes items abandon an item's change on the hub, with the
@@ -110,19 +109,6 @@ func (s *Service) RegisterWith(items *item.Service) {
 	items.OnAbandon("change", func(ctx context.Context, it item.Item) error {
 		return s.Abandon(ctx, it.Number, item.AbandonReason(ctx))
 	})
-}
-
-// lock takes the lock of the item n and returns its release.
-func (s *Service) lock(n int64) func() {
-	s.mu.Lock()
-	l := s.locks[n]
-	if l == nil {
-		l = &sync.Mutex{}
-		s.locks[n] = l
-	}
-	s.mu.Unlock()
-	l.Lock()
-	return l.Unlock
 }
 
 // EnsureFork returns the stored fork of the item n, or creates one on the
@@ -134,7 +120,7 @@ func (s *Service) lock(n int64) func() {
 // sent; any other answer of the hub is returned as the hub client's
 // error, and nothing is stored.
 func (s *Service) EnsureFork(ctx context.Context, n int64) (Record, error) {
-	defer s.lock(n)()
+	defer s.locks.Lock(n)()
 	stored, err := s.read(ctx, n)
 	if err != nil {
 		return Record{}, err
@@ -229,7 +215,7 @@ func (s *Service) Head(ctx context.Context, n int64) (string, error) {
 // it is for a fork the hub no longer holds, and sends nothing. An item
 // with no fork changes nothing.
 func (s *Service) Forget(ctx context.Context, n int64) error {
-	defer s.lock(n)()
+	defer s.locks.Lock(n)()
 	return s.log.Tx(ctx, func(tx *event.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE change_items SET fork = '', git_url = '', branch = '', change_number = 0, change_ref = '' WHERE item = ?`, n)
 		return err
@@ -247,7 +233,7 @@ func (s *Service) Forget(ctx context.Context, n int64) error {
 // branch not pushed yet, is returned as the hub client's error, and
 // nothing is stored.
 func (s *Service) OpenDraft(ctx context.Context, n int64, title, intent, sessionID string) (Record, error) {
-	defer s.lock(n)()
+	defer s.locks.Lock(n)()
 	rec, err := s.Get(ctx, n)
 	if err != nil {
 		return Record{}, err
@@ -316,7 +302,7 @@ func (s *Service) OpenDraft(ctx context.Context, n int64, title, intent, session
 // it is ErrHubUnavailable; any other answer of the hub is returned as
 // the hub client's error, and no entry is written.
 func (s *Service) Abandon(ctx context.Context, n int64, reason string) error {
-	defer s.lock(n)()
+	defer s.locks.Lock(n)()
 	rec, err := s.Get(ctx, n)
 	if errors.Is(err, ErrNotFound) {
 		return nil

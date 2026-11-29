@@ -50,13 +50,13 @@ func (s *Service) DependencyGuard(ctx context.Context, it item.Item) (allowed bo
 	if it.State != item.StateReady {
 		return true, "", nil
 	}
-	release := s.guarding.lock(it.Number)
+	release := s.guarding.Lock(it.Number)
 	deps, err := s.dependencies(ctx, it)
 	release()
 	if err != nil || len(deps) == 0 {
 		return err == nil, "", err
 	}
-	defer s.reading.lock(it.Workspace)()
+	defer s.reading.Lock(it.Workspace)()
 	b, err := s.branch(ctx, it.Workspace)
 	if err != nil {
 		return false, "", err
@@ -130,7 +130,7 @@ func (s *Service) dependencies(ctx context.Context, it item.Item) ([]string, err
 		}
 		ref = ch.HeadSHA
 	case err == nil || errors.Is(err, change.ErrNotFound):
-		release := s.reading.lock(it.Workspace)
+		release := s.reading.Lock(it.Workspace)
 		b, err := s.branch(ctx, it.Workspace)
 		release()
 		if err != nil {

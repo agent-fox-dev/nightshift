@@ -21,6 +21,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/keylock"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
@@ -204,7 +205,7 @@ type Service struct {
 	checkout Checkout
 	// imports runs one import of a package per workspace at a time, so
 	// that a checkout is read before the next one changes it.
-	imports slugLocks
+	imports keylock.Map[string]
 
 	// mu guards the hooks, the markers and waits.
 	mu        sync.RWMutex
