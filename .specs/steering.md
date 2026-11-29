@@ -241,11 +241,20 @@ grepping for declarations.
     fake `claude` that implements the package, pushes and writes its
     result file, a fake `speca` and a scripted reviewer; `ready` seeds its
     item with a fork and a draft change.
+  - `internal/impl/impltest`: what the tests of `internal/impl`,
+    `internal/review` and `internal/daemon` share. `Package{ID, Name}` is a
+    fixture package built through afspec once per test process (`Needing`,
+    `Touching`, `Finished`, `Begun`, `Sealed`, `Intent`; `Files(t)`,
+    `Build()` and `Tree(t, pkgs...)` give its files by path); `Scheduler`
+    is the stub scheduler (`Then` scripts the next session, `Asked`,
+    `AskedAs(role)`, `Accepted`, `Recorded`, `Pause`, `Let`, `Resume`,
+    `Step`, `Guard`, `Woken`, and `OnRequest`, `OnPaused` and `OpenWith`
+    for a test's hooks); `Registered` is a workspace source of slugs. Use
+    them rather than building a package or stubbing the scheduler again.
   - `internal/impl/helpers_test.go` and `internal/review/helpers_test.go`:
     the impl or review service over a store copy with the real item
-    service, inbox, change service and the fake hub, a stub scheduler
-    whose `RunSession` the test scripts, and a fixture package built
-    through afspec once per process.
+    service, inbox, change service and the fake hub, with the stub
+    scheduler and the fixture packages of `internal/impl/impltest`.
   - `internal/plan/helpers_test.go` and `internal/change/helpers_test.go`:
     a plan or change service over a store copy with a real item service and
     inbox and the fake hub; in `internal/plan` also a fake session runner

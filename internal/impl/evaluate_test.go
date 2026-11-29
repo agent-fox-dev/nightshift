@@ -19,6 +19,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/gate/gatetest"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
@@ -44,9 +45,9 @@ var pushes atomic.Int64
 // and a file at each of paths.
 func (f *fixture) add(t *testing.T, rec change.Record, p pkg, paths ...string) {
 	t.Helper()
-	files := tree(t, p.finished())
+	files := impltest.Tree(t, p.Finished())
 	// A file of the package's own directory is inside every plan.
-	files[p.dir()+"/notes.md"] = "push " + strconv.FormatInt(pushes.Add(1), 10) + "\n"
+	files[p.Dir()+"/notes.md"] = "push " + strconv.FormatInt(pushes.Add(1), 10) + "\n"
 	for _, path := range paths {
 		files[path] = "content\n"
 	}
@@ -59,7 +60,7 @@ func (f *fixture) add(t *testing.T, rec change.Record, p pkg, paths ...string) {
 func (f *fixture) versioned(t *testing.T, p pkg, paths ...string) (item.Item, change.Record) {
 	t.Helper()
 	it := f.planned(t)
-	rec := f.drafted(t, it.Number, p.files(t))
+	rec := f.drafted(t, it.Number, p.Files(t))
 	f.add(t, rec, p, paths...)
 	return f.move(t, it.Number, item.StateImplementing), rec
 }
@@ -119,7 +120,7 @@ func (f *fixture) outsidePlan(t *testing.T, n int64) []string {
 // reworks is how many rework sessions were asked for.
 func (f *fixture) reworks() int {
 	var count int
-	for _, req := range f.sessions.asked() {
+	for _, req := range f.sessions.Asked() {
 		if strings.Contains(req.Prompt, "--rework") {
 			count++
 		}
@@ -130,7 +131,7 @@ func (f *fixture) reworks() int {
 // thenPushing scripts the next session as one that pushes a version of
 // the change rec names and completes.
 func (f *fixture) thenPushing(t *testing.T, rec change.Record) {
-	f.sessions.then(func(sched.Request) (session.RunResult, error) {
+	f.sessions.Then(func(sched.Request) (session.RunResult, error) {
 		f.add(t, rec, greeting)
 		return session.RunResult{ID: "s-rework", Outcome: session.Completed, ResultFile: []byte(`{"replies": []}`)}, nil
 	})
@@ -298,7 +299,7 @@ func TestAnswer_OfAPausedItemIsCarriedOutAtItsResume(t *testing.T) {
 				f := newFixture(t)
 				it, rec, d := f.blocked(t)
 				before, _ := f.hub.Change(rec.Workspace, rec.Change)
-				f.sessions.pause(it.Number, true)
+				f.sessions.Pause(it.Number)
 
 				answered := f.answer(t, d, tc.option, tc.comment)
 				if err := impl.CarryOut(ctx, f.svc, answered); err != nil {
@@ -312,7 +313,7 @@ func TestAnswer_OfAPausedItemIsCarriedOutAtItsResume(t *testing.T) {
 					t.Errorf("the change of the paused item is %s after the answer, want it %s as before", c.State, before.State)
 				}
 
-				if err := f.sessions.resume(ctx, f.get(t, it.Number)); err != nil {
+				if err := f.sessions.Resume(ctx, f.get(t, it.Number)); err != nil {
 					t.Fatalf("the resume: %v", err)
 				}
 
@@ -357,7 +358,7 @@ func TestAnswer_OfAPausedItemIsCarriedOutAtItsResume(t *testing.T) {
 			}
 			open = append(open, d)
 		}
-		f.sessions.pause(it.Number, true)
+		f.sessions.Pause(it.Number)
 
 		// The second decision is answered first.
 		f.answer(t, open[1], "no", "")
@@ -367,7 +368,7 @@ func TestAnswer_OfAPausedItemIsCarriedOutAtItsResume(t *testing.T) {
 		}
 
 		for range 2 {
-			if err := f.sessions.resume(ctx, f.get(t, it.Number)); err != nil {
+			if err := f.sessions.Resume(ctx, f.get(t, it.Number)); err != nil {
 				t.Fatalf("the resume: %v", err)
 			}
 		}
@@ -448,23 +449,19 @@ func TestAnswer_KeptForAPausedItemIsCarriedOutThoughItsResumeDidNot(t *testing.T
 			arrange: func(t *testing.T, f *fixture, _ *probe, it item.Item, d inbox.Decision) {
 				// The resume finds no answer kept; the handler is asked right
 				// after it.
-				f.sessions.mu.Lock()
-				f.sessions.asking = func(n int64) {
-					if err := f.sessions.resume(context.Background(), it); err != nil {
+				f.sessions.OnPaused(func(n int64) {
+					if err := f.sessions.Resume(context.Background(), it); err != nil {
 						t.Errorf("the resume: %v", err)
 					}
-					f.sessions.mu.Lock()
-					f.sessions.asking = nil
-					f.sessions.mu.Unlock()
-				}
-				f.sessions.mu.Unlock()
+					f.sessions.OnPaused(nil)
+				})
 				f.answer(t, d, "yes", "")
 			}},
 		{name: "the handler fails at the resume", before: 1, after: 2,
 			arrange: func(t *testing.T, f *fixture, p *probe, it item.Item, d inbox.Decision) {
 				f.answer(t, d, "yes", "")
 				p.fail(errors.New("the hub is away"))
-				if err := f.sessions.resume(context.Background(), it); err == nil {
+				if err := f.sessions.Resume(context.Background(), it); err == nil {
 					t.Error("the resume = nil for an answer whose handler failed, want its error")
 				}
 			}},
@@ -473,7 +470,7 @@ func TestAnswer_KeptForAPausedItemIsCarriedOutThoughItsResumeDidNot(t *testing.T
 				f.answer(t, d, "yes", "")
 				// A step of an item that is paused carries nothing out.
 				f.step(t, it.Number)
-				f.sessions.pause(it.Number, false)
+				f.sessions.Let(it.Number)
 			}},
 	}
 	for _, tc := range cases {
@@ -483,7 +480,7 @@ func TestAnswer_KeptForAPausedItemIsCarriedOutThoughItsResumeDidNot(t *testing.T
 			it, _ := f.versioned(t, greeting)
 			p := f.probed(t)
 			d := f.ask(t, it)
-			f.sessions.pause(it.Number, true)
+			f.sessions.Pause(it.Number)
 
 			tc.arrange(t, f, p, it, d)
 
@@ -503,7 +500,7 @@ func TestAnswer_KeptForAPausedItemIsCarriedOutThoughItsResumeDidNot(t *testing.T
 
 func TestEvaluation_NotesTheFilesOutsideThePlan(t *testing.T) {
 	t.Parallel()
-	planned := greeting.touching("api/greet.go", "internal/greet", "docs/")
+	planned := greeting.Touching("api/greet.go", "internal/greet", "docs/")
 	inside := []string{"api/greet.go", "internal/greet/a.go", "docs/api.md"}
 	var many, first, more []string
 	for i := range 60 {
@@ -665,14 +662,14 @@ func TestGate_SendsAFailedVersionBackAndCountsTheFailuresInARow(t *testing.T) {
 	if len(waiting) != 1 || waiting[0].Source != "gate" || waiting[0].Text != gateFail || waiting[0].Output != "FAIL x" || waiting[0].Binding {
 		t.Fatalf("the findings waiting are %+v, want one of the gate with the summary's first line and the tail", waiting)
 	}
-	failures, opened := f.sessions.recorded()
-	if want := []failure{{item: it.Number, step: "implement", reasons: []string{reason}}}; !reflect.DeepEqual(failures, want) || len(opened) != 0 {
+	failures, opened := f.sessions.Recorded()
+	if want := []impltest.Failure{{Item: it.Number, Step: "implement", Reasons: []string{reason}}}; !reflect.DeepEqual(failures, want) || len(opened) != 0 {
 		t.Errorf("the scheduler was given the failures %+v and the decisions %+v, want %+v and none", failures, opened, want)
 	}
 	if state := f.get(t, it.Number).State; state != item.StateImplementing {
 		t.Errorf("the item is %s after a failed gate, want implementing", state)
 	}
-	asked := f.sessions.asked()
+	asked := f.sessions.Asked()
 	if len(asked) != 1 || !strings.Contains(asked[0].Prompt, "--rework") || !strings.Contains(asked[0].Inputs["findings"], waiting[0].ID) {
 		t.Fatalf("the sessions asked for after a failed gate are %+v, want one rework with the gate's finding", asked)
 	}
@@ -683,7 +680,7 @@ func TestGate_SendsAFailedVersionBackAndCountsTheFailuresInARow(t *testing.T) {
 	if err := impl.Follow(context.Background(), f.svc, it.Number, report); err != nil {
 		t.Fatalf("following the report of version 2 again: %v", err)
 	}
-	if failures, opened := f.sessions.recorded(); len(failures) != 1 || len(opened) != 0 {
+	if failures, opened := f.sessions.Recorded(); len(failures) != 1 || len(opened) != 0 {
 		t.Fatalf("after the report of one failed gate was followed twice the scheduler has the failures %+v and the decisions %+v, want one failure and no decision",
 			failures, opened)
 	}
@@ -698,8 +695,8 @@ func TestGate_SendsAFailedVersionBackAndCountsTheFailuresInARow(t *testing.T) {
 	if got := f.check(t, rec, "nightshift-gate"); got.Status != "failed" || got.Version != 3 {
 		t.Errorf("the hub holds the check %+v, want nightshift-gate failed on version 3", got)
 	}
-	failures, opened = f.sessions.recorded()
-	if want := []failure{{item: it.Number, step: "implement", reasons: []string{reason, reason}}}; len(failures) != 1 || !reflect.DeepEqual(opened, want) {
+	failures, opened = f.sessions.Recorded()
+	if want := []impltest.Failure{{Item: it.Number, Step: "implement", Reasons: []string{reason, reason}}}; len(failures) != 1 || !reflect.DeepEqual(opened, want) {
 		t.Fatalf("after a second failed gate the scheduler was given the failures %+v and the decisions %+v, want one failure and %+v", failures, opened, want)
 	}
 	open := f.decisions(t, it.Number)
@@ -727,7 +724,7 @@ func TestGate_SendsAFailedVersionBackAndCountsTheFailuresInARow(t *testing.T) {
 	f.speca.Print(t, gatetest.Fail(gateFail, "FAIL y"))
 	f.step(t, it.Number)
 
-	failures, opened = f.sessions.recorded()
+	failures, opened = f.sessions.Recorded()
 	if len(failures) != 2 || len(opened) != 1 {
 		t.Errorf("after a passed gate and a failed one the scheduler has %d failures and %d decisions, want 2 and 1", len(failures), len(opened))
 	}
@@ -773,7 +770,7 @@ func TestReport_IsSentAgainUntilTheHubTakesIt(t *testing.T) {
 				if checks := f.hub.Checks(rec.Workspace, rec.Change); len(checks) != 0 {
 					t.Errorf("the hub holds the checks %+v, want none while it answers 503", checks)
 				}
-				failures, _ := f.sessions.recorded()
+				failures, _ := f.sessions.Recorded()
 				if state, waiting := f.get(t, it.Number).State, f.waiting(t, it.Number); state != item.StateImplementing || len(waiting) != 0 || len(failures) != 0 {
 					t.Errorf("before the hub took the report the item is %s with the findings %+v and the failures %+v, want it implementing with neither",
 						state, waiting, failures)
@@ -791,7 +788,7 @@ func TestReport_IsSentAgainUntilTheHubTakesIt(t *testing.T) {
 				if got := len(f.speca.Runs(t)); got != 1 {
 					t.Errorf("speca ran %d times, want once: a report that was not taken runs no gate again", got)
 				}
-				failures, _ = f.sessions.recorded()
+				failures, _ = f.sessions.Recorded()
 				if state, waiting := f.get(t, it.Number).State, f.waiting(t, it.Number); state != tc.state || len(waiting) != tc.findings || len(failures) != tc.findings {
 					t.Errorf("once the hub took the report the item is %s with %d findings and %d failures, want %s with %d of each",
 						state, len(waiting), len(failures), tc.state, tc.findings)
@@ -913,7 +910,7 @@ func TestGate_NotesEachOverlappingChangeOnce(t *testing.T) {
 	var others []change.Record
 	for range 2 {
 		other := f.planned(t)
-		others = append(others, f.drafted(t, other.Number, greeting.files(t)))
+		others = append(others, f.drafted(t, other.Number, greeting.Files(t)))
 	}
 	it, rec := f.working(t, true)
 	overlap := func(rec change.Record) hubtest.Overlap {
@@ -965,7 +962,7 @@ func TestGate_ReadsTheOverlapsOfAVersionAtALaterStepWhenTheHubFailedAfterItsGate
 	f := newFixture(t)
 	f.gating()
 	f.speca.Print(t, gatetest.Pass(gatePass))
-	other := f.drafted(t, f.planned(t).Number, greeting.files(t))
+	other := f.drafted(t, f.planned(t).Number, greeting.Files(t))
 	it, rec := f.working(t, true)
 	f.hub.SetOverlaps(rec.Workspace, rec.Change, hubtest.Overlap{Change: other.Change, Paths: []string{"greet.go"}})
 	// The hub fails the first read of the change after the gate ran, which
@@ -1044,9 +1041,9 @@ func TestReport_TheHubRefusesIsTakenToThePersonOnce(t *testing.T) {
 			if sent := f.hub.Sent(http.MethodPut, "/checks/nightshift-gate"); len(sent) != 1 {
 				t.Errorf("the report was sent %d times, want once: the hub's answer will not change", len(sent))
 			}
-			failures, opened := f.sessions.recorded()
-			if len(failures) != 0 || len(opened) != 1 || len(opened[0].reasons) != 1 || !strings.Contains(opened[0].reasons[0], tc.reason) ||
-				!strings.Contains(opened[0].reasons[0], "nightshift-gate") {
+			failures, opened := f.sessions.Recorded()
+			if len(failures) != 0 || len(opened) != 1 || len(opened[0].Reasons) != 1 || !strings.Contains(opened[0].Reasons[0], tc.reason) ||
+				!strings.Contains(opened[0].Reasons[0], "nightshift-gate") {
 				t.Fatalf("the scheduler was given the failures %+v and the decisions %+v, want one decision whose reason names nightshift-gate and %s",
 					failures, opened, tc.reason)
 			}

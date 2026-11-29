@@ -4,17 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"os"
-	"path/filepath"
-	"slices"
-	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	"github.com/agent-fox-dev/spec/afspec"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/event"
@@ -22,6 +15,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
@@ -29,7 +23,6 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
-	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
 // packageDir is the directory of the package the fixtures' items
@@ -39,87 +32,9 @@ const (
 	gateSummary = "speca: 12_greeting full gate pass"
 )
 
-// registered is a workspace source holding the slugs it lists.
-type registered []string
-
-func (r registered) Get(_ context.Context, slug string) (workspace.Workspace, error) {
-	if !slices.Contains(r, slug) {
-		return workspace.Workspace{}, fmt.Errorf("workspace %s: %w", slug, workspace.ErrNotFound)
-	}
-	return workspace.Workspace{Slug: slug}, nil
-}
-
-func (r registered) List(context.Context) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, len(r))
-	for i, slug := range r {
-		out[i] = workspace.Workspace{Slug: slug}
-	}
-	return out, nil
-}
-
-// packageFiles is the files of a tree whose .specs holds the greeting
-// package with every task done, by slash-separated path. It is built
-// through afspec once per test process.
-var packageFiles = sync.OnceValues(func() (map[string]string, error) {
-	root, err := os.MkdirTemp("", "review-package-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(root)
-	dir := filepath.Join(root, filepath.FromSlash(packageDir))
-	spec := afspec.CreateSpec("12", "greeting")
-	spec.Title, spec.CreatedAt, spec.Source = "Greeting", "2026-11-28T00:00:00Z", "docs/prd/greeting.md"
-	spec.PRDBody = "# Greeting\n\n## Intent\n\nGreet the person.\n\n## Goals\n\n- Say hello.\n\n## Non-goals\n\n- Say more.\n"
-	rationale := "a person likes to be greeted"
-	req, err := afspec.AddRequirement(*spec.Requirements, afspec.Requirement{Id: "REQ-1", Title: "Greeting", Rationale: &rationale,
-		Criteria: []afspec.Criterion{afspec.EventDrivenCriterion("REQ-1.1", "a person asks", "greeter", "say hello").
-			WithContract("the text hello").WithCheck(afspec.CheckKindUnit, nil, "assert greet() == 'hello'")}})
-	if err != nil {
-		return nil, err
-	}
-	req, err = afspec.AddExecutionPath(req, afspec.ExecutionPath{Id: "PATH-1", Title: "A greeting",
-		Steps: []afspec.PathStep{{Actor: "person", Action: "asks"}, {Actor: "greeter", Action: "says hello"}},
-		Smoke: afspec.Smoke{RealComponents: []string{"greeter"}, EndState: []string{"hello is printed"}}})
-	if err != nil {
-		return nil, err
-	}
-	tasks, err := afspec.AddTask(*spec.Tasks, afspec.Task{Id: 1, Title: "Greet", Criteria: []string{"REQ-1"},
-		Steps: []string{"write greet"}, Touches: []string{"api"}})
-	if err != nil {
-		return nil, err
-	}
-	tasks.TestCommands = afspec.TestCommands{AllTests: "go test ./...", Linter: "go vet ./..."}
-	spec.Requirements, spec.Tasks = &req, &tasks
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	if err := spec.Save(dir); err != nil {
-		return nil, err
-	}
-	active, err := spec.Transition("active", dir)
-	if err != nil {
-		return nil, err
-	}
-	// The task and the integration task a full package has after it.
-	active.Progress = active.CompleteTaskStates([]int{1, 2})
-	if err := active.SaveProgress(dir); err != nil {
-		return nil, err
-	}
-	files := map[string]string{}
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, path)
-		files[filepath.ToSlash(rel)] = string(content)
-		return err
-	})
-	return files, err
-})
+// greeting is the greeting package with every task done, whose task
+// touches api.
+var greeting = impltest.Package{ID: "12", Name: "greeting"}.Touching("api").Finished()
 
 // keptPlans stands in for the plan service: every item's kept package is
 // the greeting package.
@@ -137,117 +52,6 @@ func (keptPlans) RegisterPrepare(string, func(context.Context, int64) error) {}
 // plan, which no test of the review reaches.
 func (keptPlans) TakeRestored(context.Context, int64) error { return nil }
 
-// fakeScheduler stands in for the scheduler: it records every session
-// asked for and answers each with the next scripted one, calling the
-// request's Accept before a session completes, as the session service
-// does. A request nothing is scripted for ends interrupted. It holds the
-// items a test pauses and what is to be called at a resume.
-type fakeScheduler struct {
-	mu       sync.Mutex
-	requests []sched.Request
-	script   []func(req sched.Request) (session.RunResult, error)
-	held     map[int64]bool
-	resumes  []func(ctx context.Context, it item.Item) error
-}
-
-func (s *fakeScheduler) RunSession(ctx context.Context, req sched.Request) (session.RunResult, error) {
-	s.mu.Lock()
-	s.requests = append(s.requests, req)
-	var run func(sched.Request) (session.RunResult, error)
-	if len(s.script) > 0 {
-		run, s.script = s.script[0], s.script[1:]
-	}
-	s.mu.Unlock()
-	if run == nil {
-		return session.RunResult{Outcome: session.Interrupted}, nil
-	}
-	res, err := run(req)
-	if err == nil && res.Outcome == session.Completed && req.Accept != nil {
-		if err := req.Accept(ctx, res); err != nil {
-			res.Outcome, res.Reason = session.Failed, strings.SplitN(err.Error(), "\n", 2)[0]
-		}
-	}
-	return res, err
-}
-
-func (s *fakeScheduler) RegisterStep(string, sched.StepFunc) {}
-
-func (s *fakeScheduler) RegisterGuard(string, sched.Guard) {}
-
-func (s *fakeScheduler) Wake() {}
-
-func (s *fakeScheduler) RecordFailure(context.Context, int64, string, string, string) error {
-	return nil
-}
-
-func (s *fakeScheduler) OpenSessionFailed(context.Context, int64, string, []sched.Failure) (inbox.Decision, error) {
-	return inbox.Decision{}, nil
-}
-
-func (s *fakeScheduler) Paused(n int64) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.held[n]
-}
-
-func (s *fakeScheduler) OnResume(fn func(ctx context.Context, it item.Item) error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.resumes = append(s.resumes, fn)
-}
-
-// pause holds the item n.
-func (s *fakeScheduler) pause(n int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.held == nil {
-		s.held = map[int64]bool{}
-	}
-	s.held[n] = true
-}
-
-// let lets the item n go and calls nothing, as a daemon does that stops
-// once it cleared the pause.
-func (s *fakeScheduler) let(n int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.held, n)
-}
-
-// resume lets the item it go and calls what was registered for a resume.
-func (s *fakeScheduler) resume(ctx context.Context, it item.Item) error {
-	s.mu.Lock()
-	delete(s.held, it.Number)
-	fns := slices.Clone(s.resumes)
-	s.mu.Unlock()
-	for _, fn := range fns {
-		if err := fn(ctx, it); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// then scripts the next session asked for.
-func (s *fakeScheduler) then(run func(req sched.Request) (session.RunResult, error)) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.script = append(s.script, run)
-}
-
-// asked is the sessions asked for with the role role, in order.
-func (s *fakeScheduler) asked(role string) []sched.Request {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []sched.Request
-	for _, req := range s.requests {
-		if req.Role == role {
-			out = append(out, req)
-		}
-	}
-	return out
-}
-
 // fixture is a review service over the real impl service, item service,
 // inbox, event log, change service and a copy of the store template,
 // against a fake hub that holds the workspace demo, with a stub scheduler
@@ -259,7 +63,7 @@ type fixture struct {
 	inbox    *inbox.Inbox
 	items    *item.Service
 	changes  *change.Service
-	sessions *fakeScheduler
+	sessions *impltest.Scheduler
 	impl     *impl.Service
 	svc      *review.Service
 	approver string
@@ -274,14 +78,14 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	h := hubtest.New(t)
 	worker, approver := h.GoodTokens()
-	f := &fixture{hub: h, client: hub.New(h.URL(), worker, approver), sessions: &fakeScheduler{}, approver: approver}
+	f := &fixture{hub: h, client: hub.New(h.URL(), worker, approver), sessions: &impltest.Scheduler{}, approver: approver}
 	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
 	st := storetest.Open(t)
 	log, err := event.Open(st, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws := registered{"demo"}
+	ws := impltest.Registered{"demo"}
 	f.inbox = inbox.New(st, log, time.Now, ws)
 	f.items = item.New(st, f.inbox, log, ws, time.Now, os.Stderr, item.WithHub(f.client))
 	f.changes = change.New(st, log, f.client, f.items, f.inbox)
@@ -327,10 +131,7 @@ func (f *fixture) move(t *testing.T, n int64, to string) {
 // returns its head.
 func (f *fixture) push(t *testing.T, rec change.Record) string {
 	t.Helper()
-	files, err := packageFiles()
-	if err != nil {
-		t.Fatalf("building the package: %v", err)
-	}
+	files := greeting.Files(t)
 	f.pushes++
 	tree := map[string]string{"api/greet.go": fmt.Sprintf("package api\n\n// Greeting is what a person is greeted with.\nconst Greeting = \"hello %d\"\n", f.pushes)}
 	for name, content := range files {
@@ -354,10 +155,7 @@ func (f *fixture) reviewing(t *testing.T) (item.Item, change.Record) {
 	if err != nil {
 		t.Fatalf("EnsureFork(%d): %v", n, err)
 	}
-	files, err := packageFiles()
-	if err != nil {
-		t.Fatalf("building the package: %v", err)
-	}
+	files := greeting.Files(t)
 	f.hub.Repository("acme", rec.Fork).AddCommitTo(t, rec.Branch, files, "Plan the item")
 	if rec, err = f.changes.OpenDraft(ctx, n, "Greet the person", "Greet the person.", ""); err != nil {
 		t.Fatalf("OpenDraft(%d): %v", n, err)
@@ -389,7 +187,7 @@ func (f *fixture) step(t *testing.T, n int64) {
 // verdict scripts the next session as a reviewer's that completes with
 // the verdict v and its findings.
 func (f *fixture) verdict(v string, findings ...session.Finding) {
-	f.sessions.then(func(sched.Request) (session.RunResult, error) {
+	f.sessions.Then(func(sched.Request) (session.RunResult, error) {
 		return session.RunResult{ID: "s-review", Outcome: session.Completed, Verdict: &session.Verdict{Verdict: v, Findings: findings}}, nil
 	})
 }
@@ -411,7 +209,7 @@ func (f *fixture) objected(t *testing.T, n int64, rec change.Record, action, tex
 // and through the gate of that version: the item is reviewing again.
 func (f *fixture) reworked(t *testing.T, n int64, rec change.Record, action, text string) {
 	t.Helper()
-	f.sessions.then(func(req sched.Request) (session.RunResult, error) {
+	f.sessions.Then(func(req sched.Request) (session.RunResult, error) {
 		var given []impl.Finding
 		if err := json.Unmarshal([]byte(req.Inputs["findings"]), &given); err != nil {
 			return session.RunResult{}, fmt.Errorf("the findings file of the rework: %w", err)

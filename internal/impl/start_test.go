@@ -51,7 +51,7 @@ func TestStep_StartsTheImplementerOfAReadyItem(t *testing.T) {
 				it = f.imported(t)
 			} else {
 				it = f.planned(t)
-				rec := f.drafted(t, it.Number, greeting.files(t))
+				rec := f.drafted(t, it.Number, greeting.Files(t))
 				if tc.open {
 					if _, err := f.client.SetChangeState(ctx, "demo", rec.Change, "open"); err != nil {
 						t.Fatalf("setting the change open: %v", err)
@@ -60,7 +60,7 @@ func TestStep_StartsTheImplementerOfAReadyItem(t *testing.T) {
 			}
 			// What the hub held when the session was asked for.
 			var stateAtStart string
-			f.sessions.then(func(req sched.Request) (session.RunResult, error) {
+			f.sessions.Then(func(req sched.Request) (session.RunResult, error) {
 				if rec, err := f.changes.Get(ctx, it.Number); err == nil && rec.Change != 0 {
 					c, _ := f.hub.Change("demo", rec.Change)
 					stateAtStart = c.State
@@ -81,7 +81,7 @@ func TestStep_StartsTheImplementerOfAReadyItem(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the item's fork after the step: %v", err)
 			}
-			asked := f.sessions.asked()
+			asked := f.sessions.Asked()
 			if len(asked) != 1 {
 				t.Fatalf("the step asked for %d sessions, want 1: %+v", len(asked), asked)
 			}
@@ -150,7 +150,7 @@ func TestStep_AsksForNoSessionOfAnItemWithoutAPackage(t *testing.T) {
 	if !errors.Is(err, impl.ErrNoPackage) || !strings.Contains(err.Error(), fmt.Sprintf("item %d", it.Number)) {
 		t.Errorf("Step = %v, want ErrNoPackage naming the item", err)
 	}
-	if asked := f.sessions.asked(); len(asked) != 0 {
+	if asked := f.sessions.Asked(); len(asked) != 0 {
 		t.Errorf("the step asked for %d sessions, want none", len(asked))
 	}
 	if n := len(f.hub.Sent(http.MethodPost, "/forks")); n != 0 {
@@ -255,16 +255,16 @@ func TestAccept_TakesASessionThatPushedAFinishedPackage(t *testing.T) {
 				it = f.imported(t)
 			} else {
 				it = f.planned(t)
-				f.drafted(t, it.Number, greeting.files(t))
+				f.drafted(t, it.Number, greeting.Files(t))
 			}
 			seen := f.evaluations()
-			f.sessions.then(f.pushing(t, implemented(t, greeting.finished()), tc.result))
+			f.sessions.Then(f.pushing(t, implemented(t, greeting.Finished()), tc.result))
 
 			if err := f.svc.Step(ctx, it); err != nil {
 				t.Fatalf("Step: %v", err)
 			}
 
-			if answers := f.sessions.accepted(); len(answers) != 1 || answers[0] != nil {
+			if answers := f.sessions.Accepted(); len(answers) != 1 || answers[0] != nil {
 				t.Fatalf("the accept function answered %v, want nil once", answers)
 			}
 			rec, err := f.changes.Get(ctx, it.Number)
@@ -295,11 +295,11 @@ func TestStep_SetsOpenTheDraftChangeOfAnImplementingItem(t *testing.T) {
 	// The session pushes the finished package and its accept function opens
 	// the item's change, a draft, which the hub then refuses to set open.
 	f.hub.SetError(hubtest.RouteSetChange, &hubtest.ErrorAnswer{Status: http.StatusServiceUnavailable, Name: "unavailable", Message: "try again"})
-	f.sessions.then(f.pushing(t, implemented(t, greeting.finished()), `{"outcome": "complete"}`))
+	f.sessions.Then(f.pushing(t, implemented(t, greeting.Finished()), `{"outcome": "complete"}`))
 	if err := f.svc.Step(ctx, it); err != nil {
 		t.Fatalf("Step: %v", err)
 	}
-	if answers := f.sessions.accepted(); len(answers) != 1 || answers[0] == nil {
+	if answers := f.sessions.Accepted(); len(answers) != 1 || answers[0] == nil {
 		t.Fatalf("the accept function answered %v, want one error while the hub sets no change open", answers)
 	}
 	rec := f.record(t, it.Number)
@@ -319,7 +319,7 @@ func TestStep_SetsOpenTheDraftChangeOfAnImplementingItem(t *testing.T) {
 	if got, want := seen(), []evaluated{{item: it.Number, change: rec.Change, version: 1}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the evaluation was asked for %+v, want %+v", got, want)
 	}
-	if asked := f.sessions.asked(); len(asked) != 1 {
+	if asked := f.sessions.Asked(); len(asked) != 1 {
 		t.Errorf("%d sessions were asked for, want the one that was refused: the package at the change's head is finished", len(asked))
 	}
 }
@@ -327,7 +327,7 @@ func TestStep_SetsOpenTheDraftChangeOfAnImplementingItem(t *testing.T) {
 func TestAccept_RefusesASessionTheHubDoesNotConfirm(t *testing.T) {
 	t.Parallel()
 	notJSON := func(t *testing.T) map[string]string {
-		files := implemented(t, greeting.finished())
+		files := implemented(t, greeting.Finished())
 		files[greetingDir+"/tasks.json"] = "not json"
 		return files
 	}
@@ -348,7 +348,7 @@ func TestAccept_RefusesASessionTheHubDoesNotConfirm(t *testing.T) {
 		{name: "an imported package whose branch is not on the fork", imported: true, want: "no new version"},
 		{name: "a push with a task pending", push: func(t *testing.T) map[string]string { return implemented(t, greeting) },
 			want: "tasks still open"},
-		{name: "a push with a task in progress", push: func(t *testing.T) map[string]string { return implemented(t, greeting.begun()) },
+		{name: "a push with a task in progress", push: func(t *testing.T) map[string]string { return implemented(t, greeting.Begun()) },
 			want: "tasks still open"},
 		{name: "a push whose tasks.json is not JSON", push: notJSON, want: "package does not load: ", prefix: true},
 	}
@@ -362,14 +362,14 @@ func TestAccept_RefusesASessionTheHubDoesNotConfirm(t *testing.T) {
 				it = f.imported(t)
 			} else {
 				it = f.planned(t)
-				f.drafted(t, it.Number, greeting.files(t))
+				f.drafted(t, it.Number, greeting.Files(t))
 			}
 			seen := f.evaluations()
 			var files map[string]string
 			if tc.push != nil {
 				files = tc.push(t)
 			}
-			f.sessions.then(f.pushing(t, files,
+			f.sessions.Then(f.pushing(t, files,
 				`{"outcome": "complete", "open_items": [{"kind": "defect", "title": "Log line missing"}]}`))
 			before, err := f.items.List(ctx, item.Filter{})
 			if err != nil {
@@ -380,7 +380,7 @@ func TestAccept_RefusesASessionTheHubDoesNotConfirm(t *testing.T) {
 				t.Fatalf("Step: %v", err)
 			}
 
-			answers := f.sessions.accepted()
+			answers := f.sessions.Accepted()
 			if len(answers) != 1 || answers[0] == nil {
 				t.Fatalf("the accept function answered %v, want one error", answers)
 			}
@@ -463,7 +463,7 @@ func TestHandleResult_MakesALinkedDefectOfEachOpenItem(t *testing.T) {
 					t.Errorf("round %d: the parent's thread has %d linked_item entries, want %d", round, n, len(tc.want))
 				}
 			}
-			if asked := f.sessions.asked(); len(asked) != 0 {
+			if asked := f.sessions.Asked(); len(asked) != 0 {
 				t.Errorf("%d sessions were asked for, want none for a linked item", len(asked))
 			}
 		})
@@ -474,7 +474,7 @@ func TestStep_TakesARefusalToSetTheChangeOpenToThePersonOnce(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	it := f.planned(t)
-	rec := f.drafted(t, it.Number, implemented(t, greeting.finished()))
+	rec := f.drafted(t, it.Number, implemented(t, greeting.Finished()))
 	f.move(t, it.Number, item.StateImplementing)
 	f.hub.SetError(hubtest.RouteSetChange, &hubtest.ErrorAnswer{Status: http.StatusBadRequest, Name: "validation_error", Message: "intent is empty"})
 
@@ -487,15 +487,15 @@ func TestStep_TakesARefusalToSetTheChangeOpenToThePersonOnce(t *testing.T) {
 	if sent := f.hub.Sent(http.MethodPatch, fmt.Sprintf("/changes/%d", rec.Change)); len(sent) != 1 {
 		t.Errorf("the hub was asked %d times to set the change open, want once: its answer will not change", len(sent))
 	}
-	failures, opened := f.sessions.recorded()
-	if len(failures) != 0 || len(opened) != 1 || len(opened[0].reasons) != 1 || !strings.Contains(opened[0].reasons[0], "400 validation_error") {
+	failures, opened := f.sessions.Recorded()
+	if len(failures) != 0 || len(opened) != 1 || len(opened[0].Reasons) != 1 || !strings.Contains(opened[0].Reasons[0], "400 validation_error") {
 		t.Fatalf("the scheduler was given the failures %+v and the decisions %+v, want one decision whose reason names 400 validation_error",
 			failures, opened)
 	}
 	if open := f.decisions(t, it.Number); len(open) != 1 || open[0].Kind != sched.KindSessionFailed {
 		t.Errorf("the item's open decisions are %+v, want one session_failed", open)
 	}
-	if asked := f.sessions.asked(); len(asked) != 0 {
+	if asked := f.sessions.Asked(); len(asked) != 0 {
 		t.Errorf("%d sessions were asked for, want none while the change is a draft", len(asked))
 	}
 }

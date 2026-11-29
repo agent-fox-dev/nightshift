@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-fox-dev/spec/afspec"
-
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/event"
@@ -23,6 +20,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
@@ -30,191 +28,24 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
-	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
-// registered is a workspace source holding the slugs it lists.
-type registered []string
-
-func (r registered) Get(_ context.Context, slug string) (workspace.Workspace, error) {
-	if !slices.Contains(r, slug) {
-		return workspace.Workspace{}, fmt.Errorf("workspace %s: %w", slug, workspace.ErrNotFound)
-	}
-	return workspace.Workspace{Slug: slug}, nil
-}
-
-func (r registered) List(context.Context) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, len(r))
-	for i, slug := range r {
-		out[i] = workspace.Workspace{Slug: slug}
-	}
-	return out, nil
-}
-
-// pkg is a package of the fixtures, built through afspec: a full package
-// with one task that touches greet.go, active unless sealed.
-type pkg struct {
-	id, name string
-	// deps are the packages its tasks.json names as dependencies, in order.
-	deps string
-	// paths are what its task touches, in order, greet.go for none.
-	paths string
-	// done has every task done; claimed has its task in progress; sealed
-	// seals the package with its task open.
-	done, claimed, sealed bool
-}
+// pkg is a package of the fixtures: a full package with one task that
+// touches greet.go, active unless sealed.
+type pkg = impltest.Package
 
 // The packages of the fixtures: the one an item implements, and the ones
 // it may depend on.
 var (
-	greeting = pkg{id: "12", name: "greeting"}
-	alpha    = pkg{id: "02", name: "alpha"}
-	beta     = pkg{id: "03", name: "beta"}
-	gamma    = pkg{id: "04", name: "gamma"}
+	greeting = pkg{ID: "12", Name: "greeting"}
+	alpha    = pkg{ID: "02", Name: "alpha"}
+	beta     = pkg{ID: "03", Name: "beta"}
+	gamma    = pkg{ID: "04", Name: "gamma"}
 )
 
 // greetingDir is the directory of the package the fixtures' items
 // implement.
 const greetingDir = ".specs/12_greeting"
-
-// needing is the package with the dependencies ids, in that order.
-func (p pkg) needing(ids ...string) pkg {
-	p.deps = strings.Join(ids, " ")
-	return p
-}
-
-// touching is the package whose task touches paths, in that order.
-func (p pkg) touching(paths ...string) pkg {
-	p.paths = strings.Join(paths, " ")
-	return p
-}
-
-// finished is the package with every task done.
-func (p pkg) finished() pkg {
-	p.done = true
-	return p
-}
-
-// begun is the package with its task in progress.
-func (p pkg) begun() pkg {
-	p.claimed = true
-	return p
-}
-
-// dir is the package's directory in a repository.
-func (p pkg) dir() string { return ".specs/" + p.id + "_" + p.name }
-
-// built holds the files of each package asked for, built once per test
-// process.
-var built sync.Map
-
-// files is the files of a tree whose .specs holds the package, by
-// slash-separated path.
-func (p pkg) files(t testing.TB) map[string]string {
-	t.Helper()
-	build, _ := built.LoadOrStore(p, sync.OnceValues(p.build))
-	files, err := build.(func() (map[string]string, error))()
-	if err != nil {
-		t.Fatalf("building the package %s: %v", p.dir(), err)
-	}
-	return files
-}
-
-// build saves the package through afspec and reads the tree it wrote.
-func (p pkg) build() (map[string]string, error) {
-	root, err := os.MkdirTemp("", "impl-package-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(root)
-	dir := filepath.Join(root, filepath.FromSlash(p.dir()))
-	spec := afspec.CreateSpec(p.id, p.name)
-	spec.Title, spec.CreatedAt, spec.Source = "Greeting", "2026-11-28T00:00:00Z", "docs/prd/greeting.md"
-	spec.PRDBody = "# Greeting\n\n## Intent\n\nGreet the person.\n\n## Goals\n\n- Say hello.\n\n## Non-goals\n\n- Say more.\n"
-	rationale := "a person likes to be greeted"
-	req, err := afspec.AddRequirement(*spec.Requirements, afspec.Requirement{Id: "REQ-1", Title: "Greeting", Rationale: &rationale,
-		Criteria: []afspec.Criterion{afspec.EventDrivenCriterion("REQ-1.1", "a person asks", "greeter", "say hello").
-			WithContract("the text hello").WithCheck(afspec.CheckKindUnit, nil, "assert greet() == 'hello'")}})
-	if err != nil {
-		return nil, err
-	}
-	req, err = afspec.AddExecutionPath(req, afspec.ExecutionPath{Id: "PATH-1", Title: "A greeting",
-		Steps: []afspec.PathStep{{Actor: "person", Action: "asks"}, {Actor: "greeter", Action: "says hello"}},
-		Smoke: afspec.Smoke{RealComponents: []string{"greeter"}, EndState: []string{"hello is printed"}}})
-	if err != nil {
-		return nil, err
-	}
-	touches := []string{"greet.go"}
-	if p.paths != "" {
-		touches = strings.Fields(p.paths)
-	}
-	tasks, err := afspec.AddTask(*spec.Tasks, afspec.Task{Id: 1, Title: "Greet", Criteria: []string{"REQ-1"},
-		Steps: []string{"write greet"}, Touches: touches})
-	if err != nil {
-		return nil, err
-	}
-	tasks.TestCommands = afspec.TestCommands{AllTests: "go test ./...", Linter: "go vet ./..."}
-	for _, id := range strings.Fields(p.deps) {
-		tasks = afspec.AddDependency(tasks, afspec.Dependency{Spec: id, Reason: "builds on it"})
-	}
-	spec.Requirements, spec.Tasks = &req, &tasks
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	if err := spec.Save(dir); err != nil {
-		return nil, err
-	}
-	active, err := spec.Transition("active", dir)
-	if err != nil {
-		return nil, err
-	}
-	if p.done {
-		// The task and the integration task a full package has after it.
-		active.Progress = active.CompleteTaskStates([]int{1, 2})
-		if err := active.SaveProgress(dir); err != nil {
-			return nil, err
-		}
-	}
-	if p.claimed {
-		if active.Progress, err = active.TransitionTask(1, "in_progress"); err != nil {
-			return nil, err
-		}
-		if err := active.SaveProgress(dir); err != nil {
-			return nil, err
-		}
-	}
-	if p.sealed {
-		if _, err := active.Transition("sealed", dir); err != nil {
-			return nil, err
-		}
-	}
-	files := map[string]string{}
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, path)
-		files[filepath.ToSlash(rel)] = string(content)
-		return err
-	})
-	return files, err
-}
-
-// tree is the files of the packages together, as one commit holds them.
-func tree(t testing.TB, pkgs ...pkg) map[string]string {
-	t.Helper()
-	files := map[string]string{}
-	for _, p := range pkgs {
-		for name, content := range p.files(t) {
-			files[name] = content
-		}
-	}
-	return files
-}
 
 // keptPlans stands in for the plan service: it holds the package kept
 // for each item that has one, its directory and, where a test gave them,
@@ -288,210 +119,6 @@ func (k *keptPlans) prepare(name string) func(ctx context.Context, n int64) erro
 	return k.prepares[name]
 }
 
-// fakeScheduler stands in for the scheduler: it records the guards and the
-// steps registered with it and every session asked for, and answers each
-// request with the next scripted session, calling the request's Accept
-// before a session completes, as the session service does, and recording
-// what it answered. A request nothing is scripted for ends interrupted.
-// It counts how often it was woken, records the failures it was given and
-// the decisions it was to open for two of them, holds the items a test
-// pauses, and keeps what is to be called at a resume.
-type fakeScheduler struct {
-	mu       sync.Mutex
-	requests []sched.Request
-	answers  []error
-	script   []func(req sched.Request) (session.RunResult, error)
-	guards   map[string]sched.Guard
-	steps    map[string]sched.StepFunc
-	wakes    int
-	// seen, when set, is told of each request as it is asked.
-	seen func(req sched.Request)
-
-	failures []failure
-	opened   []failure
-	// open, when set, opens the decision of two failures in a row.
-	open    func(ctx context.Context, n int64, step string, failures []sched.Failure) (inbox.Decision, error)
-	held    map[int64]bool
-	resumes []func(ctx context.Context, it item.Item) error
-	// asking, when set, is told of each question whether an item is paused,
-	// once it is answered.
-	asking func(n int64)
-}
-
-// failure is a failure of an item's step the service gave the scheduler:
-// one with RecordFailure, or the ones in a row it opened a decision for.
-type failure struct {
-	item    int64
-	step    string
-	reasons []string
-	stream  string
-}
-
-func (s *fakeScheduler) RecordFailure(_ context.Context, n int64, step, reason, streamPath string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.failures = append(s.failures, failure{item: n, step: step, reasons: []string{reason}, stream: streamPath})
-	return nil
-}
-
-func (s *fakeScheduler) OpenSessionFailed(ctx context.Context, n int64, step string, failures []sched.Failure) (inbox.Decision, error) {
-	f := failure{item: n, step: step}
-	for _, one := range failures {
-		f.reasons = append(f.reasons, one.Reason)
-	}
-	s.mu.Lock()
-	s.opened = append(s.opened, f)
-	open := s.open
-	s.mu.Unlock()
-	if open == nil {
-		return inbox.Decision{}, nil
-	}
-	return open(ctx, n, step, failures)
-}
-
-func (s *fakeScheduler) Paused(n int64) bool {
-	s.mu.Lock()
-	held, asking := s.held[n], s.asking
-	s.mu.Unlock()
-	if asking != nil {
-		asking(n)
-	}
-	return held
-}
-
-func (s *fakeScheduler) OnResume(fn func(ctx context.Context, it item.Item) error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.resumes = append(s.resumes, fn)
-}
-
-// pause holds the item n, or lets it go.
-func (s *fakeScheduler) pause(n int64, held bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.held == nil {
-		s.held = map[int64]bool{}
-	}
-	s.held[n] = held
-}
-
-// resume lets the item it go and calls what was registered for a resume.
-func (s *fakeScheduler) resume(ctx context.Context, it item.Item) error {
-	s.pause(it.Number, false)
-	s.mu.Lock()
-	fns := slices.Clone(s.resumes)
-	s.mu.Unlock()
-	for _, fn := range fns {
-		if err := fn(ctx, it); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// recorded is the failures the service recorded, and failed the decisions
-// it opened for failures in a row.
-func (s *fakeScheduler) recorded() (failures, opened []failure) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.failures), slices.Clone(s.opened)
-}
-
-// then scripts the next session asked for.
-func (s *fakeScheduler) then(run func(req sched.Request) (session.RunResult, error)) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.script = append(s.script, run)
-}
-
-func (s *fakeScheduler) RunSession(ctx context.Context, req sched.Request) (session.RunResult, error) {
-	s.mu.Lock()
-	s.requests = append(s.requests, req)
-	var run func(sched.Request) (session.RunResult, error)
-	if len(s.script) > 0 {
-		run, s.script = s.script[0], s.script[1:]
-	}
-	seen := s.seen
-	s.mu.Unlock()
-	if seen != nil {
-		seen(req)
-	}
-	if run == nil {
-		return session.RunResult{Outcome: session.Interrupted}, nil
-	}
-	res, err := run(req)
-	if err == nil && res.Outcome == session.Completed && req.Accept != nil {
-		err := req.Accept(ctx, res)
-		s.mu.Lock()
-		s.answers = append(s.answers, err)
-		s.mu.Unlock()
-		if err != nil {
-			res.Outcome, res.Reason = session.Failed, strings.SplitN(err.Error(), "\n", 2)[0]
-		}
-	}
-	return res, err
-}
-
-func (s *fakeScheduler) RegisterStep(state string, fn sched.StepFunc) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.steps == nil {
-		s.steps = map[string]sched.StepFunc{}
-	}
-	s.steps[state] = fn
-}
-
-func (s *fakeScheduler) RegisterGuard(name string, g sched.Guard) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.guards == nil {
-		s.guards = map[string]sched.Guard{}
-	}
-	s.guards[name] = g
-}
-
-func (s *fakeScheduler) Wake() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.wakes++
-}
-
-// step is the step registered for the state state, and guard the guard
-// registered under name; each is nil for none.
-func (s *fakeScheduler) step(state string) sched.StepFunc {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.steps[state]
-}
-
-func (s *fakeScheduler) guard(name string) sched.Guard {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.guards[name]
-}
-
-// woken is how often the service woke the scheduler.
-func (s *fakeScheduler) woken() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.wakes
-}
-
-// asked is the requests the service made, in order.
-func (s *fakeScheduler) asked() []sched.Request {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.requests)
-}
-
-// accepted is what the accept function of each completed session
-// answered, in order: nil for a session it took.
-func (s *fakeScheduler) accepted() []error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.answers)
-}
-
 // testClock is a clock a test moves.
 type testClock struct {
 	mu  sync.Mutex
@@ -549,7 +176,7 @@ type fixture struct {
 	items    *item.Service
 	changes  *change.Service
 	plans    *keptPlans
-	sessions *fakeScheduler
+	sessions *impltest.Scheduler
 	clock    *testClock
 	logs     *lockedBuffer
 	svc      *impl.Service
@@ -571,7 +198,7 @@ func newFixture(t *testing.T) *fixture {
 	h := hubtest.New(t)
 	worker, approver := h.GoodTokens()
 	f := &fixture{
-		hub: h, client: hub.New(h.URL(), worker, approver), plans: &keptPlans{}, sessions: &fakeScheduler{},
+		hub: h, client: hub.New(h.URL(), worker, approver), plans: &keptPlans{}, sessions: &impltest.Scheduler{},
 		clock: &testClock{now: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}, logs: &lockedBuffer{},
 		worker: worker, speca: gatetest.WriteSpeca(t, t.TempDir()), dir: t.TempDir(),
 	}
@@ -596,14 +223,14 @@ func (f *fixture) open(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.log = log
-	ws := registered{"demo"}
+	ws := impltest.Registered{"demo"}
 	f.inbox = inbox.New(st, log, time.Now, ws)
 	// An import reads the package the items implement from a tree of the
 	// test's own.
 	f.items = item.New(st, f.inbox, log, ws, time.Now, f.logs, item.WithHub(f.client),
 		item.WithCheckout(func(context.Context, string) (string, error) {
 			root := t.TempDir()
-			for name, content := range greeting.files(t) {
+			for name, content := range greeting.Files(t) {
 				path := filepath.Join(root, filepath.FromSlash(name))
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					return "", err
@@ -627,17 +254,15 @@ func (f *fixture) open(t *testing.T) {
 		{Key: "retry", Does: "starts the step again"}, {Key: "abandon", Does: "ends the item"}}}); err != nil {
 		t.Fatal(err)
 	}
-	f.sessions.mu.Lock()
-	f.sessions.resumes = nil
-	f.sessions.open = func(ctx context.Context, n int64, step string, _ []sched.Failure) (inbox.Decision, error) {
+	f.sessions.ForgetResumes()
+	f.sessions.OpenWith(func(ctx context.Context, n int64, step string, _ []sched.Failure) (inbox.Decision, error) {
 		it, err := f.items.Get(ctx, n)
 		if err != nil {
 			return inbox.Decision{}, err
 		}
 		return f.inbox.Open(ctx, inbox.OpenRequest{Kind: sched.KindSessionFailed, Thread: it.Thread,
 			Question: "The step " + step + " failed twice in a row. Start it again?", Recommended: "retry", Blocks: "the step"})
-	}
-	f.sessions.mu.Unlock()
+	})
 	if err := f.svc.RegisterDecisions(); err != nil {
 		t.Fatalf("RegisterDecisions: %v", err)
 	}
@@ -691,7 +316,7 @@ func (f *fixture) bare(t *testing.T) item.Item {
 // imported imports the greeting package as an item and moves it to ready.
 func (f *fixture) imported(t *testing.T) item.Item {
 	t.Helper()
-	it, err := f.items.ImportSpec(context.Background(), "demo", greeting.id)
+	it, err := f.items.ImportSpec(context.Background(), "demo", greeting.ID)
 	if err != nil {
 		t.Fatalf("ImportSpec: %v", err)
 	}
@@ -738,7 +363,7 @@ func (f *fixture) drafted(t *testing.T, n int64, files map[string]string) change
 // file its task touches.
 func implemented(t testing.TB, p pkg) map[string]string {
 	t.Helper()
-	files := tree(t, p)
+	files := impltest.Tree(t, p)
 	files["greet.go"] = "package greet\n\n// Greet greets the person.\nfunc Greet() string { return \"hello\" }\n"
 	return files
 }
@@ -762,7 +387,7 @@ func (f *fixture) pushing(t *testing.T, files map[string]string, result string) 
 func (f *fixture) working(t *testing.T, finished bool) (item.Item, change.Record) {
 	t.Helper()
 	it := f.planned(t)
-	rec := f.drafted(t, it.Number, greeting.files(t))
+	rec := f.drafted(t, it.Number, greeting.Files(t))
 	if finished {
 		f.push(t, rec, "hello")
 	}
@@ -773,7 +398,7 @@ func (f *fixture) working(t *testing.T, finished bool) (item.Item, change.Record
 // to the branch of the change rec names, which is a new version of it.
 func (f *fixture) push(t *testing.T, rec change.Record, word string) {
 	t.Helper()
-	files := implemented(t, greeting.finished())
+	files := implemented(t, greeting.Finished())
 	files["greet.go"] = "package greet\n\n// Greet greets the person.\nfunc Greet() string { return \"" + word + "\" }\n"
 	f.hub.Repository("acme", rec.Fork).AddCommitTo(t, rec.Branch, files, "Say "+word)
 }
@@ -793,7 +418,7 @@ func (f *fixture) version(t *testing.T, rec change.Record) int {
 func (f *fixture) step(t *testing.T, n int64) {
 	t.Helper()
 	it := f.get(t, n)
-	step := f.sessions.step(it.State)
+	step := f.sessions.Step(it.State)
 	if step == nil {
 		t.Fatalf("the service registered no step for the state %s of item %d", it.State, n)
 	}

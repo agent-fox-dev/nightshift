@@ -90,11 +90,11 @@ func TestStep_AsksForAReviewerOfTheGatedVersion(t *testing.T) {
 			if tc.arrange != nil {
 				tc.arrange(t)
 			}
-			before := len(f.sessions.asked(session.RoleReviewer))
+			before := len(f.sessions.AskedAs(session.RoleReviewer))
 
 			f.step(t, it.Number)
 
-			asked := f.sessions.asked(session.RoleReviewer)
+			asked := f.sessions.AskedAs(session.RoleReviewer)
 			if len(asked) != before+1 {
 				t.Fatalf("the step asked for %d reviewer sessions, want one", len(asked)-before)
 			}
@@ -150,7 +150,7 @@ func TestStep_SendsAVersionNoGatePassedBackToItsImplementer(t *testing.T) {
 	if got, want := last(f.entries(t, it.Number, "state")), "reviewing -> implementing: version 3 is not gated"; got != want {
 		t.Errorf("the item's last move is %q, want %q", got, want)
 	}
-	if asked := f.sessions.asked(session.RoleReviewer); len(asked) != 0 {
+	if asked := f.sessions.AskedAs(session.RoleReviewer); len(asked) != 0 {
 		t.Errorf("the step asked for %d reviewer sessions, want none", len(asked))
 	}
 	if held := f.reviews(rec); len(held) != 0 {
@@ -165,7 +165,7 @@ func TestAccept_RefusesAnObjectionWhoseFindingNamesNoPlace(t *testing.T) {
 	it, rec := f.reviewing(t)
 	// The session is interrupted: its request is all the test takes.
 	f.step(t, it.Number)
-	asked := f.sessions.asked(session.RoleReviewer)
+	asked := f.sessions.AskedAs(session.RoleReviewer)
 	if len(asked) != 1 || asked[0].Accept == nil {
 		t.Fatalf("the step asked for %d reviewer sessions, want one with an accept function", len(asked))
 	}
@@ -316,7 +316,7 @@ func TestReview_VerdictTheHubDidNotTakeMovesTheItemOnceItTookIt(t *testing.T) {
 			if taken := len(f.hub.Sent(http.MethodPut, "/checks/"+review.CheckName)) - refused; taken != 1 {
 				t.Errorf("the step after the hub answered again sent %d reports of the review, want one", taken)
 			}
-			if asked := len(f.sessions.asked(session.RoleReviewer)); asked != 1 {
+			if asked := len(f.sessions.AskedAs(session.RoleReviewer)); asked != 1 {
 				t.Errorf("%d reviewer sessions were asked for, want one: the stored verdict is reported, not reached again", asked)
 			}
 			if state, waiting := f.get(t, n).State, f.waiting(t, n); state != tc.state || len(waiting) != tc.waiting {
@@ -344,7 +344,7 @@ func TestReview_VerdictOnAVersionThatIsNoLongerTheCurrentOneIsNotReported(t *tes
 			f.hub.Repository("acme", rec.Fork).AddCommitTo(t, rec.Branch, map[string]string{"api/late.go": "package api\n"}, "Push late")
 		}
 	})
-	f.sessions.then(func(sched.Request) (session.RunResult, error) {
+	f.sessions.Then(func(sched.Request) (session.RunResult, error) {
 		ended.Store(true)
 		return session.RunResult{ID: "s-review", Outcome: session.Completed, Verdict: &session.Verdict{Verdict: session.VerdictAgree}}, nil
 	})
@@ -457,12 +457,12 @@ func TestReview_ThirdObjectionAsksThePerson(t *testing.T) {
 		t.Errorf("the hub holds %+v for version 4, want a failed review", c)
 	}
 	// Two reworks, one after each of the first two objections.
-	if reworks := len(f.sessions.asked(session.RoleImplementer)); reworks != 2 {
+	if reworks := len(f.sessions.AskedAs(session.RoleImplementer)); reworks != 2 {
 		t.Errorf("%d implementer sessions were asked for, want the 2 before the third review", reworks)
 	}
 	// A step of an item that waits on the person asks for nothing.
 	f.step(t, n)
-	if reviews := len(f.sessions.asked(session.RoleReviewer)); reviews != 3 {
+	if reviews := len(f.sessions.AskedAs(session.RoleReviewer)); reviews != 3 {
 		t.Errorf("%d reviewer sessions were asked for, want 3", reviews)
 	}
 }
@@ -496,7 +496,7 @@ func TestDisagreement_CarriesOutTheAnswer(t *testing.T) {
 			it, rec, d := f.disagreed(t)
 			n := it.Number
 			if tc.paused {
-				f.sessions.pause(n)
+				f.sessions.Pause(n)
 			}
 			if tc.pushed {
 				f.push(t, rec)
@@ -511,10 +511,10 @@ func TestDisagreement_CarriesOutTheAnswer(t *testing.T) {
 			}
 			switch {
 			case tc.lost:
-				f.sessions.let(n)
+				f.sessions.Let(n)
 				f.step(t, n)
 			case tc.paused:
-				if err := f.sessions.resume(ctx, f.get(t, n)); err != nil {
+				if err := f.sessions.Resume(ctx, f.get(t, n)); err != nil {
 					t.Fatalf("the resume: %v", err)
 				}
 			}
@@ -541,7 +541,7 @@ func TestDisagreement_CarriesOutTheAnswer(t *testing.T) {
 				// version 5, which passes its gate; a further objection goes
 				// to the person at once.
 				f.reworked(t, n, rec, "fixed", "now it is right")
-				reworks := f.sessions.asked(session.RoleImplementer)
+				reworks := f.sessions.AskedAs(session.RoleImplementer)
 				if file := reworks[len(reworks)-1].Inputs["findings"]; !strings.Contains(file, `"binding":true`) {
 					t.Errorf("the findings file of the rework is %s, want its finding binding", file)
 				}
@@ -555,7 +555,7 @@ func TestDisagreement_CarriesOutTheAnswer(t *testing.T) {
 				if state, waiting := f.get(t, n).State, f.waiting(t, n); state != item.StateReviewing || len(waiting) != 0 {
 					t.Errorf("the item is %s with the findings %+v after a further objection, want it reviewing with none", state, waiting)
 				}
-				if again := f.sessions.asked(session.RoleImplementer); len(again) != len(reworks) {
+				if again := f.sessions.AskedAs(session.RoleImplementer); len(again) != len(reworks) {
 					t.Errorf("%d implementer sessions were asked for after a further objection, want none", len(again)-len(reworks))
 				}
 			case "side_with_implementer":
