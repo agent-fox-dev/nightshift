@@ -372,7 +372,7 @@ func TestListDecisions_AnswersThemOldestFirst(t *testing.T) {
 			},
 			"blocks": "item 1", "opened_at": at(1).Format(time.RFC3339),
 			"answer":        answerObject(inbox.Answer{Option: "yes", Time: at(5)}),
-			"closed_reason": nil,
+			"closed_reason": nil, "urgent": false,
 		}
 		if r.status != http.StatusOK || !reflect.DeepEqual(r.body, want) {
 			t.Errorf("GET %s answered %d %s, want 200 %v", decisionPath(1), r.status, r.raw, want)
@@ -441,6 +441,44 @@ func TestListDecisions_AnswersThemOldestFirst(t *testing.T) {
 			t.Errorf("the pages hold %v decisions %v, want [50 10] of %v", pages, ids, want)
 		}
 	})
+}
+
+func TestListDecisions_AnswersTheUrgentOnesFirst(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, inbox.WithPageSize(2))
+	ctx := context.Background()
+	threads := f.itemThreads(t, []int64{1, 2, 3, 4}, func(int64) string { return "demo" }, func(int64) time.Time { return t0 })
+	f.declareTest(t)
+	var ids []int64
+	for n, th := range threads {
+		f.clock.Set(at(n + 1))
+		d, err := f.inbox.Open(ctx, inbox.OpenRequest{Kind: "test", Thread: th.ID, Question: fmt.Sprintf("Q%d?", n+1), Recommended: "yes",
+			Urgent: n == 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, d.ID)
+	}
+	if err := f.inbox.SetUrgent(ctx, ids[3], true); err != nil {
+		t.Fatalf("SetUrgent: %v", err)
+	}
+	a, b, c, d := ids[0], ids[1], ids[2], ids[3]
+
+	if got, _ := f.listAll(t, "/api/v1/decisions"); !slices.Equal(got, []int64{c, d, a, b}) {
+		t.Errorf("GET /api/v1/decisions lists %v, want %v", got, []int64{c, d, a, b})
+	}
+	r := f.do(http.MethodGet, "/api/v1/decisions")
+	items, _ := r.body["items"].([]any)
+	if len(items) != 2 || items[0].(map[string]any)["urgent"] != true {
+		t.Errorf("the first page answers %s, want the urgent decision %d first with urgent true", r.raw, c)
+	}
+	if r := f.do(http.MethodGet, decisionPath(a)); r.body["urgent"] != false {
+		t.Errorf("GET %s answers %s, want urgent false", decisionPath(a), r.raw)
+	}
+	f.answer(t, c, inbox.Answer{Option: "yes"})
+	if got, _ := f.listAll(t, "/api/v1/decisions"); !slices.Equal(got, []int64{d, a, b}) {
+		t.Errorf("after the answer GET /api/v1/decisions lists %v, want %v", got, []int64{d, a, b})
+	}
 }
 
 func TestAnswerDecision_StoresTheAnswerWithItsEntryAndEvent(t *testing.T) {

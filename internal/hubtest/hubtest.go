@@ -212,6 +212,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteSetChange, h.setChange)
 	mux.HandleFunc(RouteReportCheck, h.reportCheck)
 	mux.HandleFunc(RouteChangeDiff, h.getChangeDiff)
+	mux.HandleFunc(RouteRevert, h.revertChange)
 	mux.HandleFunc(RouteLand, h.land)
 	mux.HandleFunc(RouteLandAttempt, h.getLandAttempt)
 	mux.HandleFunc(RouteApprovals, h.approve)

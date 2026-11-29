@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -90,7 +91,10 @@ func (w *fakeWorkspaces) setStates() []workspace.State {
 }
 
 func (w *fakeWorkspaces) Get(ctx context.Context, slug string) (workspace.Workspace, error) {
-	ws, err := w.real.Get(ctx, slug)
+	w.mu.Lock()
+	real := w.real
+	w.mu.Unlock()
+	ws, err := real.Get(ctx, slug)
 	if err != nil {
 		return workspace.Workspace{}, err
 	}
@@ -150,12 +154,100 @@ func (c *fakeChanges) Get(_ context.Context, n int64) (change.Record, error) {
 // was asked, keeps the findings of each Rework, and asks nothing of them.
 // A call the test made fail fails before it is recorded as done; the
 // hook before, when set, is called first with the call's name.
+//
+// LandChange answers what answerLand queued, in order, and a land that
+// waits for an approval once the queue is used up. OpenApproval opens an
+// approval decision on the item's thread, or returns the open one of the
+// same request, as the landing does; the function registered with
+// OnApprovalAnswered is kept for approve. Reopen moves the item to
+// awaiting_approval, unless failReopen queued an error for it.
 type recorder struct {
 	mu       sync.Mutex
 	calls    []string
 	findings [][]impl.Finding
 	fails    map[string]int
 	before   func(fn string)
+
+	items      *item.Service
+	inbox      *inbox.Inbox
+	lands      []landAnswer
+	approvals  []land.ApprovalRequest
+	answered   func(context.Context, land.Approval) error
+	reopens    []reopenCall
+	reopenErrs []error
+}
+
+// landAnswer is an answer of LandChange.
+type landAnswer struct {
+	out land.Outcome
+	err error
+}
+
+// reopenCall is the arguments of a call of Reopen.
+type reopenCall struct {
+	N      int64
+	Reason string
+	Extra  []plan.Evidence
+}
+
+// answerLand queues answers of LandChange.
+func (r *recorder) answerLand(answers ...landAnswer) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lands = append(r.lands, answers...)
+}
+
+// landed is the answer of a land that landed as sha.
+func landed(sha string) landAnswer {
+	return landAnswer{out: land.Outcome{Kind: land.KindLanded, LandedSHA: sha}}
+}
+
+// failReopen queues err as the answer of the next Reopen.
+func (r *recorder) failReopen(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reopenErrs = append(r.reopenErrs, err)
+}
+
+// reopened is the arguments of every Reopen, in order.
+func (r *recorder) reopened() []reopenCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.reopens)
+}
+
+// approvalsAsked is every request of OpenApproval, in order.
+func (r *recorder) approvalsAsked() []land.ApprovalRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.approvals)
+}
+
+// count is how many calls of fn were recorded.
+func (r *recorder) count(fn string) int {
+	n := 0
+	for _, c := range r.called() {
+		if c == fn || strings.HasPrefix(c, fn+" ") {
+			n++
+		}
+	}
+	return n
+}
+
+// answer hands the answer option to the approval of the change number at
+// its version to the function registered for the owner revert, as the
+// landing does once the person answered.
+func (r *recorder) answer(t *testing.T, n int64, change int64, version int, option string) {
+	t.Helper()
+	r.mu.Lock()
+	fn := r.answered
+	r.mu.Unlock()
+	if fn == nil {
+		t.Fatal("no function is registered for the approvals of the owner revert")
+	}
+	if err := fn(context.Background(), land.Approval{Item: n, Workspace: "demo", Change: change, Version: version, Option: option}); err != nil {
+		t.Fatalf("the function of the owner revert, for %s: %v", option, err)
+	}
 }
 
 // failNext makes the next count calls of fn fail.
@@ -205,8 +297,22 @@ func (r *recorder) reworked() [][]impl.Finding {
 	return slices.Clone(r.findings)
 }
 
-func (r *recorder) Reopen(_ context.Context, n int64, _ string, _ []plan.Evidence) error {
-	return r.record("Reopen", n)
+func (r *recorder) Reopen(ctx context.Context, n int64, reason string, extra []plan.Evidence) error {
+	r.mu.Lock()
+	r.reopens = append(r.reopens, reopenCall{n, reason, slices.Clone(extra)})
+	var err error
+	if len(r.reopenErrs) > 0 {
+		err, r.reopenErrs = r.reopenErrs[0], r.reopenErrs[1:]
+	}
+	r.mu.Unlock()
+	if rerr := r.record("Reopen", n); rerr != nil {
+		return rerr
+	}
+	if err != nil {
+		return err
+	}
+	_, err = r.items.Transition(ctx, n, item.StateAwaitingApproval, reason)
+	return err
 }
 
 func (r *recorder) UsePackageOf(_ context.Context, n, of int64) error {
@@ -229,15 +335,61 @@ func (r *recorder) SetRepair(_ context.Context, n int64, on bool) error {
 }
 
 func (r *recorder) LandChange(_ context.Context, req land.Request) (land.Outcome, error) {
-	return land.Outcome{}, r.record("LandChange", req.Change)
+	if err := r.record("LandChange", req.Workspace, req.Change, req.Version); err != nil {
+		return land.Outcome{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.lands) == 0 {
+		return land.Outcome{Kind: land.KindPendingApproval}, nil
+	}
+	a := r.lands[0]
+	r.lands = r.lands[1:]
+	return a.out, a.err
 }
 
-func (r *recorder) OpenApproval(_ context.Context, req land.ApprovalRequest) (inbox.Decision, error) {
-	return inbox.Decision{}, r.record("OpenApproval", req.Item)
+func (r *recorder) OpenApproval(ctx context.Context, req land.ApprovalRequest) (inbox.Decision, error) {
+	r.mu.Lock()
+	r.approvals = append(r.approvals, req)
+	r.mu.Unlock()
+	if err := r.record("OpenApproval", req.Item, req.Workspace, req.Change, req.Version, req.Owner); err != nil {
+		return inbox.Decision{}, err
+	}
+	// A test may have declared the kind with options of its own; the first
+	// is recommended.
+	k, ok := r.inbox.Kind(land.KindApproval)
+	if !ok {
+		k = inbox.Kind{Name: land.KindApproval, Options: []inbox.Option{
+			{Key: land.OptionApprove, Does: "approves"}, {Key: land.OptionReject, Does: "rejects"}, {Key: land.OptionAbandon, Does: "abandons"},
+		}}
+		if err := r.inbox.RegisterKind(k); err != nil {
+			return inbox.Decision{}, err
+		}
+	}
+	question := fmt.Sprintf("Approve version %d of change %s#%d?", req.Version, req.Workspace, req.Change)
+	open, err := r.inbox.OpenDecisions(ctx, req.Item)
+	if err != nil {
+		return inbox.Decision{}, err
+	}
+	for _, d := range open {
+		if d.Kind == land.KindApproval && d.Question == question {
+			return d, nil
+		}
+	}
+	it, err := r.items.Get(ctx, req.Item)
+	if err != nil {
+		return inbox.Decision{}, err
+	}
+	return r.inbox.Open(ctx, inbox.OpenRequest{Kind: land.KindApproval, Thread: it.Thread, Question: question, Recommended: k.Options[0].Key})
 }
 
-func (r *recorder) OnApprovalAnswered(string, func(context.Context, land.Approval) error) {
-	_ = r.record("OnApprovalAnswered", 0)
+func (r *recorder) OnApprovalAnswered(owner string, fn func(context.Context, land.Approval) error) {
+	if owner != "revert" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.answered = fn
 }
 
 // fakeNotifier records the events it is given.
@@ -268,6 +420,7 @@ type fixture struct {
 	hub      *hubtest.Hub
 	client   *hub.Client
 	repo     *hubtest.Repository
+	path     string
 	store    *store.Store
 	inbox    *inbox.Inbox
 	items    *item.Service
@@ -281,32 +434,65 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	h := hubtest.New(t)
-	worker, approver := h.GoodTokens()
 	f := &fixture{
-		hub: h, client: hub.New(h.URL(), worker, approver), repo: h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"}),
-		store: storetest.Open(t), changes: &fakeChanges{records: map[int64]change.Record{}}, others: &recorder{},
-		notifier: &fakeNotifier{},
+		hub: h, repo: h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"}), path: storetest.Path(t),
+		changes: &fakeChanges{records: map[int64]change.Record{}}, others: &recorder{}, notifier: &fakeNotifier{},
+		ws: &fakeWorkspaces{states: map[string]workspace.State{}},
 	}
-	log, err := event.Open(f.store, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	real := workspace.New(f.store, f.client, nil, t.TempDir())
-	f.ws = &fakeWorkspaces{real: real, states: map[string]workspace.State{}}
-	f.inbox = inbox.New(f.store, log, time.Now, real)
-	f.items = item.New(f.store, f.inbox, log, real, time.Now, io.Discard)
+	f.open(t)
 	if _, err := f.store.DB().Exec(`INSERT INTO workspaces
 		(slug, git_url, health_command, health_timeout_ns, daily_tokens, state, created_at)
 		VALUES ('demo', ?, 'true', ?, 1000, 'green', ?)`,
 		f.repo.URL(), int64(time.Minute), now.Format(time.RFC3339)); err != nil {
 		t.Fatalf("inserting demo: %v", err)
 	}
+	return f
+}
+
+// open builds the store, the services and the health service of the
+// fixture over its store file, as a start of the daemon does.
+func (f *fixture) open(t *testing.T) {
+	t.Helper()
+	st, err := store.Open(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	worker, approver := f.hub.GoodTokens()
+	f.store, f.client = st, hub.New(f.hub.URL(), worker, approver)
+	log, err := event.Open(f.store, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := workspace.New(f.store, f.client, nil, t.TempDir())
+	f.ws.mu.Lock()
+	f.ws.real = real
+	f.ws.mu.Unlock()
+	f.inbox = inbox.New(f.store, log, time.Now, real)
+	f.items = item.New(f.store, f.inbox, log, real, time.Now, io.Discard)
+	f.others.mu.Lock()
+	f.others.items, f.others.inbox = f.items, f.inbox
+	f.others.mu.Unlock()
 	f.svc = health.New(health.Config{
 		Store: f.store, Log: log, Items: f.items, Inbox: f.inbox, Workspaces: f.ws, Changes: f.changes,
 		Plans: f.others, Impl: f.others, Land: f.others, Hub: f.client, Notifier: f.notifier,
 		Now: func() time.Time { return now },
 	})
-	return f
+	if err := f.svc.RegisterDecisions(); err != nil {
+		t.Fatalf("RegisterDecisions: %v", err)
+	}
+}
+
+// restart closes the store and builds the services and the health
+// service again over its file, as a stop and a start of the daemon do,
+// with the hub started again if it was stopped.
+func (f *fixture) restart(t *testing.T) {
+	t.Helper()
+	if err := f.store.Close(); err != nil {
+		t.Fatalf("closing the store: %v", err)
+	}
+	f.hub.Start(t)
+	f.open(t)
 }
 
 // openItem creates an item of demo, walks it to verifying and gives it an

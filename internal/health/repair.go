@@ -63,10 +63,11 @@ const endReason = "repair ended; the landing is reverted"
 // recorded. From there the repair item is implemented, gated, reviewed
 // and landed as any item, and the item's step changes nothing, until the
 // repair item is abandoned or waits on a decision other than an approval:
-// then the repair ends, and the incident goes on to the revert.
+// then the repair ends, and the incident goes on to the revert at the
+// step's next call.
 func (s *Service) repair(ctx context.Context, inc Incident, it item.Item) error {
 	if inc.Phase != PhaseRepairing {
-		return nil
+		return s.after(ctx, inc)
 	}
 	done, err := s.repairDone(ctx, inc.ID)
 	if err != nil {
@@ -261,10 +262,10 @@ func endedBy(kind string) string {
 // failed, moves both items to publishing and closes the incident, each
 // step of it done again only where it is not done yet. A failure stores
 // its output and the reason with the incident, which goes on to the
-// revert.
+// revert at the step's next call.
 func (s *Service) verifyRepair(ctx context.Context, inc Incident, it item.Item) error {
 	if inc.Phase != PhaseRepairing {
-		return nil
+		return s.after(ctx, inc)
 	}
 	commit, err := s.landedCommit(ctx, it.Number)
 	if err != nil {
@@ -296,6 +297,19 @@ func (s *Service) verifyRepair(ctx context.Context, inc Incident, it item.Item) 
 		return nil
 	}
 	return s.healed(ctx, inc, it, commit)
+}
+
+// after carries the incident inc on once its repair is over, from the
+// step of its item or of its repair item: in reverting the revert goes on,
+// and in main_red the decision is opened unless it is.
+func (s *Service) after(ctx context.Context, inc Incident) error {
+	switch inc.Phase {
+	case PhaseReverting:
+		return s.revert(ctx, inc)
+	case PhaseMainRed:
+		return s.openMainRed(ctx, inc)
+	}
+	return nil
 }
 
 // healed closes the incident inc, whose repair item it landed as commit,

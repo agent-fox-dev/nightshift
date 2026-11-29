@@ -419,6 +419,68 @@ func TestClose_ClosesAnOpenDecisionWithoutCallingItsHandler(t *testing.T) {
 	}
 }
 
+func TestDecisions_ListsTheUrgentOpenDecisionsFirst(t *testing.T) {
+	t.Parallel()
+	// A page of one, so that every next page starts from a cursor.
+	f := newFixture(t, inbox.WithPageSize(1))
+	ctx := context.Background()
+	th := f.itemThread(t, 12)
+	f.declareTest(t)
+	open := func(n int, question string, urgent bool) inbox.Decision {
+		t.Helper()
+		f.clock.Set(at(n))
+		d, err := f.inbox.Open(ctx, inbox.OpenRequest{Kind: "test", Thread: th.ID, Question: question, Recommended: "yes", Urgent: urgent})
+		if err != nil {
+			t.Fatalf("Open(%q): %v", question, err)
+		}
+		return d
+	}
+	listed := func() []int64 {
+		t.Helper()
+		var ids []int64
+		cursor := ""
+		for range 10 {
+			page, err := f.inbox.Decisions(ctx, inbox.DecisionQuery{Cursor: cursor})
+			if err != nil {
+				t.Fatalf("Decisions: %v", err)
+			}
+			for _, d := range page.Decisions {
+				ids = append(ids, d.ID)
+			}
+			if cursor = page.Next; cursor == "" {
+				return ids
+			}
+		}
+		t.Fatal("Decisions gave a next page more than 10 times")
+		return nil
+	}
+	a, b := open(1, "A?", false), open(2, "B?", false)
+	c, d := open(3, "C?", true), open(4, "D?", false)
+
+	if err := f.inbox.SetUrgent(ctx, d.ID, true); err != nil {
+		t.Fatalf("SetUrgent: %v", err)
+	}
+
+	if got, want := listed(), []int64{c.ID, d.ID, a.ID, b.ID}; !slices.Equal(got, want) {
+		t.Errorf("the open decisions are listed %v, want the urgent ones first, each group oldest first: %v", got, want)
+	}
+	for _, tt := range []struct {
+		d      inbox.Decision
+		urgent bool
+	}{{a, false}, {b, false}, {c, true}, {d, true}} {
+		if got := f.decision(t, tt.d.ID); got.Urgent != tt.urgent {
+			t.Errorf("decision %s is urgent %v, want %v", tt.d.Question, got.Urgent, tt.urgent)
+		}
+	}
+	f.answer(t, c.ID, inbox.Answer{Option: "yes"})
+	if got, want := listed(), []int64{d.ID, a.ID, b.ID}; !slices.Equal(got, want) {
+		t.Errorf("after the answer to C the open decisions are listed %v, want %v", got, want)
+	}
+	if err := f.inbox.SetUrgent(ctx, 999, true); !errors.Is(err, inbox.ErrNotFound) {
+		t.Errorf("SetUrgent of an id no decision has = %v, want ErrNotFound", err)
+	}
+}
+
 func TestDecisions_TellThePersonWhenOpenedAndReminded(t *testing.T) {
 	t.Parallel()
 	rec := &notified{}

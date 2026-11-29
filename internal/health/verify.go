@@ -33,7 +33,8 @@ const (
 // workspace is red, or another item's incident is open, the item waits;
 // in a held workspace it is left as it is. The step of the item of an
 // incident carries its repair on, and the step of its repair item
-// verifies what the repair landed. A health command that could not be run
+// verifies what the repair landed; both carry on the revert of a repair
+// that did not heal the branch. A health command that could not be run
 // decides nothing: the error is returned, and the scheduler calls the
 // step again. The steps of one workspace run one at a time, so that the
 // item's step and its repair item's never advance an incident at once.
@@ -55,13 +56,20 @@ func (s *Service) VerifyStep(ctx context.Context, it item.Item) error {
 		return s.repair(ctx, inc, it)
 	case open && inc.RepairItem == it.Number:
 		return s.verifyRepair(ctx, inc, it)
+	case open:
+		// The item waits all the same: the branch it is verified on is
+		// the head of the default branch, once the incident is over.
+		if _, err := s.settle(ctx, inc); err != nil {
+			return err
+		}
+		return s.wait(ctx, it, inc.ID)
 	}
 	ws, err := s.cfg.Workspaces.Get(ctx, it.Workspace)
 	if err != nil {
 		return err
 	}
 	switch {
-	case open || ws.State == workspace.Red:
+	case ws.State == workspace.Red:
 		return s.wait(ctx, it, inc.ID)
 	case ws.State != workspace.Green:
 		return nil
@@ -237,10 +245,10 @@ func (s *Service) waited(ctx context.Context, n int64) (bool, error) {
 // one.
 func (s *Service) Incident(ctx context.Context, slug string) (Incident, bool, error) {
 	inc := Incident{Workspace: slug}
-	var runs, opened string
-	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT id, item, commit_sha, phase, reason, runs, repair_item, opened_at
-		FROM health_incidents WHERE workspace = ? AND phase <> ?`, slug, PhaseClosed).
-		Scan(&inc.ID, &inc.Item, &inc.Commit, &inc.Phase, &inc.Reason, &runs, &inc.RepairItem, &opened)
+	var runs, reverts, opened string
+	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT id, item, commit_sha, phase, reason, runs, repair_item, reverts,
+		main_red_decision, opened_at FROM health_incidents WHERE workspace = ? AND phase <> ?`, slug, PhaseClosed).
+		Scan(&inc.ID, &inc.Item, &inc.Commit, &inc.Phase, &inc.Reason, &runs, &inc.RepairItem, &reverts, &inc.Decision, &opened)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Incident{}, false, nil
 	}
@@ -249,6 +257,9 @@ func (s *Service) Incident(ctx context.Context, slug string) (Incident, bool, er
 	}
 	if err := json.Unmarshal([]byte(runs), &inc.Runs); err != nil {
 		return Incident{}, false, fmt.Errorf("the runs of incident %d: %w", inc.ID, err)
+	}
+	if err := json.Unmarshal([]byte(reverts), &inc.Reverts); err != nil {
+		return Incident{}, false, fmt.Errorf("the reverting changes of incident %d: %w", inc.ID, err)
 	}
 	for _, r := range inc.Runs {
 		if r.Result != resultPassed {

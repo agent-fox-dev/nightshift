@@ -123,12 +123,13 @@ type Land interface {
 	OnApprovalAnswered(owner string, fn func(ctx context.Context, a land.Approval) error)
 }
 
-// Hub is what the service reads of the hub and reports to it: a change,
-// a workspace object and a check.
+// Hub is what the service reads of the hub and asks of it: a change, a
+// workspace object, a check and the revert of a change.
 type Hub interface {
 	Change(ctx context.Context, slug string, number int64, include ...string) (hub.Change, error)
 	Workspace(ctx context.Context, slug string) (hub.Workspace, error)
 	ReportCheck(ctx context.Context, slug string, number int64, name, status string, version int, summary string) error
+	Revert(ctx context.Context, slug string, number int64) (hub.Change, error)
 }
 
 // Notifier tells the person of an event, without waiting for them.
@@ -149,6 +150,9 @@ type Config struct {
 	Land       Land
 	Hub        Hub
 	Notifier   Notifier
+	// Wake has the scheduler call the steps again soon, after an answer
+	// the steps wait for; nil for none.
+	Wake func()
 	// Now is the clock of what the service stores and notifies; time.Now
 	// when nil.
 	Now func() time.Time
@@ -186,7 +190,12 @@ type Incident struct {
 	Output     []string
 	Runs       []Run
 	RepairItem int64
-	OpenedAt   time.Time
+	// Reverts are the reverting changes the incident asks for, in the
+	// order they are asked, and Decision the main_red decision opened for
+	// it, 0 for none.
+	Reverts  []Revert
+	Decision int64
+	OpenedAt time.Time
 }
 
 // Run is one run of the health command for an incident: the commit it

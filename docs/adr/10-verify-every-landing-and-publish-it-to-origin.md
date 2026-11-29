@@ -89,12 +89,79 @@ drift from the package.
 - **The repair item's text is cut to what an item takes**
   (`item.MaxText`) by leaving out the oldest lines of the output; the
   finding carries the whole tail of 200 lines.
+- **The revert begins at the call after the one that moved the incident
+  to `reverting`**, of the item's step or of the repair item's, which both
+  carry it on under the workspace's lock: the call that ends the repair,
+  or records the failed run on the repair's commit, stores that and
+  returns (`internal/health/repair.go`,
+  `TestVerifyStep_EndsARepairThatWaitsOnADecisionOrIsAbandoned`).
+- **The reverting changes are planned once**, the repair's change first
+  where the hub answers it `landed`, then the item's, stored with the
+  `revert` entry in one transaction; then, per change, the revert, the
+  three checks and the land are each stored before the next is asked
+  (`reverts`), so that a step called again after a pause or a restart asks
+  the hub for nothing the record holds
+  (`TestVerifyStep_GoesOnWithAnIncidentAfterARestart`).
+- **A reverting change is read before its land is asked**, and one the hub
+  holds `landed` is taken as landed: a stop between the hub's land and the
+  store would otherwise ask a land the hub refuses as `change_not_open`,
+  and turn a healed branch to `main_red` (`internal/health/revert.go`).
+- **`reverted_by` of `409 already_reverted` is read as a number or as a
+  change object with its `number`**: Parley's API names the member and
+  not its form (`internal/health/revert.go`).
+- **The answer to the approval of a reverting change is kept by its change
+  and version**, under the workspace's lock, whether or not the decision's
+  id was stored, and wakes the scheduler; `approve` asks the same land
+  again, `reject` and `abandon` are a refused land. The decision is marked
+  urgent with `inbox.SetUrgent` once the landing returns it
+  (`TestVerifyStep_AsksAnUrgentApprovalOfAReversionThePolicyHolds`).
+- **A land outcome `pending` is a refused land**, as every kind but
+  `landed` and `pending_approval` is: it is a policy that waits on a check
+  this package does not report.
+- **The `main_red` decision is found again by its kind on its thread**
+  before one is opened, for a stop between the inbox's open and the
+  incident's store; its `commits tried` is one line per run (`<commit>:
+  <result>`) and then one per refusal (`revert of change <n> refused:
+  <status> <name>: <message>`, `land of change <n> answered <kind>:
+  <reason>`, `land of change <n>: approval answered <option>`), and its
+  `health command output` the output of the last failed run
+  (`internal/health/mainred.go`,
+  `TestVerifyStep_AsksThePersonWhenTheRevertsDoNotHealMain`). An incident
+  with no item opens it on the workspace's thread.
+- **The entry for an item whose package was imported is written before the
+  item is moved to `awaiting_approval`**, and recorded (`imported`), so
+  that a stop in between writes it once
+  (`TestVerifyStep_MakesTheWorkspaceGreenOnceTheRevertsHealIt`).
+- **The step of another item of the workspace closes an incident whose
+  reverts healed the branch and whose item has left `verifying`**: after a
+  stop between `plan.Reopen`, or the move, and the close, neither the
+  item's step nor its abandoned repair item's is called again, and the
+  open incident would hold every item of the workspace. The item that
+  closes it waits one more call and is then verified on the head
+  (`TestVerifyStep_ClosesAnIncidentWhoseRevertedItemLeftVerifying`).
+- **Urgency orders the open decisions alone**: `GET /api/v1/decisions`, with
+  `state=all` too, lists the open urgent decisions first, then every other
+  one, each group oldest first; the cursor of a page that ends on an urgent
+  decision carries it, and a cursor given before stays valid. `SetUrgent`
+  appends no entry and no event (`internal/inbox/decision.go`,
+  `TestDecisions_ListsTheUrgentOpenDecisionsFirst`,
+  `TestListDecisions_AnswersTheUrgentOnesFirst`). `nightshift inbox` prints
+  the order served, as it did.
+- **The fake hub builds a revert on the head of the default branch** (the
+  files the landed commit changed given their content before it, `409
+  revert_conflict` for one the branch changed since), and the land of a
+  reverting change moves the default branch to it when it is ahead, so
+  that a health command run on a clone sees the revert
+  (`internal/hubtest/revert.go`, `TestClient_RevertsALandedChange`).
 
 ## Consequences
 
 - A later change of the package extends the incident through
   `health_incidents`, whose columns for the repair, the reverting changes
   and the `main_red` decision are there from the first migration.
+- The `resume` of a `main_red` decision reads the incident's `Decision`,
+  its `Reverts` (a reverting change of the item's change with a
+  `LandedSHA` is a revert that landed) and its `Runs`.
 - A test runs the health command on a landed commit with
   `hubtest.Hub.LandOnDefault`, which moves the default branch to it as a
   land does; the fake hub's land itself does not move it.
@@ -109,5 +176,14 @@ drift from the package.
   (`internal/health/repair_test.go`);
   `TestStep_ReworksTheParentsPackageForALinkedItemThatUsesIt`
   (`internal/impl/start_test.go`);
+  `TestVerifyStep_RevertsTheLandingTheRepairDidNotHeal`,
+  `TestVerifyStep_ReportsTheChecksOfAReversionBeforeItsLand`,
+  `TestVerifyStep_AsksAnUrgentApprovalOfAReversionThePolicyHolds`,
+  `TestVerifyStep_MakesTheWorkspaceGreenOnceTheRevertsHealIt`,
+  `TestVerifyStep_GoesOnWithAnIncidentAfterARestart` and
+  `TestVerifyStep_ClosesAnIncidentWhoseRevertedItemLeftVerifying`
+  (`internal/health/revert_test.go`);
+  `TestVerifyStep_AsksThePersonWhenTheRevertsDoNotHealMain`
+  (`internal/health/mainred_test.go`);
   `TestDaemon_RunsTheHealthCommandOnTheLandedCommitOfAVerifyingItem`
   (`internal/daemon/e2e_test.go`).

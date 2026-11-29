@@ -416,8 +416,8 @@ func (h *Hub) hold(slug string, number int64, a Attempt, then []Attempt) Attempt
 
 // settle lands the change number of slug, a draft or open one, when the
 // attempt a landed, as the head of its current version unless a names
-// another commit, and returns a with the commit it landed as. The caller
-// holds h.mu.
+// another commit, and returns a with the commit it landed as; a reverting
+// change moves the default branch to it. The caller holds h.mu.
 func (h *Hub) settle(slug string, number int64, a Attempt) Attempt {
 	if a.Status != "landed" {
 		return a
@@ -431,6 +431,11 @@ func (h *Hub) settle(slug string, number int64, a Attempt) Attempt {
 	}
 	if c.State == "draft" || c.State == "open" {
 		c.State, c.LandedSHA, c.LandID = "landed", a.LandedSHA, a.ID
+		// A reverting change is built on the head of the default branch,
+		// and its land is what takes the reverted commit back there.
+		if c.Reverts != 0 {
+			h.advanceDefault(slug, a.LandedSHA)
+		}
 	}
 	return a
 }

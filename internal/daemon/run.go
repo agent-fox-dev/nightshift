@@ -348,7 +348,10 @@ func (d *Daemon) open() error {
 		st.Close()
 		return fmt.Errorf("landing: %w", err)
 	}
-	d.wireHealth(st, log)
+	if err := d.wireHealth(st, log); err != nil {
+		st.Close()
+		return fmt.Errorf("health: %w", err)
+	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -446,18 +449,27 @@ func (d *Daemon) wireLanding(st *store.Store) error {
 
 // wireHealth builds the service that runs the health command on every
 // landed commit, over the services that plan, implement and land an
-// item, and registers its step and the start guard of the repair items.
-func (d *Daemon) wireHealth(st *store.Store, log *event.Log) {
+// item, and registers its decisions, its step and the start guard of the
+// repair items.
+func (d *Daemon) wireHealth(st *store.Store, log *event.Log) error {
 	d.health = health.New(health.Config{
 		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Changes: d.changes,
-		Plans: d.plans, Impl: d.impl, Land: d.land, Hub: d.hub, Notifier: d.notifier, Now: d.clock(),
+		Plans: d.plans, Impl: d.impl, Land: d.land, Hub: d.hub, Notifier: d.notifier, Wake: d.sched.Wake, Now: d.clock(),
 	})
+	// The decision main_red, and the function the landing hands the answers
+	// to the approvals of reverting changes to, are there with or without
+	// the step: the landing opens no approval for an owner without one, and
+	// an answer a stopped daemon left is carried out at every start.
+	if err := d.health.RegisterDecisions(); err != nil {
+		return err
+	}
 	// A repair item is ready before it has its finding (ADR 10); the guard
 	// holds its sessions until then, with or without the steps.
 	d.sched.RegisterGuard(health.GuardName, d.health.RepairGuard)
 	if !d.env.NoPublishSteps {
 		d.sched.RegisterStep(item.StateVerifying, d.health.VerifyStep)
 	}
+	return nil
 }
 
 // startImplementation runs the reader of the event log through which the

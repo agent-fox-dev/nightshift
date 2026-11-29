@@ -208,13 +208,14 @@ type decisionObject struct {
 	OpenedAt     time.Time        `json:"opened_at"`
 	Answer       *answerObject    `json:"answer"`
 	ClosedReason *string          `json:"closed_reason"`
+	Urgent       bool             `json:"urgent"`
 }
 
 func decisionOf(d Decision) decisionObject {
 	obj := decisionObject{
 		ID: d.ID, Kind: d.Kind, State: d.State, Thread: threadPath(d.Thread),
 		Question: d.Question, Evidence: []evidenceObject{}, Options: []optionObject{},
-		Blocks: d.Blocks, OpenedAt: d.OpenedAt.UTC(),
+		Blocks: d.Blocks, OpenedAt: d.OpenedAt.UTC(), Urgent: d.Urgent,
 	}
 	if d.Workspace != "" {
 		obj.Workspace = &d.Workspace
@@ -238,7 +239,8 @@ func decisionOf(d Decision) decisionObject {
 }
 
 // handleDecisions is GET /api/v1/decisions: the open decisions, or with
-// state=all every one, oldest first.
+// state=all every one, the open urgent ones first, each group oldest
+// first.
 func (i *Inbox) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {

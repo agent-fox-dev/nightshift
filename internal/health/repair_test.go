@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -277,7 +278,7 @@ func TestVerifyStep_EndsARepairThatWaitsOnADecisionOrIsAbandoned(t *testing.T) {
 					t.Fatalf("RegisterKind(%s): %v", kind, err)
 				}
 			}
-			it, _, inc := f.broken(t, []string{"broken"})
+			it, number, inc := f.broken(t, []string{"broken"})
 			r := f.walk(t, inc.RepairItem, tc.to...)
 			var d inbox.Decision
 			if tc.kind != "" {
@@ -292,18 +293,28 @@ func TestVerifyStep_EndsARepairThatWaitsOnADecisionOrIsAbandoned(t *testing.T) {
 				}
 			}
 
-			for range 2 {
-				if err := f.svc.VerifyStep(ctx, f.get(t, it.Number)); err != nil {
-					t.Fatalf("VerifyStep: %v", err)
-				}
+			if err := f.svc.VerifyStep(ctx, f.get(t, it.Number)); err != nil {
+				t.Fatalf("VerifyStep: %v", err)
+			}
+			if n := f.revertsSent(); n != 0 {
+				t.Errorf("the call that ends the repair sent %d revert requests, want none", n)
+			}
+			// The next call goes on to the revert, of the item's change
+			// alone, since the repair's never landed.
+			if err := f.svc.VerifyStep(ctx, f.get(t, it.Number)); err != nil {
+				t.Fatalf("VerifyStep called again: %v", err)
 			}
 
 			now, ok := f.incident(t)
 			if got := f.get(t, it.Number).Children; !reflect.DeepEqual(got, []int64{r.Number}) {
 				t.Errorf("the item has the linked items %v, want the repair item %d alone", got, r.Number)
 			}
-			if n := f.revertsSent(); n != 0 {
-				t.Errorf("the hub saw %d revert requests, want none", n)
+			wantReverts := []int64{number}
+			if tc.reason == "" {
+				wantReverts = nil
+			}
+			if got := f.revertsAsked(); !slices.Equal(got, wantReverts) {
+				t.Errorf("the hub was asked to revert the changes %v, want %v", got, wantReverts)
 			}
 			if tc.reason == "" {
 				if got, err := f.inbox.Decision(ctx, d.ID); err != nil || got.State != inbox.StateOpen {

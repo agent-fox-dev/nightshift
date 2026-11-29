@@ -26,6 +26,7 @@ const (
 	RouteSetChange     = "PATCH /api/v1/workspaces/{slug}/changes/{number}"
 	RouteReportCheck   = "PUT /api/v1/workspaces/{slug}/changes/{number}/checks/{name}"
 	RouteChangeDiff    = "GET /api/v1/workspaces/{slug}/changes/{number}/diff"
+	RouteRevert        = "POST /api/v1/workspaces/{slug}/changes/{number}/revert"
 )
 
 // ChangeSource is the branch a change lands, in a task fork of the
