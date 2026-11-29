@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/command"
@@ -273,6 +274,9 @@ type Config struct {
 	// <directory>" to activate a package in a clone; empty is the running
 	// program, which is nightshiftd.
 	Executable string
+	// ActivationTimeout is how long that program may run; zero or less is
+	// ten minutes.
+	ActivationTimeout time.Duration
 	// Activate activates an approved package on the item's branch; nil is
 	// the service's own activation, through the clone and the hub.
 	Activate Activator
@@ -297,6 +301,8 @@ type Service struct {
 	// running one, and activate what activates an approved package.
 	executable string
 	activate   Activator
+	// activation is how long the program that activates a package may run.
+	activation time.Duration
 
 	// mu guards numbering, the lock of each workspace under which its
 	// package numbers are given, and prepares, the functions called before
@@ -310,7 +316,10 @@ type Service struct {
 func New(c Config) *Service {
 	s := &Service{db: c.Store.DB(), log: c.Log, items: c.Items, inbox: c.Inbox, changes: c.Changes, hub: c.Hub,
 		sessions: c.Sessions, runner: c.Runner, clonesDir: c.ClonesDir, rounds: c.Rounds, tree: c.Tree, fork: c.Fork,
-		executable: c.Executable, activate: c.Activate, numbering: map[string]*sync.Mutex{}}
+		executable: c.Executable, activate: c.Activate, activation: c.ActivationTimeout, numbering: map[string]*sync.Mutex{}}
+	if s.activation <= 0 {
+		s.activation = activateTimeout
+	}
 	if s.activate == nil {
 		s.activate = s.activateOnBranch
 	}

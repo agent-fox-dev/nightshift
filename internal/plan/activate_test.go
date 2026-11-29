@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
@@ -225,6 +226,10 @@ func TestStepAwaiting_TriesAgainWhenTheActivationDidNotRun(t *testing.T) {
 		name string
 		// program makes the program run in place of the activation.
 		program func(t *testing.T) string
+		// timeout is how long the activation may run, zero for the
+		// service's own, and want what the error then says.
+		timeout time.Duration
+		want    string
 	}{
 		{name: "a program that is not there", program: func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing") }},
 		{name: "a program that cannot be run", program: func(t *testing.T) string {
@@ -241,11 +246,22 @@ func TestStepAwaiting_TriesAgainWhenTheActivationDidNotRun(t *testing.T) {
 			}
 			return file
 		}},
+		{name: "a program that runs out of time", timeout: 200 * time.Millisecond, want: "timed out after 200ms",
+			program: func(t *testing.T) string {
+				file := filepath.Join(t.TempDir(), "nightshiftd")
+				// Exit code 1 would be a refusal, had the program been left to end.
+				if err := os.WriteFile(file, []byte("#!/bin/sh\nsleep 60\necho refused >&2\nexit 1\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return file
+			}},
 	} {
 		t.Run(r.name, func(t *testing.T) {
 			t.Parallel()
 			program := r.program(t)
-			f := newFixture(t, activating(t, &command.Runner{}), func(c *plan.Config) { c.Executable = program })
+			f := newFixture(t, activating(t, &command.Runner{}), func(c *plan.Config) {
+				c.Executable, c.ActivationTimeout = program, r.timeout
+			})
 			it, accepted := f.awaiting(t, pkgGreeting)
 			n := it.Number
 			f.approve(t, n)
@@ -254,6 +270,9 @@ func TestStepAwaiting_TriesAgainWhenTheActivationDidNotRun(t *testing.T) {
 
 			if err == nil {
 				t.Fatal("StepAwaiting = nil for an activation that did not run, want an error, so that the approval is carried out again")
+			}
+			if !strings.Contains(err.Error(), r.want) {
+				t.Errorf("StepAwaiting = %v, want an error that says %q", err, r.want)
 			}
 			if got := f.get(t, n); got.State != item.StateAwaitingApproval {
 				t.Errorf("the item is %s, want awaiting_approval", got.State)
