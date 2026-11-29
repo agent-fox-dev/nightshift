@@ -50,12 +50,13 @@ func (s *Service) DependencyGuard(ctx context.Context, it item.Item) (allowed bo
 	if it.State != item.StateReady {
 		return true, "", nil
 	}
-	s.guard.Lock()
-	defer s.guard.Unlock()
+	release := s.guarding.lock(it.Number)
 	deps, err := s.dependencies(ctx, it)
+	release()
 	if err != nil || len(deps) == 0 {
 		return err == nil, "", err
 	}
+	defer s.reading.lock(it.Workspace)()
 	b, err := s.branch(ctx, it.Workspace)
 	if err != nil {
 		return false, "", err
@@ -77,10 +78,12 @@ func (s *Service) DependencyGuard(ctx context.Context, it item.Item) (allowed bo
 
 // branch is the default branch of the workspace slug as the guard last
 // read it, read again from the hub when that is 30 seconds ago. The
-// caller holds s.guard.
+// caller holds the workspace's lock of s.reading.
 func (s *Service) branch(ctx context.Context, slug string) (*branchState, error) {
 	now := s.clock()
+	s.guard.Lock()
 	b := s.branches[slug]
+	s.guard.Unlock()
 	if b != nil && now.Sub(b.read) < guardInterval {
 		return b, nil
 	}
@@ -90,7 +93,9 @@ func (s *Service) branch(ctx context.Context, slug string) (*branchState, error)
 	}
 	if b == nil || b.head != ws.HeadSHA {
 		b = &branchState{head: ws.HeadSHA, finished: map[string]bool{}}
+		s.guard.Lock()
 		s.branches[slug] = b
+		s.guard.Unlock()
 	}
 	b.read, b.name = now, ws.DefaultBranch
 	return b, nil
@@ -99,7 +104,7 @@ func (s *Service) branch(ctx context.Context, slug string) (*branchState, error)
 // dependencies is the numbers of the packages the package of the item it
 // depends on, in the plan's order, read from the hub and stored at the
 // first call: none for an item no package is known of. The caller holds
-// s.guard.
+// the item's lock of s.guarding.
 func (s *Service) dependencies(ctx context.Context, it item.Item) ([]string, error) {
 	st, err := s.read(ctx, it.Number)
 	if err != nil || st.known {
@@ -125,10 +130,14 @@ func (s *Service) dependencies(ctx context.Context, it item.Item) ([]string, err
 		}
 		ref = ch.HeadSHA
 	case err == nil || errors.Is(err, change.ErrNotFound):
+		release := s.reading.lock(it.Workspace)
 		b, err := s.branch(ctx, it.Workspace)
+		release()
 		if err != nil {
 			return nil, err
 		}
+		// The head of a branch state never changes: a new head is a new
+		// state.
 		ref = b.head
 	default:
 		return nil, err
