@@ -10,9 +10,9 @@
 // as a copy of their parent's, answers a branch's ref, opens changes and
 // abandons them, numbers a change's versions as its source branch moves and
 // answers the change with what its policy asks of it and the check
-// results that apply to its current version, lands a change whose
-// version satisfies its policy, or answers a land as a test scripts it,
-// and answers a land attempt, sets a change open
+// results that apply to its current version, records the verdicts of
+// approvals, lands a change whose version satisfies its policy, or
+// answers a land as a test scripts it, and answers a land attempt, sets a change open
 // or back to a draft, answers the files and directories of a repository
 // at a revision,
 // holds each workspace's landing policy behind GET and PUT
@@ -214,6 +214,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteChangeDiff, h.getChangeDiff)
 	mux.HandleFunc(RouteLand, h.land)
 	mux.HandleFunc(RouteLandAttempt, h.getLandAttempt)
+	mux.HandleFunc(RouteApprovals, h.approve)
 	mux.HandleFunc(RouteFile, h.getFile)
 	mux.HandleFunc(RouteTree, h.getTree)
 	mux.HandleFunc(RouteCreateRef, h.createRef)

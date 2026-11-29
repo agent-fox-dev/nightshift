@@ -63,11 +63,20 @@ type call struct {
 // fakeImpl stands in for the implementation: it records every call, and
 // reports a check on the current version of the item's change on the hub,
 // as the implementation does. OnAnswer registers the handler with the
-// inbox as it is.
+// inbox as it is, and keeps it for the test.
 type fakeImpl struct {
 	f     *fixture
 	mu    sync.Mutex
 	calls []call
+	// findings are the findings of each Rework, and blocks the
+	// requirements of each OpenBlocked, in order.
+	findings [][]impl.Finding
+	blocks   [][]impl.Requirement
+	handlers map[[2]string]inbox.Handler
+	// restore, when set, is what RestoreFork does once it is recorded,
+	// and openBlocked what OpenBlocked does.
+	restore     func(ctx context.Context, n int64) error
+	openBlocked func(ctx context.Context, n int64, reqs []impl.Requirement) (inbox.Decision, error)
 }
 
 func (m *fakeImpl) record(c call) {
@@ -94,8 +103,48 @@ func (m *fakeImpl) reports() []call {
 	return out
 }
 
+// reworks is the findings of each Rework, in order.
+func (m *fakeImpl) reworks() [][]impl.Finding {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.findings)
+}
+
+// blocked is the requirements of each OpenBlocked, in order.
+func (m *fakeImpl) blocked() [][]impl.Requirement {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.blocks)
+}
+
+// handler is the handler registered through OnAnswer for the option of
+// the kind; the test fails when there is none.
+func (m *fakeImpl) handler(t *testing.T, kind, option string) inbox.Handler {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fn := m.handlers[[2]string{kind, option}]
+	if fn == nil {
+		t.Fatalf("no handler is registered for the answer %s of a decision %s", option, kind)
+	}
+	return fn
+}
+
+// keep keeps fn as the handler of the option of the kind.
+func (m *fakeImpl) keep(kind, option string, fn inbox.Handler) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.handlers == nil {
+		m.handlers = map[[2]string]inbox.Handler{}
+	}
+	m.handlers[[2]string{kind, option}] = fn
+}
+
 func (m *fakeImpl) Rework(_ context.Context, n int64, findings []impl.Finding) error {
 	m.record(call{Fn: "Rework", Item: n})
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.findings = append(m.findings, slices.Clone(findings))
 	return nil
 }
 
@@ -112,23 +161,54 @@ func (m *fakeImpl) ReportCheck(ctx context.Context, n int64, name, status, summa
 	return m.f.client.ReportCheck(ctx, rec.Workspace, rec.Change, name, status, ch.Version, summary)
 }
 
-func (m *fakeImpl) OpenBlocked(_ context.Context, n int64, _ []impl.Requirement) (inbox.Decision, error) {
+func (m *fakeImpl) OpenBlocked(ctx context.Context, n int64, reqs []impl.Requirement) (inbox.Decision, error) {
 	m.record(call{Fn: "OpenBlocked", Item: n})
-	return inbox.Decision{}, nil
+	m.mu.Lock()
+	m.blocks = append(m.blocks, slices.Clone(reqs))
+	open := m.openBlocked
+	m.mu.Unlock()
+	if open == nil {
+		return inbox.Decision{}, nil
+	}
+	return open(ctx, n, reqs)
 }
 
-func (m *fakeImpl) RestoreFork(_ context.Context, n int64) error {
+func (m *fakeImpl) RestoreFork(ctx context.Context, n int64) error {
 	m.record(call{Fn: "RestoreFork", Item: n})
-	return nil
+	m.mu.Lock()
+	restore := m.restore
+	m.mu.Unlock()
+	if restore == nil {
+		return nil
+	}
+	return restore(ctx, n)
 }
 
 func (m *fakeImpl) OnAnswer(kind, option string, fn inbox.Handler) {
+	m.keep(kind, option, fn)
 	m.f.inbox.OnAnswer(kind, option, fn)
 }
 
 func (m *fakeImpl) CarryOutKept(_ context.Context, n int64) (int, error) {
 	m.record(call{Fn: "CarryOutKept", Item: n})
 	return 0, nil
+}
+
+// answersKept is the stand-in for the implementation whose handlers of
+// answers are the real implementation's, which keeps the answers of a
+// paused item and carries them out at its resume.
+type answersKept struct {
+	*fakeImpl
+	real *impl.Service
+}
+
+func (a answersKept) OnAnswer(kind, option string, fn inbox.Handler) {
+	a.keep(kind, option, fn)
+	a.real.OnAnswer(kind, option, fn)
+}
+
+func (a answersKept) CarryOutKept(ctx context.Context, n int64) (int, error) {
+	return a.real.CarryOutKept(ctx, n)
 }
 
 // fakeChanges stands in for the change service: it gives each item the
@@ -193,6 +273,7 @@ type fixture struct {
 	hub        *hubtest.Hub
 	client     *hub.Client
 	worker     string
+	approver   string
 	store      *store.Store
 	inbox      *inbox.Inbox
 	items      *item.Service
@@ -206,17 +287,34 @@ type fixture struct {
 	svc        *land.Service
 	// path is the store's file.
 	path string
+	// keeps is whether the service's handlers of answers are registered
+	// through the real implementation, real; through the inbox when not.
+	keeps bool
+	real  *impl.Service
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	return buildFixture(t, false)
+}
+
+// newFixtureKeepingAnswers is newFixture with the real implementation's
+// OnAnswer and CarryOutKept in place of the stand-in's, over the same
+// store, inbox and stub scheduler.
+func newFixtureKeepingAnswers(t *testing.T) *fixture {
+	t.Helper()
+	return buildFixture(t, true)
+}
+
+func buildFixture(t *testing.T, keeps bool) *fixture {
+	t.Helper()
 	h := hubtest.New(t)
 	worker, approver := h.GoodTokens()
 	f := &fixture{
-		hub: h, client: hub.New(h.URL(), worker, approver), worker: worker,
+		hub: h, client: hub.New(h.URL(), worker, approver), worker: worker, approver: approver,
 		changes: &fakeChanges{}, notifier: &fakeNotifier{},
 		clock: &testClock{now: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)},
-		path:  storetest.Path(t),
+		path:  storetest.Path(t), keeps: keeps,
 	}
 	f.open(t)
 	t.Cleanup(func() { f.store.Close() })
@@ -248,9 +346,17 @@ func (f *fixture) open(t *testing.T) {
 	f.workspaces = workspace.New(f.store, f.client, nil, t.TempDir())
 	f.inbox = inbox.New(f.store, log, time.Now, f.workspaces)
 	f.items = item.New(f.store, f.inbox, log, f.workspaces, time.Now, io.Discard)
+	var implementation land.Impl = f.impl
+	if f.keeps {
+		f.real = impl.New(impl.Config{Store: f.store, Log: log, Hub: f.client, Items: f.items, Inbox: f.inbox, Sessions: f.sessions})
+		if err := f.real.RegisterDecisions(); err != nil {
+			t.Fatalf("the implementation's RegisterDecisions: %v", err)
+		}
+		implementation = answersKept{fakeImpl: f.impl, real: f.real}
+	}
 	f.svc = land.New(land.Config{
 		Hub: f.client, Store: f.store, Items: f.items, Inbox: f.inbox, Workspaces: f.workspaces,
-		Sessions: f.sessions, Changes: f.changes, Impl: f.impl, Notifier: f.notifier,
+		Sessions: f.sessions, Changes: f.changes, Impl: implementation, Notifier: f.notifier,
 		Now: f.clock.Now, PollInterval: time.Millisecond,
 	})
 	// The scheduler's marker paused comes before the service's, as the

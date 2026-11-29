@@ -671,6 +671,54 @@ func TestClient_LandsAVersionOnceThePolicyIsSatisfiedOnIt(t *testing.T) {
 	}
 }
 
+func TestClient_RecordsAVerdictWithTheApproverToken(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+	if _, err := c.CreateFork(ctx, "demo", "i7", ""); err != nil {
+		t.Fatalf("CreateFork: %v", err)
+	}
+	h.Repository("acme", "demo--i7").AddCommitTo(t, "item-7", map[string]string{"greet.go": "package main\n"}, "Greet")
+	source := hub.ChangeSource{WorkspaceSlug: "demo--i7", Branch: "item-7"}
+	if _, err := c.OpenChange(ctx, "demo", hub.NewChange{Source: source, Title: "Greet", Intent: "Because"}); err != nil {
+		t.Fatalf("OpenChange: %v", err)
+	}
+
+	if err := c.Verdict(ctx, "demo", 1, hub.VerdictReject, 1, "Not yet"); err != nil {
+		t.Fatalf("Verdict reject: %v", err)
+	}
+	if err := c.Verdict(ctx, "demo", 1, hub.VerdictApprove, 1, ""); err != nil {
+		t.Fatalf("Verdict approve: %v", err)
+	}
+	sent := h.Sent(http.MethodPost, "/changes/1/approvals")
+	if len(sent) != 2 || sent[0].Status != http.StatusCreated || sent[1].Status != http.StatusOK {
+		t.Fatalf("the verdicts were answered %+v, want 201 for the first and 200 for its replacement", sent)
+	}
+	for _, r := range sent {
+		if r.Bearer != approver {
+			t.Errorf("a verdict was sent with %q, want the approver token", r.Bearer)
+		}
+	}
+	if got := sent[1].JSON(t); !reflect.DeepEqual(got, map[string]any{"verdict": "approve", "version": float64(1)}) {
+		t.Errorf("the body of a verdict without a comment is %v, want verdict and version alone", got)
+	}
+	want := []hubtest.Approval{{Credential: approver, Verdict: "approve", Version: 1}}
+	if got := h.Approvals("demo", 1); !reflect.DeepEqual(got, want) {
+		t.Errorf("the hub holds %+v, want %+v", got, want)
+	}
+
+	var he *hub.Error
+	if err := c.WithTokens(worker, worker).Verdict(ctx, "demo", 1, hub.VerdictApprove, 1, ""); !errors.As(err, &he) || he.Status != http.StatusForbidden {
+		t.Errorf("a verdict with a token without changes:approve = %v, want 403", err)
+	}
+	if err := c.Verdict(ctx, "demo", 1, hub.VerdictApprove, 2, ""); !errors.As(err, &he) || !he.Named("not_found") {
+		t.Errorf("a verdict on a version the change does not have = %v, want 404 not_found", err)
+	}
+}
+
 func TestClient_ReadsFilesAndDirectoriesAtARevision(t *testing.T) {
 	t.Parallel()
 	h := hubtest.New(t)

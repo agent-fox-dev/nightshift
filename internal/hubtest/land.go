@@ -15,6 +15,7 @@ import (
 const (
 	RouteLand        = "POST /api/v1/workspaces/{slug}/changes/{number}/land"
 	RouteLandAttempt = "GET /api/v1/workspaces/{slug}/lands/{id}"
+	RouteApprovals   = "POST /api/v1/workspaces/{slug}/changes/{number}/approvals"
 )
 
 // Attempt is a land attempt as the hub answers it.
@@ -175,7 +176,8 @@ func (h *Hub) LandRequests(slug string, number int64) []Request {
 }
 
 // Approvals is the verdicts recorded for the change number of the
-// workspace slug, in order.
+// workspace slug, in order: one for each credential and version, a
+// replacement in the place of the verdict it replaced.
 func (h *Hub) Approvals(slug string, number int64) []Approval {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -529,4 +531,87 @@ func (h *Hub) getLandAttempt(w http.ResponseWriter, r *http.Request) {
 	obj := held.attempt.object(held.slug, held.number)
 	h.mu.Unlock()
 	h.answer(w, r, http.StatusOK, "", obj)
+}
+
+// maxVerdictComment is how many characters the comment of a verdict may
+// have.
+const maxVerdictComment = 16000
+
+// approve records a verdict on a version of a change, the current one
+// when the body names none, for the caller's credential: 201 for the
+// credential's first verdict on the version, 200 for one that replaces
+// it. It answers the verdict with the rules it counts for, none when the
+// credential created the version or an earlier one.
+func (h *Hub) approve(w http.ResponseWriter, r *http.Request) {
+	caller, target, ok := h.workspaceAs(w, r, "changes:approve")
+	if !ok || h.scripted(w, r, RouteApprovals) {
+		return
+	}
+	var body struct {
+		Verdict string `json:"verdict"`
+		Comment string `json:"comment"`
+		Version int    `json:"version"`
+	}
+	if !h.decode(w, r, &body) {
+		return
+	}
+	number, _ := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	h.countVersions(target.Slug, number)
+	h.mu.Lock()
+	c := h.changeOf(target.Slug, number)
+	if c != nil && body.Version == 0 {
+		body.Version = c.Version
+	}
+	var refusal LandAnswer
+	switch {
+	case c == nil:
+		refusal = LandAnswer{Status: http.StatusNotFound, Name: "change_not_found", Message: "no such change"}
+	case body.Verdict != "approve" && body.Verdict != "reject":
+		refusal = LandAnswer{Status: http.StatusBadRequest, Name: "invalid_request", Message: "verdict must be approve or reject"}
+	case len([]rune(body.Comment)) > maxVerdictComment:
+		refusal = LandAnswer{Status: http.StatusBadRequest, Name: "invalid_request", Message: "comment has more than 16,000 characters"}
+	case c.State != "draft" && c.State != "open":
+		refusal = LandAnswer{Status: http.StatusConflict, Name: "change_closed", Message: "the change is " + c.State}
+	case body.Version < 1 || body.Version > c.Version:
+		refusal = LandAnswer{Status: http.StatusNotFound, Name: "not_found", Message: "the change has no such version"}
+	}
+	if refusal.Status != 0 {
+		h.mu.Unlock()
+		h.fail(w, r, refusal.Status, refusal.Name, refusal.Message)
+		return
+	}
+	d := h.detailsOf(c)
+	verdict := Approval{Credential: caller.PAT(), Verdict: body.Verdict, Comment: body.Comment, Version: body.Version}
+	status := http.StatusCreated
+	if i := slices.IndexFunc(d.approvals, func(a Approval) bool {
+		return a.Credential == verdict.Credential && a.Version == verdict.Version
+	}); i >= 0 {
+		d.approvals[i], status = verdict, http.StatusOK
+	} else {
+		d.approvals = append(d.approvals, verdict)
+	}
+	counts := verdict.Verdict == "approve"
+	for v := 1; v <= verdict.Version && counts; v++ {
+		counts = d.creator(v) != verdict.Credential
+	}
+	countsFor := []string{}
+	if counts && verdict.Version == c.Version {
+		_, reqs := h.evaluate(target.Slug, c, d)
+		for _, req := range reqs {
+			if req.Approvals > 0 {
+				countsFor = append(countsFor, req.Rule)
+			}
+		}
+	}
+	id := fmt.Sprintf("approval-%d-%d", number, len(d.approvals))
+	h.mu.Unlock()
+	var comment any
+	if verdict.Comment != "" {
+		comment = verdict.Comment
+	}
+	h.answer(w, r, status, "", map[string]any{
+		"id": id, "change": number, "version": verdict.Version,
+		"verdict": verdict.Verdict, "comment": comment, "by": caller.UserID, "counts_for": countsFor,
+		"carried_from": nil, "created_at": "2026-11-29T00:00:00Z",
+	})
 }

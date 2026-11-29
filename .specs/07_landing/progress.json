@@ -3,7 +3,7 @@
   "spec_id": "07",
   "spec_name": "landing",
   "schema_version": 3,
-  "updated_at": "2026-11-29T09:03:36Z",
+  "updated_at": "2026-11-29T09:17:22Z",
   "tasks": [
     {
       "id": 1,
@@ -485,7 +485,153 @@
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/land:TestStep_AsksThePersonForTheApprovalALandIsPendingOn",
+              "failed": {
+                "at": "2026-11-29T09:12:20Z",
+                "tree": "b4c60827d1c131a7debc290287fcc1184a5ca35f"
+              },
+              "passed": {
+                "at": "2026-11-29T09:17:20Z",
+                "tree": "410e8da807a437fcfd59572cec0611904edb8742"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/land:TestApprove_RecordsTheApprovalWithTheApproverTokenAndLandsTheVersion",
+              "failed": {
+                "at": "2026-11-29T09:12:20Z",
+                "tree": "b4c60827d1c131a7debc290287fcc1184a5ca35f"
+              },
+              "passed": {
+                "at": "2026-11-29T09:17:20Z",
+                "tree": "410e8da807a437fcfd59572cec0611904edb8742"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/land:TestReject_RecordsTheRejectionAndSendsTheCommentBackAsABindingFinding",
+              "failed": {
+                "at": "2026-11-29T09:12:20Z",
+                "tree": "b4c60827d1c131a7debc290287fcc1184a5ca35f"
+              },
+              "passed": {
+                "at": "2026-11-29T09:17:20Z",
+                "tree": "410e8da807a437fcfd59572cec0611904edb8742"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/land:TestAbandon_EndsTheItemAtTheDecision",
+              "failed": {
+                "at": "2026-11-29T09:12:20Z",
+                "tree": "b4c60827d1c131a7debc290287fcc1184a5ca35f"
+              },
+              "passed": {
+                "at": "2026-11-29T09:17:20Z",
+                "tree": "410e8da807a437fcfd59572cec0611904edb8742"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./internal/land:TestStep_HandsABlockingRuleToTheBlockedDecision",
+              "failed": {
+                "at": "2026-11-29T09:12:20Z",
+                "tree": "b4c60827d1c131a7debc290287fcc1184a5ca35f"
+              },
+              "passed": {
+                "at": "2026-11-29T09:17:20Z",
+                "tree": "410e8da807a437fcfd59572cec0611904edb8742"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.6",
+          "tests": [
+            {
+              "test": "./internal/land:TestVerdict_FailsTheAnswerWhileTheHubDoesNotTakeIt",
+              "failed": {
+                "at": "2026-11-29T09:12:20Z",
+                "tree": "b4c60827d1c131a7debc290287fcc1184a5ca35f"
+              },
+              "passed": {
+                "at": "2026-11-29T09:17:20Z",
+                "tree": "410e8da807a437fcfd59572cec0611904edb8742"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.7",
+          "tests": [
+            {
+              "test": "./internal/land:TestApprovalAnswers_WaitForTheResumeOfAPausedItem",
+              "failed": {
+                "at": "2026-11-29T09:12:20Z",
+                "tree": "b4c60827d1c131a7debc290287fcc1184a5ca35f"
+              },
+              "passed": {
+                "at": "2026-11-29T09:17:20Z",
+                "tree": "410e8da807a437fcfd59572cec0611904edb8742"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.8",
+          "tests": [
+            {
+              "test": "./internal/land:TestApprovalAnswers_RecordNothingOnAChangeARestoreReplaced",
+              "failed": {
+                "at": "2026-11-29T09:12:20Z",
+                "tree": "b4c60827d1c131a7debc290287fcc1184a5ca35f"
+              },
+              "passed": {
+                "at": "2026-11-29T09:17:20Z",
+                "tree": "410e8da807a437fcfd59572cec0611904edb8742"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.7",
+          "tests": [
+            {
+              "test": "./internal/land:TestOpenApproval_HandsTheAnswerToItsOwner",
+              "failed": {
+                "at": "2026-11-29T09:12:20Z",
+                "tree": "b4c60827d1c131a7debc290287fcc1184a5ca35f"
+              },
+              "passed": {
+                "at": "2026-11-29T09:17:20Z",
+                "tree": "410e8da807a437fcfd59572cec0611904edb8742"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 6,

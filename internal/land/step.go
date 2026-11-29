@@ -10,6 +10,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/gate"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/review"
@@ -186,12 +187,12 @@ func (s *Service) land(ctx context.Context, it item.Item, rec change.Record, ch 
 	if err != nil {
 		return err
 	}
-	return s.handle(ctx, it, ch.Version, stored, out)
+	return s.handle(ctx, it, rec, ch.Version, stored, out)
 }
 
 // handle follows the hub's answer out to the land of the version v of
-// the change of it, which stored was kept of before the land.
-func (s *Service) handle(ctx context.Context, it item.Item, v int, stored Record, out Outcome) error {
+// the change rec of it, which stored was kept of before the land.
+func (s *Service) handle(ctx context.Context, it item.Item, rec change.Record, v int, stored Record, out Outcome) error {
 	n := it.Number
 	switch {
 	case out.Kind == KindLanded:
@@ -205,16 +206,28 @@ func (s *Service) handle(ctx context.Context, it item.Item, v int, stored Record
 	case out.Kind == KindVersionMismatch:
 		return s.notCurrent(ctx, it, v)
 	case out.Kind == KindPendingApproval && stored.ApprovedVersion != v:
-		// The item waits in landing for the person's approval.
+		// The item waits in landing, its release check as reported, for
+		// the person's approval of the version.
 		if err := s.updateItem(ctx, n, `land_sent = 0`); err != nil {
 			return err
 		}
-		return s.entry(ctx, it, fmt.Sprintf("land of version %d: waits for an approval under rule %s", v, strings.Join(lacking(out.Requirements), ", ")))
+		if err := s.entry(ctx, it, fmt.Sprintf("land of version %d: waits for an approval under rule %s", v, strings.Join(lacking(out.Requirements), ", "))); err != nil {
+			return err
+		}
+		_, err := s.OpenApproval(ctx, ApprovalRequest{Item: n, Workspace: rec.Workspace, Change: rec.Change, Version: v, Requirements: out.Requirements})
+		return err
 	case out.Kind == KindBlocked && len(blocking(out.Requirements)) > 0:
+		// The blocked decision is the implementation's, as for a version
+		// whose push touched a blocked path; the item waits in landing on
+		// it.
 		if err := s.updateItem(ctx, n, `land_sent = 0`); err != nil {
 			return err
 		}
-		return s.entry(ctx, it, fmt.Sprintf("land of version %d: blocked by rule %s", v, strings.Join(blocking(out.Requirements), ", ")))
+		if err := s.entry(ctx, it, fmt.Sprintf("land of version %d: blocked by rule %s", v, strings.Join(blocking(out.Requirements), ", "))); err != nil {
+			return err
+		}
+		_, err := s.cfg.Impl.OpenBlocked(ctx, n, blockingRequirements(out.Requirements))
+		return err
 	case out.Kind == KindConflict:
 		report, err := json.Marshal(out.Conflict)
 		if err != nil {
@@ -332,6 +345,18 @@ func blocking(reqs []hub.Requirement) []string {
 	for _, r := range reqs {
 		if r.Block {
 			out = append(out, r.Rule)
+		}
+	}
+	return out
+}
+
+// blockingRequirements is the requirements of reqs that block, as the
+// implementation's blocked decision takes them.
+func blockingRequirements(reqs []hub.Requirement) []impl.Requirement {
+	var out []impl.Requirement
+	for _, r := range reqs {
+		if r.Block {
+			out = append(out, impl.Requirement{Rule: r.Rule, Paths: slices.Clone(r.Paths), Block: true})
 		}
 	}
 	return out

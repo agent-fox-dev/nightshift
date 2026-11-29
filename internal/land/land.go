@@ -117,11 +117,17 @@ type Service struct {
 	cfg Config
 
 	// mu guards the conditions registered, the function a sync's result
-	// is given to and the workspaces' locks.
+	// is given to, the workspaces' locks and the functions approvals are
+	// handed to, by owner.
 	mu         sync.Mutex
 	conditions []namedCondition
 	onSync     func(ctx context.Context, res SyncResult) error
 	locks      map[string]chan struct{}
+	owners     map[string]func(context.Context, Approval) error
+
+	// approving makes approval decisions be opened one at a time, so that
+	// a request has one open decision at most.
+	approving sync.Mutex
 
 	// policyMu makes the hold of a workspace for its policy, and the
 	// handling of a policy answer, one at a time, so that a workspace has

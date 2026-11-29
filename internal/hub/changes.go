@@ -295,3 +295,38 @@ func (c *Client) LandAttempt(ctx context.Context, slug, id string) (LandAttempt,
 	}
 	return a, nil
 }
+
+// The verdicts of an approval.
+const (
+	VerdictApprove = "approve"
+	VerdictReject  = "reject"
+)
+
+// Verdict records the verdict, VerdictApprove or VerdictReject, on the
+// version of the change number of the workspace slug with the approver
+// credential, and with no other: a verdict counts only from a credential
+// that created no version of the change, which the worker's did. The
+// comment, of at most 16,000 characters, is left out when empty. A second
+// verdict of the credential on the version replaces the first.
+func (c *Client) Verdict(ctx context.Context, slug string, number int64, verdict string, version int, comment string) error {
+	body := struct {
+		Verdict string `json:"verdict"`
+		Comment string `json:"comment,omitempty"`
+		Version int    `json:"version"`
+	}{verdict, comment, version}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := c.NewRequest(ctx, http.MethodPost, changePath(slug, number)+"/approvals", bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(ctx, Approver, req)
+	if err != nil {
+		return fmt.Errorf("recording the verdict %s on version %d of the change %d of %s: %w", verdict, version, number, slug, err)
+	}
+	resp.Body.Close()
+	return nil
+}

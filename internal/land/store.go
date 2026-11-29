@@ -45,6 +45,19 @@ func init() {
 		)`,
 		// Per workspace: the policy decision opened last, 0 for none.
 		`ALTER TABLE land_workspaces ADD COLUMN policy_decision INTEGER NOT NULL DEFAULT 0`,
+		// Per approval decision: the item it was opened on, the change and
+		// the version it asks about, the package it was opened for, empty
+		// for the item's own landing, and whether the rework of its
+		// rejection was started.
+		`CREATE TABLE land_approvals (
+			decision INTEGER PRIMARY KEY,
+			item INTEGER NOT NULL,
+			workspace TEXT NOT NULL,
+			change_number INTEGER NOT NULL,
+			version INTEGER NOT NULL,
+			owner TEXT NOT NULL DEFAULT '',
+			reworked INTEGER NOT NULL DEFAULT 0
+		)`,
 	)
 }
 
@@ -179,5 +192,71 @@ func (s *Service) policyDecision(ctx context.Context, slug string) (int64, error
 func (s *Service) setPolicyDecision(ctx context.Context, slug string, id int64) error {
 	_, err := s.cfg.Store.DB().ExecContext(ctx, `INSERT INTO land_workspaces (slug, policy_decision) VALUES (?, ?)
 		ON CONFLICT (slug) DO UPDATE SET policy_decision = excluded.policy_decision`, slug, id)
+	return err
+}
+
+// approvalRow is what the service keeps of an approval decision: the
+// decision, the item it was opened on, the change and the version it
+// asks about, its owner, empty for the item's own landing, and whether
+// the rework of its rejection was started.
+type approvalRow struct {
+	decision  int64
+	item      int64
+	workspace string
+	change    int64
+	version   int
+	owner     string
+	reworked  bool
+}
+
+// putApproval keeps a, the approval decision just opened.
+func (s *Service) putApproval(ctx context.Context, a approvalRow) error {
+	_, err := s.cfg.Store.DB().ExecContext(ctx, `INSERT INTO land_approvals (decision, item, workspace, change_number, version, owner)
+		VALUES (?, ?, ?, ?, ?, ?)`, a.decision, a.item, a.workspace, a.change, a.version, a.owner)
+	return err
+}
+
+// approvalOf is what the service keeps of the approval decision id, and
+// whether it keeps anything.
+func (s *Service) approvalOf(ctx context.Context, id int64) (approvalRow, bool, error) {
+	a := approvalRow{decision: id}
+	var reworked int
+	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT item, workspace, change_number, version, owner, reworked
+		FROM land_approvals WHERE decision = ?`, id).Scan(&a.item, &a.workspace, &a.change, &a.version, &a.owner, &reworked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return approvalRow{}, false, nil
+	}
+	if err != nil {
+		return approvalRow{}, false, fmt.Errorf("reading the approval decision %d: %w", id, err)
+	}
+	a.reworked = reworked != 0
+	return a, true, nil
+}
+
+// approvalsFor is the approval decisions kept for the version of the
+// change of the workspace slug on the item n for owner, newest first.
+func (s *Service) approvalsFor(ctx context.Context, n int64, slug string, change int64, version int, owner string) ([]int64, error) {
+	rows, err := s.cfg.Store.DB().QueryContext(ctx, `SELECT decision FROM land_approvals
+		WHERE item = ? AND workspace = ? AND change_number = ? AND version = ? AND owner = ? ORDER BY decision DESC`,
+		n, slug, change, version, owner)
+	if err != nil {
+		return nil, fmt.Errorf("reading the approval decisions of item %d: %w", n, err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// setReworked stores that the rework of the rejection of the approval
+// decision id was started.
+func (s *Service) setReworked(ctx context.Context, id int64) error {
+	_, err := s.cfg.Store.DB().ExecContext(ctx, `UPDATE land_approvals SET reworked = 1 WHERE decision = ?`, id)
 	return err
 }
