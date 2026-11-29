@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted, 2026-11-29, with the notes to a running item.
+Accepted, 2026-11-29, with the notes to a running item and the take-over
+of an item.
 
 ## Context
 
@@ -16,7 +17,9 @@ Neither package reports a delivery, so the note service finds it out from
 the event log. In places the code does something the package said
 otherwise or left open, each time for what the code it builds on offers.
 This record names them, so that the code is not read as drift from the
-package.
+package. The take-over of an item (`internal/takeover`) was built from the
+same package: it holds the item with the scheduler's pause flag of the
+item and keeps beside it the version of the item's change at that moment.
 
 ## Decision
 
@@ -95,6 +98,40 @@ package.
   every open decision of the item is closed as `superseded by a note`
   (`TestNoteRoute_WithdrawsTheLandingBeforeTheNoteStartsARework`).
 
+- **A taken-over item is held by its own pause flag, set by
+  `Scheduler.HoldItem`**, the pause of an item as a Go function, which
+  shares `PauseItem`'s code and has all its effects: the step cancelled,
+  the sessions ended as interrupted, the `OnPause` functions and
+  `item.updated`. It sets the item's own flag also while the workspace's
+  flag holds the item, so that the workspace's resume does not let it go,
+  and an item whose own flag is set already is left as it is with no
+  error; `item resume` clears the flag as any other
+  (`internal/sched/pause.go`, `TestHoldItem_HoldsTheItemAsAPauseDoes`).
+- **The marker `taken over` and the landing condition `taken over` read
+  the take-overs alone**, and the marker the item's state it is given: a
+  marker or condition that read the item's markers or asked
+  `Scheduler.Paused` would read the item again from within its read. The
+  condition does not hold while the take-overs cannot be read
+  (`TestTakeOver_HoldsTheItemUntilItIsGivenBack`).
+- **At most one take-over of an item lasts, which the store ensures** (a
+  unique index over the items of the take-overs without an end), and
+  `TakeOver` holds no lock of its own across the hold, so that a function
+  the scheduler calls at a resume, under its pause lock, can read the
+  take-overs. Once a take-over is stored it goes on though its caller
+  goes away; a hold that fails removes it. The take-over appends
+  `item.updated` itself, since the hold appends none for an item a pause
+  held before.
+- **A take-over stored before its hold is held at the next start**: a
+  daemon that stopped between the two writes holds, before the scheduler
+  starts, the item of every take-over that lasts (`takeover.Service.Recover`,
+  `TestRecover_HoldsTheItemsOfTheTakeOversADaemonStoppedBeforeTheirHold`).
+- **A take-over whose version cannot be read while the hub is
+  unavailable is refused with the message `hub unavailable`**, the text a
+  handler of the option `take_over` returns, and with `503
+  hub_unavailable` by the route; another error of the version's read with
+  its first line, `502 hub_error`
+  (`TestTakeOverRoute_RefusesWhileTheVersionCannotBeRead`).
+
 ## Consequences
 
 - The thread says which session a note reached, at the latest when the
@@ -107,7 +144,12 @@ package.
   `TestDaemon_ReworksANoteGivenWhileTheImplementerRunsAndOneThatWithdrawsALanding`).
 - A plan whose rounds ended with a finding of the person pending is
   revised and reviewed once more, past its number of rounds.
+- A taken-over item carries both markers, `paused` and `taken over`, and
+  neither a step, a session nor a landing runs for it until `item resume`.
 - Tests: `internal/note/note_test.go`, `internal/note/routes_test.go`,
+  `internal/takeover/takeover_test.go`, `internal/takeover/routes_test.go`,
+  `TestItemTakeOver_PrintsWhereToPushOrTheRefusal` and
+  `TestItemTakeOver_RefusesAWrongCommandLine` (`internal/cli/cli_test.go`),
   `TestItemNote_PrintsTheNoteOrTheRefusal` and
   `TestItemNote_RefusesAWrongCommandLine` (`internal/cli/cli_test.go`),
   `TestPendingFindings_CountsThePersonsFindingsNoRevisionWasGivenYet`

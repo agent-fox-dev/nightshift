@@ -3,7 +3,7 @@
   "spec_id": "09",
   "spec_name": "notes_and_take_over",
   "schema_version": 3,
-  "updated_at": "2026-11-29T14:56:27Z",
+  "updated_at": "2026-11-29T15:12:46Z",
   "tasks": [
     {
       "id": 1,
@@ -343,7 +343,133 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOverRoute_HoldsTheItemAndTellsWhereToPush",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemTakeOver_PrintsWhereToPushOrTheRefusal",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOver_HoldsTheItemUntilItIsGivenBack",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOverRoute_RefusesWhatCannotBeTakenOver",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemTakeOver_PrintsWhereToPushOrTheRefusal",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemTakeOver_RefusesAWrongCommandLine",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOverRoute_RefusesWhileTheVersionCannotBeRead",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "tests": [
+            {
+              "test": "./internal/sched:TestHoldItem_HoldsTheItemAsAPauseDoes",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            },
+            {
+              "test": "./internal/sched:TestHoldItem_RefusesAnUnknownOrEndedItem",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,

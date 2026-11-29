@@ -641,3 +641,143 @@ func TestPause_FlagIsClearedWithWhatItHeld(t *testing.T) {
 		})
 	}
 }
+
+func TestHoldItem_HoldsTheItemAsAPauseDoes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		// before brings the item n to where it is held from.
+		before func(t *testing.T, f *fixture, n int64)
+		// after checks what the hold did, given the events and the pause
+		// hooks' calls before it.
+		after func(t *testing.T, f *fixture, n int64, events int, paused *seenItems, a *asker)
+	}{
+		{"an item whose session runs", func(t *testing.T, f *fixture, n int64) {
+			f.passUntil(t, "the item's session runs", func() bool { return f.running(t, n) == 1 })
+		}, func(t *testing.T, f *fixture, n int64, _ int, paused *seenItems, _ *asker) {
+			if got := f.runner.outcome(t, 0); got != session.Interrupted {
+				t.Errorf("the session's outcome = %s, want interrupted", got)
+			}
+			if got := paused.get(); !slices.Equal(got, []int64{n}) {
+				t.Errorf("the pause hooks saw the items %v, want [%d] once", got, n)
+			}
+			evs := f.events(t)
+			if last := evs[len(evs)-1]; last.Type != "item.updated" || !strings.Contains(string(last.Data), fmt.Sprintf(`"item":%d`, n)) {
+				t.Errorf("the last event is %s %s, want item.updated of item %d", last.Type, last.Data, n)
+			}
+			if f.sched.Stepping(n) {
+				t.Error("the item's step still runs after the hold")
+			}
+		}},
+		{"an item of a paused workspace", func(t *testing.T, f *fixture, _ int64) {
+			if _, err := f.sched.PauseWorkspace(ctx, "demo"); err != nil {
+				t.Fatalf("PauseWorkspace: %v", err)
+			}
+		}, func(t *testing.T, f *fixture, n int64, _ int, _ *seenItems, a *asker) {
+			if _, err := f.sched.ResumeWorkspace(ctx, "demo"); err != nil {
+				t.Fatalf("ResumeWorkspace: %v", err)
+			}
+			for range 3 {
+				f.sched.Pass(ctx)
+			}
+			if got := a.calls.get(n); got != 0 {
+				t.Errorf("the step was called %d times after the workspace's resume, want none", got)
+			}
+			if !f.sched.Paused(n) {
+				t.Errorf("Paused(%d) = false after the workspace's resume, want true", n)
+			}
+			if status, body := f.post(t, fmt.Sprintf("/api/v1/items/%d/resume", n)); status != 200 {
+				t.Errorf("the item's resume answered %d %v, want 200", status, body)
+			}
+			if f.sched.Paused(n) {
+				t.Errorf("Paused(%d) = true after the item's resume, want false", n)
+			}
+		}},
+		{"an item paused before", func(t *testing.T, f *fixture, n int64) {
+			if _, err := f.sched.PauseItem(ctx, n); err != nil {
+				t.Fatalf("PauseItem: %v", err)
+			}
+		}, func(t *testing.T, f *fixture, n int64, events int, paused *seenItems, _ *asker) {
+			if got := len(f.events(t)); got != events {
+				t.Errorf("the hold appended %d events, want none", got-events)
+			}
+			if got := paused.get(); !slices.Equal(got, []int64{n}) {
+				t.Errorf("the pause hooks saw the items %v, want [%d] once, at the pause before", got, n)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, 3)
+			var paused seenItems
+			f.sched.OnPause(paused.hook)
+			a := &asker{f: f}
+			f.sched.RegisterStep(item.StateImplementing, a.step)
+			n := f.in(t, item.StateImplementing).Number
+			tc.before(t, f, n)
+			events := len(f.events(t))
+
+			if err := f.sched.HoldItem(ctx, n); err != nil {
+				t.Fatalf("HoldItem(%d): %v", n, err)
+			}
+
+			if !f.sched.Paused(n) {
+				t.Fatalf("Paused(%d) = false after HoldItem, want true", n)
+			}
+			if got := f.get(t, n).State; got != item.StateImplementing {
+				t.Errorf("the item is %s, want it still implementing", got)
+			}
+			tc.after(t, f, n, events, &paused, a)
+		})
+	}
+}
+
+func TestHoldItem_RefusesAnUnknownOrEndedItem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		// item gives the number held, an item made done or abandoned or
+		// one that does not exist.
+		item     func(t *testing.T, f *fixture) int64
+		notFound bool
+	}{
+		{"an unknown item", func(*testing.T, *fixture) int64 { return 999 }, true},
+		{"a done item", func(t *testing.T, f *fixture) int64 {
+			n := f.in(t, item.StateLanding).Number
+			for _, to := range []string{item.StateVerifying, item.StatePublishing, item.StateDone} {
+				if _, err := f.items.Transition(ctx, n, to, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return n
+		}, false},
+		{"an abandoned item", func(t *testing.T, f *fixture) int64 {
+			n := f.in(t, item.StateImplementing).Number
+			if _, err := f.items.Abandon(ctx, n, "not wanted"); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, 3)
+			n := tc.item(t, f)
+			events := len(f.events(t))
+
+			err := f.sched.HoldItem(ctx, n)
+
+			if err == nil || errors.Is(err, item.ErrNotFound) != tc.notFound {
+				t.Errorf("HoldItem(%d) = %v, want an error (item.ErrNotFound: %t)", n, err, tc.notFound)
+			}
+			if f.sched.Paused(n) {
+				t.Errorf("Paused(%d) = true after the refusal", n)
+			}
+			if got := len(f.events(t)); got != events {
+				t.Errorf("the refusal appended %d events, want none", got-events)
+			}
+		})
+	}
+}

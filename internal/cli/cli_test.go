@@ -545,6 +545,68 @@ func TestItemNote_RefusesAWrongCommandLine(t *testing.T) {
 	}
 }
 
+func TestItemTakeOver_PrintsWhereToPushOrTheRefusal(t *testing.T) {
+	t.Parallel()
+	const answer = `{"item":{"number":7,"workspace":"demo","state":"implementing","markers":["paused","taken over"]},` +
+		`"git_url":"https://hub.example/git/acme/demo--i7.git","branch":"item-7","version":3}`
+	tests := []struct {
+		name           string
+		args           []string
+		status         int
+		body           string
+		code           int
+		stdout, stderr string
+	}{
+		{"the take-over", []string{"item", "take-over", "7"}, 200, answer, 0,
+			"item 7 taken over\ngit https://hub.example/git/acme/demo--i7.git\nbranch item-7\n", ""},
+		{"the take-over with --json", []string{"item", "take-over", "7", "--json"}, 200, answer, 0, answer, ""},
+		{"an item with no change yet", []string{"item", "take-over", "7"}, 409,
+			`{"error_type":"conflict","message":"item 7 has no change yet"}`, 1, "", "item 7 has no change yet\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			d := newFakeDaemon(t, tt.status, tt.body)
+
+			code, stdout, stderr := newClient(t).run(append(tt.args, "--addr", d.addr())...)
+
+			if code != tt.code || stdout != tt.stdout || stderr != tt.stderr {
+				t.Errorf("exit code, stdout, stderr = %d, %q, %q; want %d, %q, %q", code, stdout, stderr, tt.code, tt.stdout, tt.stderr)
+			}
+			if got := d.seen(); len(got) != 1 || got[0].method != http.MethodPost || got[0].path != "/api/v1/items/7/take-over" {
+				t.Errorf("the daemon saw %+v, want one POST /api/v1/items/7/take-over", got)
+			}
+		})
+	}
+}
+
+func TestItemTakeOver_RefusesAWrongCommandLine(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"no argument", []string{"item", "take-over"}},
+		{"a number that is not one", []string{"item", "take-over", "x"}},
+		{"a second argument", []string{"item", "take-over", "7", "8"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			d := newFakeDaemon(t, 200, `{}`)
+
+			code, stdout, stderr := newClient(t).run(append(tt.args, "--addr", d.addr())...)
+
+			if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: nightshift item take-over") {
+				t.Errorf("exit code, stdout, stderr = %d, %q, %q; want 2, nothing and the usage of item take-over", code, stdout, stderr)
+			}
+			if got := d.seen(); len(got) != 0 {
+				t.Errorf("the daemon saw %v, want no request", got)
+			}
+		})
+	}
+}
+
 func TestPauseAndResume_PrintTheirLineOrTheRefusal(t *testing.T) {
 	t.Parallel()
 	const (

@@ -38,6 +38,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
+	"github.com/agent-fox-dev/nightshift/internal/takeover"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
@@ -202,6 +203,7 @@ func Run(args []string, env Env) int {
 	d.removeStrayClones(context.Background())
 	d.recoverSessions(context.Background())
 	d.recoverTips(context.Background())
+	d.recoverTakeOvers(context.Background())
 	d.startInbox()
 	d.startHubWatch()
 	d.startImplementation()
@@ -362,6 +364,10 @@ func (d *Daemon) open() error {
 		return fmt.Errorf("publishing: %w", err)
 	}
 	d.wireNotes(st, log)
+	if err := d.wireTakeOver(st, log); err != nil {
+		st.Close()
+		return fmt.Errorf("takeover: %w", err)
+	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -521,6 +527,25 @@ func (d *Daemon) wireNotes(st *store.Store, log *event.Log) {
 	d.notes.Mount(d.api)
 }
 
+// wireTakeOver builds the service that hands an item to the person, over
+// the scheduler, whose pause flag holds a taken-over item, and the
+// services that plan, implement and land an item, and registers its
+// route, the marker of a taken-over item, after the landing's, and the
+// landing condition that keeps it from landing. It is there with or
+// without the steps: a take-over holds the item whatever runs its steps.
+func (d *Daemon) wireTakeOver(st *store.Store, log *event.Log) error {
+	d.takeover = takeover.New(takeover.Config{
+		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Changes: d.changes, Versions: d.impl, Hub: d.hub,
+		Holder: d.sched, Clock: d.clock(),
+	})
+	d.takeover.RegisterMarker()
+	if err := d.takeover.RegisterCondition(d.land); err != nil {
+		return err
+	}
+	d.takeover.Mount(d.api)
+	return nil
+}
+
 // startNotes runs the reader of the event log through which the notes
 // learn which session they reached, until the shutdown step "notes" stops
 // it, before the store closes. It reads from the newest event of the
@@ -574,6 +599,15 @@ func (d *Daemon) startInbox() { d.runUntilShutdown("inbox", d.inbox.Run) }
 func (d *Daemon) recoverSessions(ctx context.Context) {
 	if err := d.sessions.Recover(ctx); err != nil {
 		fmt.Fprintf(d.stderr, "sessions: %v\n", err)
+	}
+}
+
+// recoverTakeOvers holds, before the scheduler starts, the item of every
+// take-over a daemon that stopped before its hold left; a failure is
+// reported and the daemon goes on, since the next start tries again.
+func (d *Daemon) recoverTakeOvers(ctx context.Context) {
+	if err := d.takeover.Recover(ctx); err != nil {
+		fmt.Fprintf(d.stderr, "takeover: %v\n", err)
 	}
 }
 
@@ -743,6 +777,7 @@ type Daemon struct {
 	review     *review.Service
 	land       *land.Service
 	notes      *note.Service
+	takeover   *takeover.Service
 	health     *health.Service
 	publish    *publish.Service
 	notifier   *notify.Notifier
@@ -816,6 +851,9 @@ func (d *Daemon) Land() *land.Service { return d.land }
 
 // Notes is the service that keeps the notes a person gives an item.
 func (d *Daemon) Notes() *note.Service { return d.notes }
+
+// TakeOver is the service that hands an item to the person.
+func (d *Daemon) TakeOver() *takeover.Service { return d.takeover }
 
 // Notifier runs the notification command, which other packages call with
 // their events.
