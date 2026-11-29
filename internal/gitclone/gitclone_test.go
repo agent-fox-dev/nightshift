@@ -134,6 +134,37 @@ func TestSync_BringsAnExistingDirectoryToTheCommit(t *testing.T) {
 	}
 }
 
+// Every command of a Sync is a process started through the runner's
+// identity, which for the daemon is the session helper under sudo: what a
+// Sync costs is how many it starts.
+func TestSync_StartsFewCommands(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	repo := h.AddRepository(t, "acme", "demo")
+	worker, _ := h.GoodTokens()
+	runner, seen := recordingRunner()
+	opts := gitclone.Options{URL: repo.URL(), Token: worker, Dir: filepath.Join(t.TempDir(), "demo"), Commit: repo.Commits(t)[0], Runner: runner}
+
+	if err := gitclone.Sync(t.Context(), opts); err != nil {
+		t.Fatalf("Sync into no directory: %v", err)
+	}
+	fresh := seen()
+	if len(fresh) > 4 {
+		t.Errorf("a Sync into no directory started %d commands, want at most 4:\n%s", len(fresh), strings.Join(fresh, "\n"))
+	}
+
+	opts.Commit = repo.Head(t)
+	if err := gitclone.Sync(t.Context(), opts); err != nil {
+		t.Fatalf("Sync into the clone: %v", err)
+	}
+	if kept := seen()[len(fresh):]; len(kept) > 3 {
+		t.Errorf("a Sync into a clone started %d commands, want at most 3:\n%s", len(kept), strings.Join(kept, "\n"))
+	}
+	if head := git(t, opts.Dir, "rev-parse", "HEAD"); head != opts.Commit {
+		t.Errorf("HEAD is %s, want %s", head, opts.Commit)
+	}
+}
+
 func TestSync_FailsWithoutLeavingAHalfMadeClone(t *testing.T) {
 	t.Parallel()
 	const zeros = "0000000000000000000000000000000000000000"

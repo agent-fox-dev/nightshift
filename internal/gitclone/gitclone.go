@@ -13,14 +13,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/command"
 )
 
-// DefaultTimeout is how long one git command may run when Options names no
-// timeout.
+// DefaultTimeout is how long one command of a Sync may run when Options
+// names no timeout.
 const DefaultTimeout = 10 * time.Minute
 
 // tailLines is how much of a git command's output is kept: its last line
@@ -41,7 +42,7 @@ type Options struct {
 	Commit string
 	// Runner runs every git command.
 	Runner *command.Runner
-	// Timeout bounds each git command; zero is DefaultTimeout.
+	// Timeout bounds each command of a Sync; zero is DefaultTimeout.
 	Timeout time.Duration
 }
 
@@ -79,6 +80,18 @@ func Sync(ctx context.Context, opts Options) error {
 	return nil
 }
 
+// What the look at the directory exits with when it could not make the
+// directory, or could not reset the clone it found; git and the shell exit
+// with neither.
+const (
+	exitNotMade  = 71
+	exitNotReset = 72
+)
+
+// exitNoCommit is what the check-out exits with for a commit the clone
+// does not hold.
+const exitNoCommit = 66
+
 type syncer struct {
 	opts   Options
 	header string // the HTTP header that carries the token
@@ -88,14 +101,19 @@ type syncer struct {
 // clone of opts.URL, and reports whether it is empty. The directory is
 // looked at, made and removed through the runner, as the user git runs
 // as, who owns it and may be another than the daemon's.
+//
+// The look makes a missing directory and resets a clone itself: every
+// command of the runner is a process started as that user, and a Sync is
+// run for every fetch of every clone.
 func (s *syncer) prepare(ctx context.Context) (fresh bool, err error) {
 	dir, url := command.Quote(s.opts.Dir), command.Quote(s.opts.URL)
 	// Only a directory that is itself a clone, not one inside another,
 	// is fetched into.
-	probe := "if [ ! -e " + dir + " ]; then echo missing; " +
+	probe := "if [ ! -e " + dir + " ]; then mkdir -p -- " + dir + " || exit " + strconv.Itoa(exitNotMade) + "; echo empty; " +
 		"elif [ ! -d " + dir + " ]; then echo file; " +
 		"elif [ -z \"$(ls -A " + dir + ")\" ]; then echo empty; " +
-		"elif [ -d " + dir + "/.git ] && [ \"$(git -C " + dir + " remote get-url origin 2>/dev/null)\" = " + url + " ]; then echo clone; " +
+		"elif [ -d " + dir + "/.git ] && [ \"$(git -C " + dir + " remote get-url origin 2>/dev/null)\" = " + url + " ]; then " +
+		"{ " + s.resetLine() + "; } || exit " + strconv.Itoa(exitNotReset) + "; echo clone; " +
 		"else echo other; fi"
 	spec := s.spec(probe)
 	spec.Dir = "/"
@@ -110,13 +128,20 @@ func (s *syncer) prepare(ctx context.Context) (fresh bool, err error) {
 	if len(res.Tail) > 0 {
 		state = res.Tail[len(res.Tail)-1]
 	}
+	if state == "" {
+		state = fmt.Sprintf("exited %d", res.ExitCode)
+	}
+	switch res.ExitCode {
+	case exitNotMade:
+		return false, fmt.Errorf("gitclone: making %s: %s", s.opts.Dir, state)
+	case exitNotReset:
+		return false, fmt.Errorf("gitclone: resetting the clone's hooks and configuration: %s", state)
+	}
 	switch state {
-	case "missing":
-		return true, s.mkdir(ctx)
 	case "empty":
 		return true, nil
 	case "clone":
-		return false, s.reset(ctx)
+		return false, nil
 	case "other":
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -138,82 +163,57 @@ func (s *syncer) mkdir(ctx context.Context) error {
 	return nil
 }
 
-// reset gives a kept clone back the configuration a fresh one has and no
-// hooks. A command that ran in the clone (a health command) may have
-// written into its .git: a hook, a filter, a proxy or a URL rewrite there
-// would run with, or send away, the credential the next git command
-// carries.
-func (s *syncer) reset(ctx context.Context) error {
+// resetLine is the shell line that gives a kept clone back the
+// configuration a fresh one has and no hooks. A command that ran in the
+// clone (a health command) may have written into its .git: a hook, a
+// filter, a proxy or a URL rewrite there would run with, or send away,
+// the credential the next git command carries.
+func (s *syncer) resetLine() string {
 	gitDir := filepath.Join(s.opts.Dir, ".git")
 	config := "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n" +
 		"[remote \"origin\"]\n\turl = " + s.opts.URL + "\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
-	line := "rm -rf -- " + command.Quote(filepath.Join(gitDir, "hooks")) +
+	return "rm -rf -- " + command.Quote(filepath.Join(gitDir, "hooks")) +
 		" && printf '%s' " + command.Quote(config) + " > " + command.Quote(filepath.Join(gitDir, "config"))
-	res, err := s.opts.Runner.Run(ctx, command.Spec{Dir: "/", Line: line, Timeout: s.opts.Timeout, TailLines: tailLines})
-	if err == nil && (res.TimedOut || res.ExitCode != 0) {
-		err = fmt.Errorf("exited %d", res.ExitCode)
-		if len(res.Tail) > 0 {
-			err = errors.New(res.Tail[len(res.Tail)-1])
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("gitclone: resetting the clone's hooks and configuration: %w", err)
-	}
-	return nil
 }
 
 // bring fetches into the clone, making one first in an empty directory,
-// and checks the commit out.
+// and checks the commit out. What git does without the hub is one command
+// of the runner before the fetch and one after it, not one for each git
+// command: a failure is named after the first of them, and git's last
+// line says which it was.
 func (s *syncer) bring(ctx context.Context, fresh bool) error {
 	steps := []string{}
 	if fresh {
 		// No template: nothing of the machine's git templates, hooks
 		// among them, comes into the clone.
-		steps = append(steps, "git init -q --template=", "git remote add origin "+command.Quote(s.opts.URL))
+		steps = append(steps, "git init -q --template= && git remote add origin "+command.Quote(s.opts.URL))
 	}
 	steps = append(steps, "git fetch -q --prune --tags origin")
-	for _, line := range steps {
-		if err := s.git(ctx, line); err != nil {
-			return err
-		}
-	}
 	commit := command.Quote(s.opts.Commit + "^{commit}")
-	res, err := s.opts.Runner.Run(ctx, s.spec("git cat-file -e "+commit))
-	if err != nil {
-		return fmt.Errorf("gitclone: git cat-file: %w", err)
-	}
-	if res.TimedOut || res.ExitCode != 0 {
-		return fmt.Errorf("gitclone: commit %s not found", s.opts.Commit)
-	}
-	for _, line := range []string{
-		"git checkout -q -f --detach " + commit,
-		"git reset -q --hard",
-		"git clean -q -ffdx",
-	} {
-		if err := s.git(ctx, line); err != nil {
-			return err
+	steps = append(steps, "git cat-file -e "+commit+" || exit "+strconv.Itoa(exitNoCommit)+
+		"; git checkout -q -f --detach "+commit+" && git reset -q --hard && git clean -q -ffdx")
+	for i, line := range steps {
+		name := strings.Join(strings.Fields(line)[:2], " ")
+		checkout := i == len(steps)-1
+		if checkout {
+			name = "git checkout"
 		}
-	}
-	return nil
-}
-
-// git runs one git command line in the clone and turns its failure into an
-// error holding git's last line of output.
-func (s *syncer) git(ctx context.Context, line string) error {
-	name := strings.Join(strings.Fields(line)[:2], " ")
-	res, err := s.opts.Runner.Run(ctx, s.spec(line))
-	if err != nil {
-		return fmt.Errorf("gitclone: %s: %w", name, err)
-	}
-	last := ""
-	if len(res.Tail) > 0 {
-		last = ": " + res.Tail[len(res.Tail)-1]
-	}
-	if res.TimedOut {
-		return fmt.Errorf("gitclone: %s timed out after %v%s", name, s.opts.Timeout, last)
-	}
-	if res.ExitCode != 0 {
-		return fmt.Errorf("gitclone: %s exited %d%s", name, res.ExitCode, last)
+		res, err := s.opts.Runner.Run(ctx, s.spec(line))
+		if err != nil {
+			return fmt.Errorf("gitclone: %s: %w", name, err)
+		}
+		last := ""
+		if len(res.Tail) > 0 {
+			last = ": " + res.Tail[len(res.Tail)-1]
+		}
+		switch {
+		case res.TimedOut:
+			return fmt.Errorf("gitclone: %s timed out after %v%s", name, s.opts.Timeout, last)
+		case checkout && res.ExitCode == exitNoCommit:
+			return fmt.Errorf("gitclone: commit %s not found", s.opts.Commit)
+		case res.ExitCode != 0:
+			return fmt.Errorf("gitclone: %s exited %d%s", name, res.ExitCode, last)
+		}
 	}
 	return nil
 }
