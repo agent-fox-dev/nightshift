@@ -339,7 +339,8 @@ type shownItem struct {
 		Kind     string `json:"kind"`
 		Question string `json:"question"`
 	} `json:"waiting_on"`
-	Markers []string `json:"markers"`
+	WaitsFor *string  `json:"waits_for"`
+	Markers  []string `json:"markers"`
 }
 
 // markers is " [<marker>, …]", or nothing for an item without markers.
@@ -416,6 +417,9 @@ func setupItemShow(*flag.FlagSet) func(*Call, []string) int {
 			fmt.Fprintf(c.Stdout, "waiting on: %s decision %d: %s\n", w.Kind, w.ID, w.Question)
 		} else {
 			fmt.Fprintln(c.Stdout, "waiting on: nothing")
+		}
+		if it.WaitsFor != nil {
+			fmt.Fprintf(c.Stdout, "waits for: %s\n", *it.WaitsFor)
 		}
 		switch src := it.Source; src.Type {
 		case "issue":

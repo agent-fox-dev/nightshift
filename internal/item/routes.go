@@ -52,6 +52,7 @@ type itemObject struct {
 	Children     []int64        `json:"children"`
 	Thread       string         `json:"thread"`
 	WaitingOn    *waitingObject `json:"waiting_on"`
+	WaitsFor     *string        `json:"waits_for"`
 	Markers      []string       `json:"markers"`
 }
 
@@ -74,6 +75,9 @@ func object(it Item, full bool) itemObject {
 	}
 	if w := it.WaitingOn; w != nil {
 		obj.WaitingOn = &waitingObject{ID: w.ID, Kind: w.Kind, Question: w.Question}
+	}
+	if it.WaitsFor != "" {
+		obj.WaitsFor = &it.WaitsFor
 	}
 	return obj
 }

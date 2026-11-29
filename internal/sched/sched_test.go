@@ -243,6 +243,12 @@ func TestRunSession_HoldsAnItemItsGuardRefuses(t *testing.T) {
 			if got := f.sched.Waiting(b.Number); got != tc.want {
 				t.Errorf("Waiting(B) = %q, want %q", got, tc.want)
 			}
+			if got := f.get(t, b.Number).WaitsFor; got != tc.want {
+				t.Errorf("item B waits for %q, want %q", got, tc.want)
+			}
+			if got := f.get(t, c.Number).WaitsFor; got != "" {
+				t.Errorf("item C, whose session runs, waits for %q, want nothing", got)
+			}
 			if got := asked.get(b.Number); got != 3 {
 				t.Errorf("the guard was asked %d times about B in three passes, want 3", got)
 			}

@@ -363,7 +363,10 @@ source: issue #7 https://…
 thread: /api/v1/threads/31
 ```
 
-`waiting on: nothing` when the item waits on no decision. The source line is
+`waiting on: nothing` when the item waits on no decision. A line `waits for:
+<reason>` follows it while the item's next session is held back, with the
+item's `waits_for` (`waits for: package 03 on main`, `waits for: the daily
+limit`). The source line is
 `source: text`, `source: issue #<n> <url>`, `source: package
 <spec_id>_<spec_name>` or `source: item <n>`; `parent: item <n>` and
 `children: item <n>, …` follow it where there are any.

@@ -144,8 +144,9 @@ the code is not read as drift from the package.
 - The reviewer's prompt differs from the hub's diff where the diff holds
   one of the two placeholders; an escape in the session service's prompt
   expansion would remove the difference.
-- `nightshift item show` does not name what a `ready` item waits for: the
-  guard's reason is in `sched.Scheduler.Waiting`, which no route reads yet.
+- `nightshift item show` names what a `ready` item waits for: the guard's
+  reason is in `sched.Scheduler.Waiting`, which the item service reads for
+  the item object's `waits_for` (`item.Service.RegisterWaits`).
 - Tests: `TestGate_PassesAVersionOnACloneAtItsHead`,
   `TestGate_SendsAFailedVersionBackAndCountsTheFailuresInARow`,
   `TestGate_ReadsTheOverlapsOfAVersionAtALaterStepWhenTheHubFailedAfterItsGate`,

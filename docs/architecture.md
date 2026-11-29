@@ -202,7 +202,8 @@ it is taken in the next pass, which the session's end wakes. As a request
 takes its place, the pause and the abandon of its item are looked at
 again. Waiting requests start in the order repairs, `implementing` or
 `reviewing` items, `ready` items by the time they became ready, then the
-rest by creation. `Waiting(item)` gives the reason.
+rest by creation. `Waiting(item)` gives the reason, which the item service
+reads for the item object's `waits_for` (`item.Service.RegisterWaits`).
 
 An item's abandon ends its step and its sessions and fails its waiting
 requests with `sched.ErrNotStarted` before the session service removes its
