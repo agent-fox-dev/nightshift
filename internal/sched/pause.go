@@ -100,6 +100,14 @@ func (s *Scheduler) held(it item.Item) bool {
 // its workspace's: no step of it is called and no session of it starts,
 // of any class, until both are cleared.
 func (s *Scheduler) Paused(n int64) bool {
+	// The item is read for its workspace only while a workspace is
+	// paused: a read works out all of the item's markers.
+	s.mu.Lock()
+	own, workspaces := s.pausedItems[n], len(s.pausedWorkspaces) > 0
+	s.mu.Unlock()
+	if own || !workspaces {
+		return own
+	}
 	it, err := s.c.Items.Get(context.Background(), n)
 	if err != nil {
 		it = item.Item{Number: n}

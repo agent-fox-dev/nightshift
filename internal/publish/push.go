@@ -122,8 +122,7 @@ func (s *Service) mayPush(ctx context.Context, slug string) (bool, error) {
 	if err != nil || ws.State != workspace.Green {
 		return false, err
 	}
-	verifying, err := s.cfg.Items.List(ctx, item.Filter{Workspace: slug, State: item.StateVerifying})
-	if err != nil || len(verifying) > 0 {
+	if verifying, err := s.holds(ctx, slug, item.StateVerifying); err != nil || verifying {
 		return false, err
 	}
 	if pending, err := s.cfg.Health.TipPending(ctx, slug); err != nil || pending {
@@ -137,6 +136,13 @@ func (s *Service) mayPush(ctx context.Context, slug string) (bool, error) {
 		return false, err
 	}
 	return !s.cfg.Now().Before(row.pushNext), nil
+}
+
+// holds reports whether an item of the workspace slug is in state, which
+// is not done or abandoned.
+func (s *Service) holds(ctx context.Context, slug, state string) (bool, error) {
+	counts, err := s.cfg.Items.OpenCounts(ctx, slug)
+	return counts[state] > 0, err
 }
 
 // verifiedHead reads the workspace slug from the hub, the last read before
@@ -155,8 +161,7 @@ func (s *Service) verifiedHead(ctx context.Context, slug string) (string, bool, 
 	if ok, err := s.cfg.Health.Verified(ctx, slug, w.HeadSHA); err != nil || ok {
 		return w.DefaultBranch, ok, err
 	}
-	landing, err := s.cfg.Items.List(ctx, item.Filter{Workspace: slug, State: item.StateLanding})
-	if err != nil || len(landing) > 0 {
+	if landing, err := s.holds(ctx, slug, item.StateLanding); err != nil || landing {
 		return w.DefaultBranch, false, err
 	}
 	if err := s.cfg.Health.VerifyTip(ctx, slug, w.HeadSHA); err != nil && !errors.Is(err, health.ErrUnhealthy) {
@@ -330,11 +335,11 @@ func (s *Service) PushTip(ctx context.Context, slug string) (bool, error) {
 	if !s.cfg.Hub.Available(hub.Worker) {
 		return false, errors.New("hub unavailable")
 	}
-	verifying, err := s.cfg.Items.List(ctx, item.Filter{Workspace: slug, State: item.StateVerifying})
+	verifying, err := s.holds(ctx, slug, item.StateVerifying)
 	if err != nil {
 		return false, err
 	}
-	if len(verifying) > 0 {
+	if verifying {
 		return false, errors.New("item verifying")
 	}
 	w, err := s.cfg.Hub.Workspace(ctx, slug)

@@ -186,6 +186,8 @@ type Filter struct {
 	Workspace string
 	// State, when not empty, keeps the items in that state.
 	State string
+	// Open keeps the items that are not done or abandoned.
+	Open bool
 }
 
 // Service is the work items kept in a store. Its methods are safe for
@@ -576,6 +578,9 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Item, error) {
 			return nil, invalid("state must be one of %s, not %q", strings.Join(states, ", "), f.State)
 		}
 		where, args = append(where, "state = ?"), append(args, f.State)
+	}
+	if f.Open {
+		where, args = append(where, "state NOT IN (?, ?)"), append(args, StateDone, StateAbandoned)
 	}
 	if f.Workspace != "" {
 		if _, err := s.ws.Get(ctx, f.Workspace); errors.Is(err, workspace.ErrNotFound) {

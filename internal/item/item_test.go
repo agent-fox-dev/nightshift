@@ -506,3 +506,19 @@ func TestHooks_RunToTheEndWhenTheCallerGoesAway(t *testing.T) {
 		}
 	})
 }
+
+func TestList_LeavesOutTheEndedItemsWhenAskedForTheOpenOnes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	open := f.in(t, "ready")
+	f.in(t, "done")
+	f.in(t, "abandoned")
+
+	got, err := f.items.List(context.Background(), item.Filter{Open: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Number != open.Number {
+		t.Errorf("List of the open items = %+v, want item %d alone", got, open.Number)
+	}
+}
