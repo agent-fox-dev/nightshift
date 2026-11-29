@@ -599,7 +599,6 @@ func (f *fixture) open(t *testing.T) {
 		Store: st, Log: log, Hub: f.client, Items: f.items, Inbox: f.inbox, Changes: f.changes,
 		Plans: f.plans, Sessions: f.sessions, Clock: f.clock.Now, Logger: f.logs,
 		Runner: f.runner, SessionsDir: f.dir, GateTimeout: 30 * time.Minute,
-		ReadFile: func(_ context.Context, path string) ([]byte, error) { return os.ReadFile(path) },
 	})
 	// The scheduler's decision of two failures in a row is a real one of
 	// the item's thread, which nothing carries out.

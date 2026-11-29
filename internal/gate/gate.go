@@ -32,10 +32,8 @@ type Options struct {
 	// Timeout is how long each command of the gate may run.
 	Timeout time.Duration
 	// StateDir is a directory of the runner's user, under which the
-	// directory of speca's state and the file of its output are made.
+	// directory of speca's state is made.
 	StateDir string
-	// ReadFile reads a file the runner's user wrote.
-	ReadFile func(ctx context.Context, path string) ([]byte, error)
 }
 
 // Verdict is how a gate ended.
@@ -49,12 +47,14 @@ type Verdict struct {
 	Tail string
 }
 
-// The names, under Options.StateDir, of the directory of speca's state
-// for a run and of the file its output is written to.
-const (
-	stateName  = "gate-state"
-	outputName = "gate-output.json"
-)
+// stateName is the name, under Options.StateDir, of the directory of
+// speca's state for a run.
+const stateName = "gate-state"
+
+// outputBytes is how much of what speca prints is read: its answer with
+// the tails of every command is far smaller, and an answer that is cut is
+// none.
+const outputBytes = 1 << 20
 
 // tailLines is how many of the last lines speca writes to its standard
 // error are kept, for a speca that did not answer.
@@ -91,25 +91,22 @@ type envelope struct {
 // its state directory and answers a later gate of the same tree from it;
 // a state directory the session user can write would make a pass the
 // session's word, so each run gets an empty one of its own, made before
-// it and removed after it by the runner (ADR 04). speca's answer is
-// written to a file beside it, read with o.ReadFile and removed too.
+// it and removed after it by the runner (ADR 04). speca's answer is read
+// from its standard output through a pipe, never from a file: the
+// package's linter and tests run as the same user in the same run and
+// could replace a file with a pass of their own (ADR 08).
 //
 // Everything but speca's verdict pass is a verdict that did not pass:
 // fail and not_run, a speca that exits with another code than 0 or is
-// not found, output without a verdict, and a run that is still going
+// not found, output that is not one answer with a verdict, and a run that
+// is still going
 // after twice the timeout and a minute. The error is ctx's, when it ended
 // the run, and no other.
 func Run(ctx context.Context, o Options) (Verdict, error) {
 	state := filepath.Join(o.StateDir, stateName)
-	output := filepath.Join(o.StateDir, outputName)
 	// What an earlier run left is removed with the state directory: the
 	// directory speca is given is empty.
-	clean := func(ctx context.Context) error {
-		if err := o.Runner.RemoveAll(ctx, state); err != nil {
-			return err
-		}
-		return o.Runner.RemoveAll(ctx, output)
-	}
+	clean := func(ctx context.Context) error { return o.Runner.RemoveAll(ctx, state) }
 	defer func() {
 		// Removed also when ctx ended the run.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
@@ -132,11 +129,12 @@ func Run(ctx context.Context, o Options) (Verdict, error) {
 		pkg = "./" + pkg
 	}
 	res, err := o.Runner.Run(ctx, command.Spec{
-		Dir:       o.Dir,
-		Line:      "speca " + command.Quote(pkg) + " --gate full --timeout " + o.Timeout.String() + " > " + command.Quote(output),
-		Timeout:   2*o.Timeout + margin,
-		TailLines: tailLines,
-		Env:       []string{"XDG_STATE_HOME=" + state},
+		Dir:         o.Dir,
+		Line:        "speca " + command.Quote(pkg) + " --gate full --timeout " + o.Timeout.String(),
+		Timeout:     2*o.Timeout + margin,
+		TailLines:   tailLines,
+		StdoutBytes: outputBytes,
+		Env:         []string{"XDG_STATE_HOME=" + state},
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -151,12 +149,10 @@ func Run(ctx context.Context, o Options) (Verdict, error) {
 	case res.ExitCode != 0:
 		return failed(fmt.Sprintf("%sspeca exited %d", notRun, res.ExitCode), said), nil
 	}
-	data, err := o.ReadFile(ctx, output)
-	if ctx.Err() != nil {
-		return Verdict{}, ctx.Err()
-	}
+	// speca prints one JSON object. Anything beside it was not printed by
+	// the speca that was started, so it is no answer at all.
 	var env envelope
-	if err != nil || json.Unmarshal(data, &env) != nil || env.Result.Gate.Verdict == "" {
+	if res.StdoutCut || json.Unmarshal(res.Stdout, &env) != nil || env.Result.Gate.Verdict == "" {
 		return failed(notRun+"no verdict in speca's output", said), nil
 	}
 	if env.Result.Gate.Verdict == "pass" {

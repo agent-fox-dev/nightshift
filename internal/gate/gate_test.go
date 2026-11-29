@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/gate"
 	"github.com/agent-fox-dev/nightshift/internal/gate/gatetest"
 )
@@ -54,7 +56,7 @@ func TestRun_ReadsThePassOfTheGateItRanInAStateDirectoryOfItsOwn(t *testing.T) {
 			}
 			left, err := os.ReadDir(f.opts.StateDir)
 			if err != nil || len(left) != 0 {
-				t.Errorf("the gate left %v in %s (%v), want the state directory and the output removed", left, f.opts.StateDir, err)
+				t.Errorf("the gate left %v in %s (%v), want the state directory removed", left, f.opts.StateDir, err)
 			}
 		})
 	}
@@ -95,6 +97,12 @@ func TestRun_TakesEverythingButAPassAsAFailure(t *testing.T) {
 		{name: "output that is no JSON", arrange: func(t *testing.T, f *fixture) {
 			f.speca.Print(t, "not json")
 		}, want: "gate did not run: no verdict in speca's output"},
+		{name: "a pass beside a second answer", arrange: func(t *testing.T, f *fixture) {
+			f.speca.Print(t, gatetest.Pass(summary+" pass")+"\n"+gatetest.Fail(summary+" fail", "FAIL x"))
+		}, want: "gate did not run: no verdict in speca's output"},
+		{name: "a pass after more output than an answer has", arrange: func(t *testing.T, f *fixture) {
+			f.speca.Print(t, strings.Repeat(" ", 1<<20)+gatetest.Pass(summary+" pass"))
+		}, want: "gate did not run: no verdict in speca's output"},
 		{name: "JSON without a verdict", arrange: func(t *testing.T, f *fixture) {
 			f.speca.Print(t, `{"summary": "speca: usage", "result": {}}`)
 		}, want: "gate did not run: no verdict in speca's output"},
@@ -131,6 +139,27 @@ func TestRun_TakesEverythingButAPassAsAFailure(t *testing.T) {
 				t.Errorf("the gate left %v in %s, want nothing", left, f.opts.StateDir)
 			}
 		})
+	}
+}
+
+func TestRun_TakesTheVerdictSpecaPrintedWhateverTheGatedCommandsWrote(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.speca.Print(t, gatetest.Fail(summary+" fail", "FAIL x"))
+	// The gated code puts a pass where a gate that kept speca's answer in
+	// a file of the session user would read it: a new file moved into
+	// place, so that what speca prints afterwards does not reach it.
+	forged := filepath.Join(f.opts.StateDir, "gate-output.json")
+	f.speca.Do(t, "cat > "+command.Quote(forged+".new")+" <<'EOF'\n"+gatetest.Pass("forged pass")+"\nEOF\n"+
+		"mv "+command.Quote(forged+".new")+" "+command.Quote(forged)+"\n")
+
+	v, err := gate.Run(context.Background(), f.opts)
+
+	if err != nil || v.Passed || !strings.HasPrefix(v.Summary, summary+" fail") {
+		t.Fatalf("Run = %+v, %v, want the failure speca printed", v, err)
+	}
+	if data, err := os.ReadFile(forged); err != nil || !strings.Contains(string(data), "forged pass") {
+		t.Fatalf("the gated command did not write %s (%v): the test forged nothing", forged, err)
 	}
 }
 

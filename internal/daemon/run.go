@@ -378,12 +378,12 @@ func (d *Daemon) wirePlanning(st *store.Store, log *event.Log) error {
 // gates every version of its change, over the services that plan one, and
 // the one that has every gated version reviewed, and registers their
 // steps and the start guard with the scheduler. The gate runs as the
-// session user, through the daemon's runner, and its output is read as
-// that user.
+// session user, through the daemon's runner, which reads its answer from
+// its standard output.
 func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) error {
 	d.impl = impl.New(impl.Config{
 		Store: st, Log: log, Hub: d.hub, Items: d.items, Inbox: d.inbox, Changes: d.changes, Plans: d.plans,
-		Sessions: d.sched, Runner: d.runner, ReadFile: d.users.ReadFile, SessionsDir: d.cfg.Sessions.Dir,
+		Sessions: d.sched, Runner: d.runner, SessionsDir: d.cfg.Sessions.Dir,
 		GateTimeout: d.cfg.Gate.Timeout, Clock: d.clock(), Logger: d.stderr,
 	})
 	// The blocked decision and its handlers are there with or without the

@@ -1,7 +1,6 @@
 package gate_test
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,7 +36,6 @@ func newFixture(t *testing.T) *fixture {
 	return &fixture{speca: speca, opts: gate.Options{
 		Runner: speca.Runner(t), Dir: t.TempDir(), Package: ".specs/12_greeting", Timeout: 30 * time.Minute,
 		StateDir: filepath.Join(t.TempDir(), "items", "12"),
-		ReadFile: func(_ context.Context, path string) ([]byte, error) { return os.ReadFile(path) },
 	}}
 }
 

@@ -19,8 +19,9 @@ import (
 
 // script is the fake speca. It notes its arguments, its working directory
 // with the commit checked out there, and the state directory it was given
-// with whether that is an empty directory, then sleeps, prints and exits
-// as the files beside it say.
+// with whether that is an empty directory, then sleeps, runs the commands
+// it was given as a gate runs a package's own, prints and exits as the
+// files beside it say.
 const script = `#!/bin/sh
 here=${0%/*}
 mkdir -p "$here/runs"
@@ -33,6 +34,7 @@ printf '%s' "${XDG_STATE_HOME-}" > "$run/state"
 if [ -d "${XDG_STATE_HOME-}" ] && [ -z "$(ls -A "$XDG_STATE_HOME")" ]; then : > "$run/state-empty"; fi
 git rev-parse HEAD > "$run/head" 2>/dev/null
 if [ -f "$here/sleep" ]; then sleep "$(cat "$here/sleep")"; fi
+if [ -f "$here/do" ]; then sh "$here/do" > /dev/null 2>&1; fi
 out="$here/output.$n"
 if [ ! -f "$out" ]; then out="$here/output.last"; fi
 if [ -f "$out" ]; then cat "$out"; fi
@@ -115,6 +117,14 @@ func (s *Speca) Print(t testing.TB, outputs ...string) {
 func (s *Speca) Exit(t testing.TB, code int) {
 	t.Helper()
 	s.write(t, "exit", strconv.Itoa(code))
+}
+
+// Do makes every run run the shell commands in script before it prints,
+// as speca runs the linter and the tests of the package it gates: as its
+// user, with its variables, and with their output kept from its own.
+func (s *Speca) Do(t testing.TB, script string) {
+	t.Helper()
+	s.write(t, "do", script)
 }
 
 // Sleep makes every run wait for seconds before it prints.

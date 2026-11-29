@@ -42,6 +42,12 @@ type Spec struct {
 	// with an identity, the command's only variables beside PWD and those
 	// the identity gives it.
 	Env []string
+	// StdoutBytes, when greater than zero, keeps standard output apart
+	// from standard error: the Result's Stdout holds its first StdoutBytes
+	// bytes, and its Tail standard error alone. The caller then reads what
+	// the command itself printed from a pipe only the command's processes
+	// hold, not from a file they could replace.
+	StdoutBytes int
 }
 
 // Result is how a command that ran ended.
@@ -53,8 +59,12 @@ type Result struct {
 	TimedOut bool
 	// Tail is the last lines of standard output and standard error
 	// together, in the order written, without line ends, each cut at
-	// MaxLineBytes.
+	// MaxLineBytes; of standard error alone with Spec.StdoutBytes.
 	Tail []string
+	// Stdout is the start of standard output, with Spec.StdoutBytes, and
+	// StdoutCut reports that the command wrote more than was kept.
+	Stdout    []byte
+	StdoutCut bool
 }
 
 // Identity prepares a command to run as another operating-system user, for
@@ -142,9 +152,22 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
 		return Result{}, fmt.Errorf("command: %w", err)
 	}
 	cmd.Stdout, cmd.Stderr = pw, pw
+	// Standard output that is kept has a pipe of its own.
+	var outR, outW *os.File
+	if spec.StdoutBytes > 0 {
+		if outR, outW, err = os.Pipe(); err != nil {
+			pr.Close()
+			pw.Close()
+			return Result{}, fmt.Errorf("command: %w", err)
+		}
+		cmd.Stdout = outW
+	}
 	if err := cmd.Start(); err != nil {
-		pr.Close()
-		pw.Close()
+		for _, f := range []*os.File{pr, pw, outR, outW} {
+			if f != nil {
+				f.Close()
+			}
+		}
 		return Result{}, fmt.Errorf("command: cannot start sh: %w", err)
 	}
 	// The command holds the write end now; with the parent's closed, the
@@ -152,11 +175,25 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
 	// closed its own.
 	pw.Close()
 	tail := newRing(spec.TailLines)
+	var stdout []byte
+	var stdoutCut bool
 	read := make(chan struct{})
 	go func() {
 		defer close(read)
+		kept := make(chan struct{})
+		go func() {
+			defer close(kept)
+			if outR != nil {
+				stdout, stdoutCut = readStart(outR, spec.StdoutBytes)
+			}
+		}()
 		readLines(pr, tail)
+		<-kept
 	}()
+	if outW != nil {
+		outW.Close()
+		defer outR.Close()
+	}
 	// The shell is reaped only once its group has been signalled: until
 	// then its process id, which is the group's, can name no other group.
 	exited := make(chan error, 1)
@@ -186,6 +223,9 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
 	case <-time.After(waitDelay):
 		// A process that left the group still holds the pipe; stop reading.
 		pr.Close()
+		if outR != nil {
+			outR.Close()
+		}
 		<-read
 	}
 	pr.Close()
@@ -193,7 +233,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
 	if awaitErr != nil {
 		return Result{}, fmt.Errorf("command: cannot wait for sh: %w", awaitErr)
 	}
-	res := Result{TimedOut: timedOut, Tail: tail.lines()}
+	res := Result{TimedOut: timedOut, Tail: tail.lines(), Stdout: stdout, StdoutCut: stdoutCut}
 	if ctxErr != nil {
 		return res, ctxErr
 	}
@@ -286,6 +326,15 @@ func readLines(r io.Reader, tail *ring) {
 			return
 		}
 	}
+}
+
+// readStart reads r to its end and returns its first n bytes, and whether
+// there were more: the rest is read and dropped, so that memory stays
+// bounded and the command does not block on a full pipe.
+func readStart(r io.Reader, n int) (start []byte, cut bool) {
+	start, _ = io.ReadAll(io.LimitReader(r, int64(n)))
+	rest, _ := io.Copy(io.Discard, r)
+	return start, rest > 0
 }
 
 // ring keeps the last size lines added to it. It grows as lines come, so

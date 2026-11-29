@@ -66,10 +66,8 @@ type Config struct {
 	Plans   Plans
 	// Sessions runs the sessions the steps ask for.
 	Sessions Scheduler
-	// Runner runs git and the gate as the session user, and ReadFile reads
-	// a file that user wrote.
-	Runner   *command.Runner
-	ReadFile func(ctx context.Context, path string) ([]byte, error)
+	// Runner runs git and the gate as the session user.
+	Runner *command.Runner
 	// SessionsDir is the directory of the session user's files; the clone
 	// an item's gate runs in is items/<N>/gate under it.
 	SessionsDir string
@@ -94,7 +92,6 @@ type Service struct {
 	plans    Plans
 	sessions Scheduler
 	runner   *command.Runner
-	readFile func(ctx context.Context, path string) ([]byte, error)
 	dir      string
 	timeout  time.Duration
 	clock    func() time.Time
@@ -155,7 +152,7 @@ func New(c Config) *Service {
 	s := &Service{
 		db: c.Store.DB(), log: c.Log, hub: c.Hub, items: c.Items, inbox: c.Inbox, changes: c.Changes,
 		plans: c.Plans, sessions: c.Sessions, clock: c.Clock, logger: c.Logger,
-		runner: c.Runner, readFile: c.ReadFile, dir: c.SessionsDir, timeout: c.GateTimeout,
+		runner: c.Runner, dir: c.SessionsDir, timeout: c.GateTimeout,
 		cursor: c.Log.Newest(), branches: map[string]*branchState{},
 		handlers: map[answerKey]inbox.Handler{}, followers: map[string]Follower{}, carries: map[int64]*sync.Mutex{},
 		restores: map[int64]*sync.Mutex{},

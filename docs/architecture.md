@@ -535,9 +535,11 @@ version's head with `gitclone.Sync` and a token minted for that fetch
 --timeout <gate.timeout>` there with `sh -c` through the daemon's
 `command.Runner`, so as the session user, with `XDG_STATE_HOME` naming an
 empty directory made for the run, so that no pass recorded by a session is
-reused; the JSON goes to a file read through the session user's file read.
-Everything but the verdict `pass` is a failure: `fail`, `not_run`, an exit
-code other than 0, output without a verdict, and a run past twice the
+reused. The verdict is read from `speca`'s standard output through a pipe,
+never from a file, which the gated linter and tests could replace
+(ADR 08). Everything but the verdict `pass` is a failure: `fail`,
+`not_run`, an exit code other than 0, output that is not one JSON object
+with a verdict within 1 MiB, and a run past twice the
 timeout plus one minute. The verdict is stored with the version before
 anything is reported.
 
@@ -711,7 +713,7 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | a shutdown step | `(*daemon.Daemon).OnShutdown(name, fn)` |
 | an event | `(*event.Log).Append(ctx, type, data)`, on `Daemon.Log()`; a change and its events in one transaction with `(*event.Log).Tx(ctx, func(*event.Tx) error)` and `(*event.Tx).Append` |
 | whether work needing the hub may start | `(*hub.Client).Available(hub.Worker)`, on `Daemon.Hub()` |
-| run a command (the gate, a session's command) | `(*command.Runner).Run(ctx, command.Spec{Dir, Line, Timeout, TailLines, Env})`, on `Daemon.Runner()` |
+| run a command (the gate, a session's command) | `(*command.Runner).Run(ctx, command.Spec{Dir, Line, Timeout, TailLines, Env, StdoutBytes})`, on `Daemon.Runner()`; with `StdoutBytes` the result's `Stdout` is the start of standard output and its `Tail` standard error alone |
 | the operating-system user commands run as | `(*command.Runner).SetIdentity(command.Identity)`: called with each `*exec.Cmd` before it starts |
 | bring a clone of a hub repository to a commit | `gitclone.Sync(ctx, gitclone.Options{URL, Token, Dir, Commit, Runner})` |
 | the registered workspaces | `Daemon.Workspaces()`: `Get`, `List` (`workspace.ErrNotFound` for an unregistered slug) |
@@ -749,7 +751,7 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | restore an expired fork before using it | `(*impl.Service).RestoreFork(ctx, item)`: nothing for a fork the hub still has |
 | an answer that waits for a paused item's resume | `(*impl.Service).OnAnswer(kind, option, handler)`; a step of a further state calls `CarryOutKept(ctx, item)` first, for the answers a resume left |
 | the files of an item's last evaluated version outside its plan | `(*impl.Service).OutsidePlan(ctx, item)` |
-| run a package's gate | `gate.Run(ctx, gate.Options{Runner, Dir, Package, Timeout, StateDir, ReadFile})` gives a `gate.Verdict{Passed, Summary, Tail}`; the check names `gate.CheckName` (`nightshift-gate`) and `review.CheckName` (`nightshift-review`) |
+| run a package's gate | `gate.Run(ctx, gate.Options{Runner, Dir, Package, Timeout, StateDir})` gives a `gate.Verdict{Passed, Summary, Tail}`; the check names `gate.CheckName` (`nightshift-gate`) and `review.CheckName` (`nightshift-review`) |
 | the hub's changes, files and forks | `(*hub.Client).Change(ctx, slug, number, include...)`, `SetChangeState`, `ReportCheck`, `ChangeDiff`, `File`, `Tree`, `CreateRef`, `Commit`, `SetForkTTL` |
 | run a command as the session user | `Daemon.Runner()`: from this package on it runs every command through the helper |
 | tell the person | `(*notify.Notifier).Notify(notify.Event{…})`, on `Daemon.Notifier()`; it returns at once |

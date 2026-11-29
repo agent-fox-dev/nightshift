@@ -288,7 +288,6 @@ func newFixture(t *testing.T) *fixture {
 		Store: st, Log: log, Hub: f.client, Items: f.items, Inbox: f.inbox, Changes: f.changes,
 		Plans: keptPlans{}, Sessions: f.sessions, Runner: speca.Runner(t), SessionsDir: t.TempDir(),
 		GateTimeout: 30 * time.Minute,
-		ReadFile:    func(_ context.Context, path string) ([]byte, error) { return os.ReadFile(path) },
 	})
 	if err := f.impl.RegisterDecisions(); err != nil {
 		t.Fatalf("the implementation's RegisterDecisions: %v", err)
