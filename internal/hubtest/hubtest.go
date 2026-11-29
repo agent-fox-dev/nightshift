@@ -19,7 +19,8 @@
 // answers the push as a test scripts it,
 // holds each workspace's landing policy behind GET and PUT
 // /api/v1/workspaces/{slug}/policy, answers the forge reads of the issues
-// it is given with their comments paged, and keeps a log of every request
+// it is given with their comments paged, posts comments on them, once for
+// an Idempotency-Key, and closes them, and keeps a log of every request
 // it saw.
 package hubtest
 
@@ -99,6 +100,8 @@ type Request struct {
 	Body string
 	// Query is the request's query as sent, without the "?".
 	Query string
+	// IdempotencyKey is the request's Idempotency-Key header, or empty.
+	IdempotencyKey string
 }
 
 // Hub is a running fake hub.
@@ -227,6 +230,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteTree, h.getTree)
 	mux.HandleFunc(RouteCreateRef, h.createRef)
 	mux.HandleFunc(RouteCommit, h.createCommit)
+	mux.HandleFunc(RouteDiff, h.getDiff)
 	mux.HandleFunc(RouteSetWorkspace, h.setWorkspace)
 	mux.HandleFunc(RoutePush, h.pushBranch)
 	mux.HandleFunc("/git/", h.gitEndpoint)
@@ -237,6 +241,8 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteEvaluatePolicy, h.evaluatePolicy)
 	mux.HandleFunc("GET /api/v1/workspaces/{slug}/issues/{number}", h.getIssue)
 	mux.HandleFunc("GET /api/v1/workspaces/{slug}/issues/{number}/comments", h.getIssueComments)
+	mux.HandleFunc(RouteIssueComment, h.postIssueComment)
+	mux.HandleFunc(RouteIssueClose, h.closeIssue)
 	mux.HandleFunc("/api/v1/", h.unknownRoute)
 	srv := &http.Server{Handler: h.logged(mux)}
 	h.mu.Lock()
@@ -390,7 +396,8 @@ func (h *Hub) logged(next http.Handler) http.Handler {
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		h.mu.Lock()
-		h.requests = append(h.requests, Request{Method: r.Method, Path: r.URL.Path, Bearer: bearer, Basic: basic, Body: string(body), Query: r.URL.RawQuery})
+		h.requests = append(h.requests, Request{Method: r.Method, Path: r.URL.Path, Bearer: bearer, Basic: basic, Body: string(body), Query: r.URL.RawQuery,
+			IdempotencyKey: r.Header.Get("Idempotency-Key")})
 		idx := len(h.requests) - 1
 		h.mu.Unlock()
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), entryKey{}, idx)))

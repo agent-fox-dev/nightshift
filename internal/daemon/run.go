@@ -20,10 +20,12 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/api"
+	"github.com/agent-fox-dev/nightshift/internal/brief"
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/forge"
 	"github.com/agent-fox-dev/nightshift/internal/health"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
@@ -35,8 +37,10 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/publish"
 	"github.com/agent-fox-dev/nightshift/internal/review"
+	"github.com/agent-fox-dev/nightshift/internal/rule"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/takeover"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
@@ -93,6 +97,16 @@ type Env struct {
 	// PassInterval is how often the scheduler runs a pass when nothing
 	// woke one; zero means sched.DefaultInterval.
 	PassInterval time.Duration
+	// RuleInterval is how often the rules are passed over when nothing
+	// woke a pass; zero means rule.DefaultInterval.
+	RuleInterval time.Duration
+	// BriefInterval is how often the daily brief's runner looks whether
+	// the brief is due; zero means brief.DefaultInterval.
+	BriefInterval time.Duration
+	// ForgeInterval is how often the writes to the issues items were
+	// imported from are passed over when no move recorded one; zero means
+	// PassInterval.
+	ForgeInterval time.Duration
 	// Wire, when set, is called at each start once every package is wired,
 	// before the inbox carries out the answers a stopped daemon left and
 	// before the API serves, so that a test registers what a later package
@@ -216,6 +230,9 @@ func Run(args []string, env Env) int {
 	d.startForkPass()
 	d.startLandPass()
 	d.startSyncTries(context.Background())
+	d.startRules()
+	d.startBrief(context.Background())
+	d.startForge(context.Background())
 	d.stopSessionsAtShutdown()
 	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
@@ -300,9 +317,12 @@ func (d *Daemon) open() (err error) {
 	}
 	d.store, d.log, d.ln = st, log, ln
 	// A step that fails from here on leaves neither the store nor the
-	// listen address open.
+	// listen address open, nor the rules' subscription to the log.
 	defer func() {
 		if err != nil {
+			if d.rules != nil {
+				d.rules.Close()
+			}
 			ln.Close()
 			st.Close()
 		}
@@ -358,6 +378,7 @@ func (d *Daemon) open() (err error) {
 	if err := d.wireWork(st, log); err != nil {
 		return err
 	}
+	d.wireReports(st, log)
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -365,6 +386,34 @@ func (d *Daemon) open() (err error) {
 	d.sessions.ObserveUsage(d.sched.ObserveUsage)
 	d.workspaces.SetTokensUsed(d.sched.TokensToday)
 	return nil
+}
+
+// wireReports builds what tells the person of the work: the outcome
+// numbers, the daily brief and the write-back to an item's issue, with
+// their routes and hooks.
+func (d *Daemon) wireReports(st *store.Store, log *event.Log) {
+	// The outcome numbers read the items, their threads and decisions and
+	// the session records, and count back from the daemon's clock.
+	d.stats = stats.New(stats.Config{Workspaces: d.workspaces, Items: d.items, Inbox: d.inbox, Sessions: d.sessions,
+		Clock: d.clock()})
+	d.stats.Mount(d.api)
+	// The daily brief reads what the outcome numbers read, and the files
+	// outside an item's plan that its implementation evaluated.
+	d.brief = brief.New(brief.Config{
+		Store: st, Log: log, Workspaces: d.workspaces, Items: d.items, Inbox: d.inbox, Sessions: d.sessions, Stats: d.stats,
+		OutsidePlan: d.impl.OutsidePlan, Notifier: d.notifier, At: d.cfg.Brief.At, Clock: d.clock(),
+		Interval: d.env.BriefInterval, Logger: d.stderr,
+	})
+	d.brief.Mount(d.api)
+	// The write-back to an item's issue names the item's change and the
+	// commit it landed as, which the planning and the landing keep.
+	d.forge = forge.New(forge.Config{
+		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Hub: d.hub, Change: d.changes.Get, Landing: d.land.Landing,
+		Endpoint: d.hub.Endpoint(), Clock: d.clock(), Interval: orDefault(d.env.ForgeInterval, d.env.PassInterval),
+		Logger: d.stderr,
+	})
+	d.forge.RegisterWith(d.items)
+	d.workspaces.OnRemoved(d.forge.RemoveWorkspace)
 }
 
 // wireWork builds, in order, the services that carry an item from its
@@ -390,7 +439,39 @@ func (d *Daemon) wireWork(st *store.Store, log *event.Log) error {
 	if err := d.wireTakeOver(st, log); err != nil {
 		return fmt.Errorf("takeover: %w", err)
 	}
+	if err := d.wireRules(st, log); err != nil {
+		return fmt.Errorf("rules: %w", err)
+	}
 	return nil
+}
+
+// wireRules builds the service that writes a recorded answer into its
+// workspace's repository as a rule, through sessions of no item the
+// scheduler runs, and lands, verifies and publishes an approved rule with
+// the landing, the health command and the push of the items, and
+// declares the rule decision with its handlers. It is there with or
+// without the steps: a recorded answer is kept whatever runs the items.
+func (d *Daemon) wireRules(st *store.Store, log *event.Log) error {
+	d.rules = rule.New(rule.Config{
+		Store: st, Log: log, Inbox: d.inbox, Hub: d.hub, Sessions: d.sched, Scopes: d.sessions,
+		Workspaces: d.workspaces, Paused: d.sched.WorkspacePaused,
+		Sync: d.syncBeforeLanding, Land: d.land.LandChange, Verify: d.health.VerifyTip, Push: d.publish.PushTip,
+		Interval: d.env.RuleInterval, Clock: d.clock(), Logger: d.stderr,
+	})
+	// A removed workspace's threads go with it, and its rules with them.
+	d.workspaces.OnRemoved(d.rules.RemoveWorkspace)
+	return d.rules.RegisterDecision()
+}
+
+// syncBeforeLanding syncs the workspace slug from origin, as the landing
+// of an item does before it lands, and hands the result to publishing
+// under its lock of the workspace, which does what the result starts and
+// returns nil only when a landing may go on. publish.Service.Sync expects
+// its caller to hold that lock, which the rules do not (ADR 12).
+func (d *Daemon) syncBeforeLanding(ctx context.Context, slug string) error {
+	res, err := d.land.SyncOrigin(ctx, slug)
+	res.Workspace, res.Err = slug, err
+	return d.publish.HandleSync(ctx, res)
 }
 
 // wirePlanning builds the services that give an item its fork, its change
@@ -681,6 +762,34 @@ func (d *Daemon) stopSessionsAtShutdown() {
 	})
 }
 
+// startRules runs the passes over the rules, which store the rules of the
+// answers a stopped daemon left and follow the event log from the newest
+// event of the daemon's start, until the shutdown step "rules" stops them,
+// before the step "sessions": a rule's session waiting for its start
+// returns, and one that runs ends as interrupted, which counts nothing.
+func (d *Daemon) startRules() { d.runUntilShutdown("rules", d.rules.Run) }
+
+// startBrief makes today's brief when its time of the day passed while the
+// daemon was stopped, before the API serves, so that it covers what the
+// store held at the start; then it makes each day's once its time passed,
+// until the shutdown step "brief" stops it, before the notifier stops.
+func (d *Daemon) startBrief(ctx context.Context) {
+	d.brief.Start(ctx)
+	d.runUntilShutdown("brief", d.brief.Run)
+}
+
+// startForge records, before the API serves, the write of every item
+// imported from an issue that a stopped daemon left done or abandoned
+// without one, and then sends the writes until the shutdown step "forge"
+// stops it, before the notifier stops; a failure to record is reported and
+// the daemon goes on, since the next start records them.
+func (d *Daemon) startForge(ctx context.Context) {
+	if err := d.forge.Start(ctx); err != nil {
+		fmt.Fprintln(d.stderr, err)
+	}
+	d.runUntilShutdown("forge", d.forge.Run)
+}
+
 // startScheduler runs the scheduler's passes, which the API's listener is
 // open for, until the shutdown step "scheduler" stops them; the steps
 // still running are ended and waited for, before the notifier and the
@@ -815,6 +924,10 @@ type Daemon struct {
 	takeover   *takeover.Service
 	health     *health.Service
 	publish    *publish.Service
+	rules      *rule.Service
+	stats      *stats.Service
+	brief      *brief.Service
+	forge      *forge.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer

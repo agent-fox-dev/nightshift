@@ -3,31 +3,996 @@
   "spec_id": "10",
   "spec_name": "rules_brief_and_forge",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-29T18:34:13Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/rule:TestHandleEvent_StoresOneRuleForEachRecordedAnswer",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/rule:TestHandleEvent_StoresOneRuleForEachRecordedAnswer",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/rule:TestPass_CreatesTheRulesForkAndAsksForItsSessionWithTheTargetTheForkGives",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            },
+            {
+              "test": "./internal/rule:TestPass_TakesAForkTheHubHasAlready",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/rule:TestPass_ProposesTheChangeOfASessionThatWroteTheOneFileItsTargetAllows",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            },
+            {
+              "test": "./internal/hub:TestClient_ReadsTheFilesABranchChangesAgainstItsMergeBase",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestOpenDecisions_LeavesOutTheDecisionsOfADetachedKind",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/rule:TestPass_CountsAFailedOrRefusedSessionAndAsksAgain",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            },
+            {
+              "test": "./internal/rule:TestPass_AsksAgainOnTheSameBranchAfterAnInterruptionOrARestart",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./internal/rule:TestPass_FailsTheRuleAtTheSecondFailedSessionInARow",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            },
+            {
+              "test": "./internal/rule:TestPass_AbandonsTheChangeOfARuleThatFailsTwiceAfterARevise",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.7",
+          "tests": [
+            {
+              "test": "./internal/rule:TestPass_AsksAgainOnTheSameBranchAfterAnInterruptionOrARestart",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/session:TestRun_RunsASessionOfAScopeInItsOwnDirectoryAndThread",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            },
+            {
+              "test": "./internal/session:TestRecover_EndsAScopedSessionOnTheScopesThread",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/session:TestRun_RefusesASessionWithNeitherOrBothOfAnItemAndAScope",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.3",
+          "tests": [
+            {
+              "test": "./internal/sched:TestRunSession_RunsAScopedRequestOnTheTermsOfItsWorkspace",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.4",
+          "tests": [
+            {
+              "test": "./internal/publish:TestPushTip_PushesTheDefaultBranchOnceAndOnlyAVerifiedHeadOfAWorkspaceThatMayPublish",
+              "failed": {
+                "at": "2026-11-29T17:22:32Z",
+                "tree": "0f6c5092a15a63649e3df420fd36c243fdb2549c"
+              },
+              "passed": {
+                "at": "2026-11-29T17:32:49Z",
+                "tree": "474175f7566a448f8df26f88d6723b2c5ca16e30"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/rule:TestPass_ReportsTheThreeChecksAndLandsAnApprovedRule",
+              "failed": {
+                "at": "2026-11-29T17:42:35Z",
+                "tree": "4dcb74d5bd5d2abd3cbede04bad87ff061c2cafc"
+              },
+              "passed": {
+                "at": "2026-11-29T17:47:38Z",
+                "tree": "24cc1b59e85f926bf42acc68c9cc80540a1ab637"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/rule:TestPass_HoldsAnApprovedRuleWhileItsWorkspaceMayNotLand",
+              "failed": {
+                "at": "2026-11-29T17:42:35Z",
+                "tree": "4dcb74d5bd5d2abd3cbede04bad87ff061c2cafc"
+              },
+              "passed": {
+                "at": "2026-11-29T17:47:38Z",
+                "tree": "24cc1b59e85f926bf42acc68c9cc80540a1ab637"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/rule:TestPass_VerifiesAndPublishesALandedRule",
+              "failed": {
+                "at": "2026-11-29T17:42:35Z",
+                "tree": "4dcb74d5bd5d2abd3cbede04bad87ff061c2cafc"
+              },
+              "passed": {
+                "at": "2026-11-29T17:47:38Z",
+                "tree": "24cc1b59e85f926bf42acc68c9cc80540a1ab637"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/rule:TestPass_FailsARuleWhoseLandIsRefused",
+              "failed": {
+                "at": "2026-11-29T17:42:35Z",
+                "tree": "4dcb74d5bd5d2abd3cbede04bad87ff061c2cafc"
+              },
+              "passed": {
+                "at": "2026-11-29T17:47:38Z",
+                "tree": "24cc1b59e85f926bf42acc68c9cc80540a1ab637"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./internal/rule:TestPass_LeavesALandedRuleWhoseHealthCommandOrPushFails",
+              "failed": {
+                "at": "2026-11-29T17:42:35Z",
+                "tree": "4dcb74d5bd5d2abd3cbede04bad87ff061c2cafc"
+              },
+              "passed": {
+                "at": "2026-11-29T17:47:38Z",
+                "tree": "24cc1b59e85f926bf42acc68c9cc80540a1ab637"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.6",
+          "tests": [
+            {
+              "test": "./internal/rule:TestPass_WritesARevisedRuleAgainOnTheBranchOfItsChange",
+              "failed": {
+                "at": "2026-11-29T17:42:35Z",
+                "tree": "4dcb74d5bd5d2abd3cbede04bad87ff061c2cafc"
+              },
+              "passed": {
+                "at": "2026-11-29T17:47:38Z",
+                "tree": "24cc1b59e85f926bf42acc68c9cc80540a1ab637"
+              }
+            },
+            {
+              "test": "./internal/rule:TestPass_AbandonsTheChangeOfARuleThatFailsTwiceAfterARevise",
+              "failed": {
+                "at": "2026-11-29T17:42:35Z",
+                "tree": "4dcb74d5bd5d2abd3cbede04bad87ff061c2cafc"
+              },
+              "passed": {
+                "at": "2026-11-29T17:47:38Z",
+                "tree": "24cc1b59e85f926bf42acc68c9cc80540a1ab637"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.7",
+          "tests": [
+            {
+              "test": "./internal/rule:TestPass_DiscardsARuleAndAbandonsItsChange",
+              "failed": {
+                "at": "2026-11-29T17:42:35Z",
+                "tree": "4dcb74d5bd5d2abd3cbede04bad87ff061c2cafc"
+              },
+              "passed": {
+                "at": "2026-11-29T17:47:38Z",
+                "tree": "24cc1b59e85f926bf42acc68c9cc80540a1ab637"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.8",
+          "tests": [
+            {
+              "test": "./internal/rule:TestHandleAnswer_CarriesOutTheAnswerOnce",
+              "failed": {
+                "at": "2026-11-29T17:42:35Z",
+                "tree": "4dcb74d5bd5d2abd3cbede04bad87ff061c2cafc"
+              },
+              "passed": {
+                "at": "2026-11-29T17:47:38Z",
+                "tree": "24cc1b59e85f926bf42acc68c9cc80540a1ab637"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/stats:TestCompute_CountsTheOutcomeNumbersOfAWorkspaceOverTheDaysAsked",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            },
+            {
+              "test": "./internal/stats:TestStatsRoute_AnswersTheNumbersOfEveryWorkspaceOrOfTheOneNamed",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/stats:TestCompute_CountsTheOutcomeNumbersOfAWorkspaceOverTheDaysAsked",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            },
+            {
+              "test": "./internal/session:TestRecords_ListsTheFinishedSessionsOfAnItemOrAWorkspace",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./internal/stats:TestCompute_CountsTheOutcomeNumbersOfAWorkspaceOverTheDaysAsked",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./internal/stats:TestCompute_CountsTheOutcomeNumbersOfAWorkspaceOverTheDaysAsked",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            },
+            {
+              "test": "./internal/inbox:TestWorkspaceDecisions_ListsEveryDecisionOfTheWorkspacesThreadsOldestFirst",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "tests": [
+            {
+              "test": "./internal/stats:TestCompute_CountsTheOutcomeNumbersOfAWorkspaceOverTheDaysAsked",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            },
+            {
+              "test": "./internal/session:TestRecords_ListsTheFinishedSessionsOfAnItemOrAWorkspace",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.6",
+          "tests": [
+            {
+              "test": "./internal/stats:TestCompute_CountsTheOutcomeNumbersOfAWorkspaceOverTheDaysAsked",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.7",
+          "tests": [
+            {
+              "test": "./internal/cli:TestStats_PrintsTheNumbersOfEachWorkspace",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.8",
+          "tests": [
+            {
+              "test": "./internal/cli:TestStats_RefusesAWrongCommandLine",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            },
+            {
+              "test": "./internal/stats:TestStatsRoute_RefusesABadDaysOrAWorkspaceThatIsNotRegistered",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            },
+            {
+              "test": "./internal/stats:TestCompute_RefusesAWorkspaceThatIsNotRegistered",
+              "failed": {
+                "at": "2026-11-29T17:55:11Z",
+                "tree": "7a7108fcc54f6d8f554802f07ea9182bfaa3cdde"
+              },
+              "passed": {
+                "at": "2026-11-29T17:59:00Z",
+                "tree": "23b0955b7594f1d1bf5176315d10a30accf92f03"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/brief:TestCheck_WritesOneBriefADayAtItsTimeWhenSomethingHappened",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/brief:TestBuild_ListsWhatEachWorkspaceDidWaitsForAndSpentInThePeriod",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/brief:TestBuild_ListsWhatEachWorkspaceDidWaitsForAndSpentInThePeriod",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/brief:TestBuild_ListsWhatEachWorkspaceDidWaitsForAndSpentInThePeriod",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./internal/brief:TestCheck_WritesOneBriefADayAtItsTimeWhenSomethingHappened",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.6",
+          "tests": [
+            {
+              "test": "./internal/brief:TestCheck_MakesTheBriefOfTodayOnlyOnceAcrossARestart",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            },
+            {
+              "test": "./internal/brief:TestCheck_WritesOneBriefADayAtItsTimeWhenSomethingHappened",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.7",
+          "tests": [
+            {
+              "test": "./internal/brief:TestBriefRoute_AnswersTheBriefSinceTheLastOneAndStoresNothing",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            },
+            {
+              "test": "./internal/brief:TestBriefRoute_AnswersTheBlocksOfTheWorkspacesWhenNothingHappened",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            },
+            {
+              "test": "./internal/cli:TestBrief_PrintsTheServedBrief",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            },
+            {
+              "test": "./internal/cli:TestBrief_RefusesAnArgument",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.8",
+          "tests": [
+            {
+              "test": "./internal/config:TestLoad_TakesTheTimeOfTheBriefAsHoursAndMinutes",
+              "failed": {
+                "at": "2026-11-29T18:08:27Z",
+                "tree": "767b444d7567d7e628b6a800a1347c1260fabbc3"
+              },
+              "passed": {
+                "at": "2026-11-29T18:15:03Z",
+                "tree": "f6696b9dc4dd37ffcb049da30c95a65a9d3a8c21"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/forge:TestPass_CommentsOnTheIssueOfAnItemWhenItsPlanIsApprovedRevertedOrAbandoned",
+              "failed": {
+                "at": "2026-11-29T18:23:38Z",
+                "tree": "d6222aed2ab880e41c001463608e18ef84a68d0a"
+              },
+              "passed": {
+                "at": "2026-11-29T18:31:39Z",
+                "tree": "05816f437d8fef30501ac78d935871ecc4624a96"
+              }
+            },
+            {
+              "test": "./internal/forge:TestPass_CommentsAgainOnASecondApprovalNamingTheChangeTheItemHasThen",
+              "failed": {
+                "at": "2026-11-29T18:23:38Z",
+                "tree": "d6222aed2ab880e41c001463608e18ef84a68d0a"
+              },
+              "passed": {
+                "at": "2026-11-29T18:31:39Z",
+                "tree": "05816f437d8fef30501ac78d935871ecc4624a96"
+              }
+            },
+            {
+              "test": "./internal/hub:TestClient_CommentsOnAnIssueOnceForAKeyAndClosesIt",
+              "failed": {
+                "at": "2026-11-29T18:23:38Z",
+                "tree": "d6222aed2ab880e41c001463608e18ef84a68d0a"
+              },
+              "passed": {
+                "at": "2026-11-29T18:31:39Z",
+                "tree": "05816f437d8fef30501ac78d935871ecc4624a96"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/forge:TestPass_CommentsTheLandedCommitOfADoneItemAndThenClosesTheIssue",
+              "failed": {
+                "at": "2026-11-29T18:23:38Z",
+                "tree": "d6222aed2ab880e41c001463608e18ef84a68d0a"
+              },
+              "passed": {
+                "at": "2026-11-29T18:31:39Z",
+                "tree": "05816f437d8fef30501ac78d935871ecc4624a96"
+              }
+            },
+            {
+              "test": "./internal/hub:TestClient_CommentsOnAnIssueOnceForAKeyAndClosesIt",
+              "failed": {
+                "at": "2026-11-29T18:23:38Z",
+                "tree": "d6222aed2ab880e41c001463608e18ef84a68d0a"
+              },
+              "passed": {
+                "at": "2026-11-29T18:31:39Z",
+                "tree": "05816f437d8fef30501ac78d935871ecc4624a96"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/forge:TestPass_CommentsOnTheIssueOfAnItemWhenItsPlanIsApprovedRevertedOrAbandoned",
+              "failed": {
+                "at": "2026-11-29T18:23:38Z",
+                "tree": "d6222aed2ab880e41c001463608e18ef84a68d0a"
+              },
+              "passed": {
+                "at": "2026-11-29T18:31:39Z",
+                "tree": "05816f437d8fef30501ac78d935871ecc4624a96"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/forge:TestPass_CommentsOnTheIssueOfAnItemWhenItsPlanIsApprovedRevertedOrAbandoned",
+              "failed": {
+                "at": "2026-11-29T18:23:38Z",
+                "tree": "d6222aed2ab880e41c001463608e18ef84a68d0a"
+              },
+              "passed": {
+                "at": "2026-11-29T18:31:39Z",
+                "tree": "05816f437d8fef30501ac78d935871ecc4624a96"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/forge:TestPass_TriesAFailedWriteAgainTenMinutesLaterAndLeavesTheItemAlone",
+              "failed": {
+                "at": "2026-11-29T18:23:38Z",
+                "tree": "d6222aed2ab880e41c001463608e18ef84a68d0a"
+              },
+              "passed": {
+                "at": "2026-11-29T18:31:39Z",
+                "tree": "05816f437d8fef30501ac78d935871ecc4624a96"
+              }
+            },
+            {
+              "test": "./internal/forge:TestPass_SendsTheWritesOfAnItemInOrderAndThoseOfOtherItemsMeanwhile",
+              "failed": {
+                "at": "2026-11-29T18:23:38Z",
+                "tree": "d6222aed2ab880e41c001463608e18ef84a68d0a"
+              },
+              "passed": {
+                "at": "2026-11-29T18:31:39Z",
+                "tree": "05816f437d8fef30501ac78d935871ecc4624a96"
+              }
+            },
+            {
+              "test": "./internal/forge:TestPass_TriesAWriteNotTakenAgainAfterARestart",
+              "failed": {
+                "at": "2026-11-29T18:23:38Z",
+                "tree": "d6222aed2ab880e41c001463608e18ef84a68d0a"
+              },
+              "passed": {
+                "at": "2026-11-29T18:31:39Z",
+                "tree": "05816f437d8fef30501ac78d935871ecc4624a96"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.6",
+          "tests": [
+            {
+              "test": "./internal/forge:TestPass_GivesUpAWriteThatStillFailsADayAfterItsFirstTry",
+              "failed": {
+                "at": "2026-11-29T18:23:38Z",
+                "tree": "d6222aed2ab880e41c001463608e18ef84a68d0a"
+              },
+              "passed": {
+                "at": "2026-11-29T18:31:39Z",
+                "tree": "05816f437d8fef30501ac78d935871ecc4624a96"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.7",
+          "tests": [
+            {
+              "test": "./internal/forge:TestStart_RecordsTheWriteOfAnItemDoneOrAbandonedWithoutOne",
+              "failed": {
+                "at": "2026-11-29T18:23:38Z",
+                "tree": "d6222aed2ab880e41c001463608e18ef84a68d0a"
+              },
+              "passed": {
+                "at": "2026-11-29T18:31:39Z",
+                "tree": "05816f437d8fef30501ac78d935871ecc4624a96"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the smoke test was written with task 2 and runs against the finished wiring",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_WritesARecordedAnswerAsARuleThatReachesOrigin",
+              "passed": {
+                "at": "2026-11-29T18:34:09Z",
+                "tree": "b587f89ae8f4fb60531945c8b18a3781196b4231"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "the smoke test was written with task 4 and runs against the finished wiring",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_WritesTheMorningsBriefAndAnswersTheNumbers",
+              "passed": {
+                "at": "2026-11-29T18:34:09Z",
+                "tree": "b587f89ae8f4fb60531945c8b18a3781196b4231"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "no_red": "the smoke test was written with task 5 and runs against the finished wiring",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_WritesBackToAnImportedIssueAcrossAForgeOutage",
+              "passed": {
+                "at": "2026-11-29T18:34:09Z",
+                "tree": "b587f89ae8f4fb60531945c8b18a3781196b4231"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

@@ -1173,3 +1173,244 @@ func TestStatus_ReportsTheRunningSessionsOldestFirst(t *testing.T) {
 		t.Errorf("sessions = %v once both ended, want []", left)
 	}
 }
+
+// scopeSpec is a planner session of the scope rule-5 of demo on the branch
+// rule-5-1 of the fork demo--rule-5, which the hub is given, with its
+// entries on the thread of demo.
+func (f *fixture) scopeSpec(t *testing.T) session.Spec {
+	t.Helper()
+	if _, ok := f.hub.Fork("demo--rule-5"); !ok {
+		f.hub.AddWorkspace(t, hubtest.Workspace{Slug: "demo--rule-5", Kind: "fork"})
+	}
+	return session.Spec{
+		Role: session.RolePlanner, Scope: session.Scope{Workspace: "demo", Thread: f.workspaceThread(t), Key: "rule-5"},
+		Step: "rule", Fork: "demo--rule-5", Branch: "rule-5-1",
+		Prompt: "write --rule {input:rule} --result {result}", Inputs: map[string]string{"rule": `{"decision":5}`},
+	}
+}
+
+// workspaceThread is the id of the thread of demo.
+func (f *fixture) workspaceThread(t *testing.T) int64 {
+	t.Helper()
+	th, err := f.inbox.WorkspaceThread(context.Background(), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return th.ID
+}
+
+// threadKinds is the kinds of the entries of the thread id, in order.
+func (f *fixture) threadKinds(t *testing.T, id int64) []string {
+	t.Helper()
+	all, err := f.inbox.Entries(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range all {
+		out = append(out, e.Kind)
+	}
+	return out
+}
+
+func TestRun_RunsASessionOfAScopeInItsOwnDirectoryAndThread(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	spec := f.scopeSpec(t)
+	f.claude.Script(t, `git rev-parse --abbrev-ref HEAD > "$rec/branch"
+cat "$(arg rule)" > "$rec/rule"
+printf '%s' "$(arg result)" > "$rec/result"
+`+completes)
+
+	res := f.run(t, spec)
+
+	if res.Outcome != session.Completed {
+		t.Fatalf("outcome = %s, %q; want completed", res.Outcome, res.Reason)
+	}
+	got, ok := f.hub.Session(res.ID)
+	var metadata any
+	json.Unmarshal(got.Metadata, &metadata)
+	if !ok || got.WorkspaceSlug != "demo" || got.Archetype != session.RolePlanner ||
+		!reflect.DeepEqual(metadata, map[string]any{"scope": "rule-5"}) {
+		t.Errorf("hub session = %+v (metadata %v), want one of demo, archetype planner, metadata {scope: rule-5}", got, metadata)
+	}
+	if tok := f.minted(t, 0); tok.Workspace != "demo--rule-5" {
+		t.Errorf("the session's token is bound to %q, want the fork demo--rule-5", tok.Workspace)
+	}
+	scope := filepath.Join(f.dir, "scopes", "rule-5")
+	call := f.claude.Calls(t)[0]
+	if call.Dir != filepath.Join(scope, "clone") {
+		t.Errorf("claude ran in %s, want the scope's clone %s", call.Dir, filepath.Join(scope, "clone"))
+	}
+	if got := strings.TrimSpace(call.Record("branch")); got != "rule-5-1" {
+		t.Errorf("the clone is on %q, want rule-5-1", got)
+	}
+	if want := filepath.Join(scope, "run", res.ID, "result.json"); call.Record("result") != want {
+		t.Errorf("the result file is %q, want %q", call.Record("result"), want)
+	}
+	if got := call.Record("rule"); got != `{"decision":5}` {
+		t.Errorf("the input rule held %q, want the spec's", got)
+	}
+	if got := f.threadKinds(t, spec.Scope.Thread); !slices.Equal(got, []string{"session_started", "session_ended"}) {
+		t.Errorf("the scope's thread holds the entries %q, want session_started and session_ended", got)
+	}
+	if got := f.entries(t, "session_started"); len(got) != 0 {
+		t.Errorf("the item's thread got %+v, want nothing of the scope's session", got)
+	}
+	var item int64
+	var workspace string
+	if err := f.store.DB().QueryRowContext(ctx, `SELECT item, workspace FROM sessions WHERE id = ?`, res.ID).Scan(&item, &workspace); err != nil ||
+		item != 0 || workspace != "demo" {
+		t.Errorf("the stored session has item %d and workspace %q (%v), want no item and demo", item, workspace, err)
+	}
+
+	if err := f.svc.RemoveScope(ctx, "rule-5"); err != nil {
+		t.Fatalf("RemoveScope: %v", err)
+	}
+	if _, err := os.Stat(scope); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the scope's directory: %v, want it removed", err)
+	}
+	if _, err := os.Stat(res.StreamPath); err != nil {
+		t.Errorf("the session's stream: %v, want it kept", err)
+	}
+}
+
+func TestRun_RefusesASessionWithNeitherOrBothOfAnItemAndAScope(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		spec func(t *testing.T, f *fixture) session.Spec
+	}{
+		{"neither an item nor a scope", func(t *testing.T, f *fixture) session.Spec {
+			spec := f.scopeSpec(t)
+			spec.Scope = session.Scope{}
+			return spec
+		}},
+		{"an item and a scope", func(t *testing.T, f *fixture) session.Spec {
+			spec := f.scopeSpec(t)
+			spec.Item = f.item.Number
+			return spec
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			spec := tc.spec(t, f)
+			f.claude.Script(t, completes)
+			requests := len(f.hub.Requests())
+			entries := f.threadKinds(t, f.workspaceThread(t))
+
+			_, err := f.svc.Run(ctx, spec)
+
+			if err == nil || err.Error() != "a session needs an item or a scope" {
+				t.Errorf("Run = %v, want the error \"a session needs an item or a scope\"", err)
+			}
+			if got := f.hub.Requests()[requests:]; len(got) != 0 {
+				t.Errorf("the hub saw %+v, want no request", got)
+			}
+			var stored int
+			if err := f.store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions`).Scan(&stored); err != nil || stored != 0 {
+				t.Errorf("the store holds %d sessions (%v), want none", stored, err)
+			}
+			if got := f.threadKinds(t, f.workspaceThread(t)); !slices.Equal(got, entries) || len(f.entries(t, "session_started")) != 0 {
+				t.Errorf("the threads got entries: %q, want none", got)
+			}
+			if len(f.claude.Calls(t)) != 0 {
+				t.Errorf("claude ran, want it not started")
+			}
+		})
+	}
+}
+
+func TestRecover_EndsAScopedSessionOnTheScopesThread(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var deps session.Deps
+	f := newFixture(t, func(d *session.Deps) { deps = *d })
+	spec := f.scopeSpec(t)
+	f.claude.Script(t, `echo $$ > "$rec/pid"
+echo '{"type":"system"}'
+exec sleep 30`)
+	// A session the daemon died in: its row stays running.
+	ran := make(chan session.RunResult, 1)
+	go func() {
+		res, _ := f.svc.Run(ctx, spec)
+		ran <- res
+	}()
+	waitForPID(t, f)
+	var id string
+	if err := f.store.DB().QueryRowContext(ctx, `SELECT id FROM sessions WHERE status = 'running'`).Scan(&id); err != nil {
+		t.Fatalf("the running session: %v", err)
+	}
+	// The service of the next start, over the same store.
+	if err := session.NewService(deps).Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	if got := f.threadKinds(t, spec.Scope.Thread); !slices.Equal(got, []string{"session_started", "session_ended"}) {
+		t.Errorf("the scope's thread holds the entries %q, want session_started and session_ended", got)
+	}
+	var status string
+	if err := f.store.DB().QueryRowContext(ctx, `SELECT status FROM sessions WHERE id = ?`, id).Scan(&status); err != nil || status != session.Interrupted {
+		t.Errorf("the session is %q (%v), want interrupted", status, err)
+	}
+	f.svc.InterruptAll(ctx)
+	<-ran
+}
+
+func TestRecords_ListsTheFinishedSessionsOfAnItemOrAWorkspace(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := session.NewService(session.Deps{Store: storetest.Open(t)})
+	at := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
+	records := []session.Record{
+		{ID: "s-1", Item: 12, Workspace: "demo", Role: session.RoleImplementer, Step: "implement", Outcome: session.Failed,
+			Reason: "broken", Tokens: 50, StartedAt: at(0), EndedAt: at(1)},
+		{ID: "s-3", Item: 12, Workspace: "demo", Role: session.RoleReviewer, Step: "review", Outcome: session.Completed,
+			Tokens: 200, StartedAt: at(4), EndedAt: at(5)},
+		{ID: "s-2", Item: 12, Workspace: "demo", Role: session.RoleImplementer, Step: "implement", Outcome: session.Completed,
+			Tokens: 1000, StartedAt: at(2), EndedAt: at(3)},
+		{ID: "s-4", Item: 13, Workspace: "other", Role: session.RolePlanner, Step: "plan", Outcome: session.Interrupted,
+			Tokens: 70, StartedAt: at(1), EndedAt: at(6)},
+		{ID: "s-5", Workspace: "demo", Role: session.RolePlanner, Step: "rule", Outcome: session.Completed,
+			Tokens: 30, StartedAt: at(6), EndedAt: at(7)},
+	}
+	for _, rec := range records {
+		if err := svc.RecordEnded(ctx, rec); err != nil {
+			t.Fatalf("RecordEnded(%s): %v", rec.ID, err)
+		}
+	}
+	// A session that runs is no finished one; it is listed by item and
+	// workspace, and left out by the end.
+	running := session.Record{ID: "s-6", Item: 12, Workspace: "demo", Role: session.RoleImplementer, Step: "implement",
+		Outcome: "running", StartedAt: at(8)}
+	if err := svc.RecordEnded(ctx, running); err == nil {
+		t.Error("RecordEnded(a running session) = nil, want an error")
+	}
+
+	s1, s2, s3, s4, s5 := records[0], records[2], records[1], records[3], records[4]
+	for _, tc := range []struct {
+		name   string
+		filter session.RecordFilter
+		want   []session.Record
+	}{
+		{"the item's, oldest start first", session.RecordFilter{Item: 12}, []session.Record{s1, s2, s3}},
+		{"the workspace's, a scope's among them", session.RecordFilter{Workspace: "demo"}, []session.Record{s1, s2, s3, s5}},
+		{"those ended from the start of the time and before its end", session.RecordFilter{EndedFrom: at(3), EndedTo: at(7)}, []session.Record{s4, s2, s3}},
+		{"the workspace's ended in a time", session.RecordFilter{Workspace: "demo", EndedFrom: at(1), EndedTo: at(4)}, []session.Record{s1, s2}},
+		{"an item with none", session.RecordFilter{Item: 14}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := svc.Records(ctx, tc.filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Records(%+v) =\n%+v\nwant\n%+v", tc.filter, got, tc.want)
+			}
+		})
+	}
+}

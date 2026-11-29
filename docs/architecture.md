@@ -24,7 +24,7 @@ exit code. That is how the tests run both programs in-process.
 | `internal/daemon` | `Run`: the start checks, the composition of the parts, signals and shutdown |
 | `internal/api` | the HTTP API server: the client token, the error body, the status and the event stream |
 | `internal/event` | the event log: gapless `seq`, 7-day retention, subscribers with a bounded buffer, and `Tx`, a store transaction whose events commit with it |
-| `internal/cli` | `nightshift`: global flags, the command table, the request function and its exit codes, `nightshift workspace`, `item`, `inbox`, `thread`, `decision`, `decide` and `watch` |
+| `internal/cli` | `nightshift`: global flags, the command table, the request function and its exit codes, `nightshift workspace`, `item`, `inbox`, `thread`, `decision`, `decide`, `stats`, `brief` and `watch`; it imports no internal package but `internal/stats/statsfmt` |
 | `internal/command` | runs a shell command line (`sh -c`) in a directory with a timeout, in a process group of its own, keeping the last lines of its output |
 | `internal/gitclone` | brings a clone of a hub repository to a commit, the credential, a token minted for the fetch or the session, passed to git only through its environment |
 | `internal/policy` | the hub's landing policy: its document, which requirements lack nightshift's three checks, adopting them, the sensitive rules, the next rule name, and reading and writing it on the hub |
@@ -47,6 +47,11 @@ exit code. That is how the tests run both programs in-process.
 | `internal/session/sessiontest` | test helper: the helper re-executed from a test binary, a fake `claude`, a scripted reviewer's provider (`Faux`) |
 | `internal/sched` | the scheduler: the items' steps, the queue of sessions in their start order under the limits, the failures in a row, the decisions `session_failed` and `session_limit`, the daily count, pausing and its routes, and `HoldItem`, the pause of an item as a function |
 | `internal/notify` | runs the `[notify] command` for an event, with its JSON on standard input, in a process group of its own, with a timeout |
+| `internal/rule` | a recorded answer written back as a rule: the `rules` table, the fork, the target, the scoped planner session, the hub's diff of its branch, the change, the decision kind `rule` (detached) with its handlers, and landing, verifying and pushing an approved rule through the functions it is given |
+| `internal/stats` | the outcome numbers of a workspace (`Compute`) from the items, their threads, the decisions and the session records, and `GET /api/v1/stats` |
+| `internal/stats/statsfmt` | the outcome object and its formatting (`Duration`, `Number`, `Lines`), standard library only, for the client and the brief |
+| `internal/brief` | the daily brief: `Build` of a period, the daily runner with its `brief_days`, and `GET /api/v1/brief` |
+| `internal/forge` | the write-back to an imported issue: the `item.OnChange` hook that records a write, the `forge_writes` table, the passes that send them in order and their tries |
 | `internal/buildinfo` | the version, set at link time by `make build` |
 
 ## The start sequence
@@ -104,7 +109,11 @@ exit code. That is how the tests run both programs in-process.
    forks alive (shutdown step `forks`), the landing's pass (shutdown step
    `landing`), and the tries of the syncs a stopped daemon left counted
    (`publish.Service.ResumeSyncs`; a failure prints `publishing: <error>`),
-   whose timers the shutdown step `syncs` stops. Register the shutdown step `sessions`, which stops the
+   whose timers the shutdown step `syncs` stops. Start the rules' passes
+   (shutdown step `rules`); make today's brief when its time passed while
+   the daemon was stopped and start the brief's runner (shutdown step
+   `brief`); record the missing writes of the forge and start its passes
+   (shutdown step `forge`). Register the shutdown step `sessions`, which stops the
    scheduler's passes and its waiting requests, ends every running session
    as interrupted and waits for their ends and for the steps, then start
    the scheduler's passes under the shutdown step `scheduler`, then
@@ -155,9 +164,11 @@ a helper call and ends it by closing that pipe; `gitclone` creates, resets
 and removes its directories through the same runner
 ([ADR 04](adr/04-run-every-command-of-a-session-as-its-user-through-the-helper.md)).
 
-**A session** (`(*session.Service).Run(ctx, Spec)`) gets a UUID, is
-created on the hub on the item's workspace (archetype, model, `{"item":
-N}`), gets a token minted on the item's fork (`git:write`, a reviewer's
+**A session** (`(*session.Service).Run(ctx, Spec)`) is asked with an
+item or with a scope (`session.Scope{Workspace, Thread, Key}`), never both
+or neither (`a session needs an item or a scope`, before any request). It
+gets a UUID, is created on the hub on the item's workspace (archetype,
+model, `{"item": N}`), or the scope's (`{"scope": <key>}`), gets a token minted on the item's fork (`git:write`, a reviewer's
 `git:read`, `expires` 30 days) and a `running` row, then:
 
 - a planner or an implementer brings `<sessions.dir>/items/<N>/clone` to
@@ -201,7 +212,11 @@ line in the log, and `409 session_not_active` ends the tries of a usage
 record. `Interrupt` and `InterruptAll` wait for the record and then at most
 2 seconds for the reports. `Interrupt(ctx, item)` ends an item's sessions as
 interrupted; `EndItem` also removes `<sessions.dir>/items/<N>`, on the
-item's abandon and its move to `done`. `Recover`, at start, records every
+item's abandon and its move to `done`. A session of a scope works in
+`<sessions.dir>/scopes/<key>/clone` with its files in
+`<sessions.dir>/scopes/<key>/run/<id>/`, writes its entries to the scope's
+thread and is stored with the workspace, the thread and the key and item 0;
+`RemoveScope(ctx, key)` removes the scope's directory through the runner. `Recover`, at start, records every
 session still `running` as interrupted and reports it to the hub.
 
 **The scheduler** (`internal/sched`) runs a pass once a second and at every
@@ -228,8 +243,12 @@ places are counted at the start of a pass; one that becomes free during
 it is taken in the next pass, which the session's end wakes. As a request
 takes its place, the pause and the abandon of its item are looked at
 again. Waiting requests start in the order repairs, `implementing` or
-`reviewing` items, `ready` items by the time they became ready, then the
-rest by creation. `Waiting(item)` gives the reason, which the item service
+`reviewing` items, `ready` items by the time they became ready, the
+requests of a scope in the order asked, then the rest by creation. A
+request of a scope is held only while the hub is unavailable, its
+workspace is paused or at its daily limit, and for a free place: it asks
+no guard, counts no failure and opens neither `session_failed` nor
+`session_limit`; its tokens count toward its workspace's day. `Waiting(item)` gives the reason, which the item service
 reads for the item object's `waits_for` (`item.Service.RegisterWaits`).
 
 An item's abandon ends its step and its sessions and fails its waiting
@@ -267,6 +286,7 @@ of a held item are kept and carried out at its release, in the order
 given, before its step is called or a session of it starts.
 
 **Stopping.** The shutdown steps run in the order `inbox`, `hub watch`,
+the loops of the later packages (`rules`, `brief` and `forge` among them),
 `sessions` (stop the scheduler's passes and queue, whose requests return
 `sched.ErrStopped`, interrupt every running session, wait for the steps
 and the sessions), `scheduler` and `notify`.
@@ -972,6 +992,89 @@ last write, so that a handler called again changes nothing. The answer for a
 paused item is kept there and carried out by the function each package
 registers with `Scheduler.OnResume`.
 
+## Rules, the brief and the forge
+
+**Rules.** The rule service (`internal/rule`) follows the event log for
+`decision.answered` and, at its start, pages the answered decisions: an
+answer with `record` of a kind other than `rule`, of a thread with a
+workspace, stores one rule per decision in `rules`. A pass, once a second
+and at each `decision.*` and `session.*` event, handles each rule that is
+not `published`, `discarded` or `failed`, nor `landed` and handed over,
+one call at a time per rule; a rule whose handling returned an error is
+logged and left out of the passes for the retry interval (`Config.Retry`,
+30 seconds, on the injected clock), so that an error the hub gives for
+good is asked and logged at most that often. The service subscribes to the
+log at its creation; `Run`'s follower closes the subscription when it
+returns, and `Close`, which `open` calls when a later step fails, for a
+service that never runs. It drops the rules of a removed workspace (`RemoveWorkspace`, registered with
+`workspace.Service.OnRemoved`), removing their scopes' directories:
+
+- `writing`: create the fork `<slug>--rule-<id>` (`CreateFork`, `409
+  conflict` taken as there), choose the target once (`Tree` of `docs/adr`,
+  else `File` of `.specs/steering.md`), and ask the scheduler for a planner
+  session of the scope `rule-<id>`. When it completed, the hub's `Diff` of
+  its branch against the fork's default branch is judged against the
+  target; an allowed change opens the change (`OpenChange`) and a `rule`
+  decision and makes the rule `proposed`, a refused one or a failed
+  session counts a failure, and the second in a row makes it `failed`. A
+  rule with a change whose session left the change's version as it was
+  proposed counts `no rule written`. A branch given up removes the scope's
+  directory (`RemoveScope`), so that the next branch's session clones
+  afresh.
+- `proposed`: the handlers of `approve` and `revise` (`inbox.OnAnswer`)
+  only record the answer, asking nothing of the hub, and that of `discard`
+  does nothing; the pass carries out what the decision holds: `discard`,
+  or a close, abandons the change and writes `rule_discarded`.
+- `approved`: while the workspace is `green`, not paused, the hub is
+  available and the sync before a landing (`land.SyncOrigin` handed to
+  `publish.Service.HandleSync`, which takes publishing's lock of the
+  workspace; ADR 12) returned nil, report the three checks as passed on the
+  change's version (stored, once per version) and land it through
+  `land.Service.LandChange`.
+- `landed`: once (a hand-over mark stored first), `health.Service.VerifyTip`
+  on the landed commit and, when it returned nil,
+  `publish.Service.PushTip`: one push of the default branch while the
+  workspace is `green`, no item is `verifying`, no tip is pending, the hub
+  is available and its head is a verified commit, refusing before any
+  request to the hub while the workspace is red or held, a tip is pending
+  or the hub is unavailable, opening no decision and trying once (ADR 12).
+  `true` makes the rule `published`; otherwise the rule stays `landed`, its
+  scope's directory is removed and the passes leave it out.
+
+A `rule` decision's kind is **detached** (`inbox.Kind.Detached`):
+`OpenDecisions` of an item leaves it out, so it is not the item's
+`waiting_on`, holds none of its sessions and is not closed with the item's
+decisions, and `NotCarriedOut` leaves out its answers, so that a handler
+that fails holds none of the item's sessions either (ADR 12).
+
+**The brief.** `internal/brief` builds a period's brief from the items
+(their states, `state_since` and threads: the `published` and `state`
+entries), the workspace's decisions (`inbox.WorkspaceDecisions`), the
+items' `waiting_on`, markers and `waits_for`, the files outside the plan
+(`impl.Service.OutsidePlan`), the session records ended in the period
+(`session.Service.Records`), the workspaces' daily limits and the outcome
+numbers (`stats.Service.Compute` over 30 days). Its runner checks once at
+start, before the API serves, and then once a minute, in the clock's time
+zone; `brief_days` holds the local days made, written or left out. The
+`brief` entry is appended with the end of its period as its time
+(`inbox.Entry.Time`, which `AppendTx` stores where it is set), so that the
+next period, which starts at the time of the last `brief` entry, starts
+exactly where it ended.
+
+**The outcome numbers** (`internal/stats`) are counted at each request from
+the same reads; nothing is stored for them.
+
+**The forge.** `internal/forge` registers a hook with `item.OnChange` that,
+for an item whose source is an issue, stores a write in `forge_writes` and
+sends nothing, since the hook runs in the mover. Its loop (each pass, and
+at once after a write was recorded) sends each item's writes in order with
+`hub.Client.CommentIssue` and `CloseIssue`. The approval's body is built
+by the hook from `change.Service.Get` (a store read), so that it names the
+change approved; any other body, and an approval whose change the hook
+did not find, is built at the write's first try, from that read or
+`land.Service.Landing` (the landed commit). At start it records the missing write of every `done` or
+`abandoned` issue item; a workspace's removal drops its writes.
+
 ## Workspaces
 
 A registration (`POST /api/v1/workspaces`) is one request that stays open
@@ -1079,7 +1182,18 @@ with the time of the next try, the open `origin` decision) and
 `publish_answers`. The note service keeps `notes(id, item, text, time,
 handed_to, carrier, delivered_session, delivered_time)`, the take-over
 service `takeovers(id, item, version, via, started, ended, end_version)`
-with at most one row per item whose `ended` is null. The inbox's `decisions` carry `urgent`, and
+with at most one row per item whose `ended` is null. The rule service keeps
+`rules` (per recorded decision: its kind, workspace, thread, question,
+answer and comment, the target, the state, the fork, the branches given up,
+the change and its version, the failures in a row, whether a completed
+branch awaits its check, the file and text proposed, the open `rule`
+decision, the comment of a revise, the version the checks were reported
+on, the text of a refused land, the landed commit and the hand-over mark);
+the brief `brief_days(day, made_at)`; the forge `forge_writes` (per write:
+the item, workspace, thread and issue, what it is for, the move that made
+it, the body, whether the comment and the close were taken, the first and
+next try, and whether it was given up). The `sessions` rows carry the
+thread and the key of a scope. The inbox's `decisions` carry `urgent`, and
 `impl_items` the package directory taken from another item
 (`used_package`). Streams are files beside
 the store, under `streams/`. Thread ids, decision ids and item numbers come from

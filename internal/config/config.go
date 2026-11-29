@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -29,6 +30,14 @@ type Config struct {
 	Items     ItemsConfig    `toml:"items"`
 	Limits    LimitsConfig   `toml:"limits"`
 	Gate      GateConfig     `toml:"gate"`
+	Brief     BriefConfig    `toml:"brief"`
+}
+
+// BriefConfig is the [brief] table.
+type BriefConfig struct {
+	// At is the time of day, HH:MM on the 24-hour clock in the daemon's
+	// time zone, the daily brief is made at.
+	At string `toml:"at"`
 }
 
 // GateConfig is the [gate] table.
@@ -127,7 +136,13 @@ const (
 	DefaultDailyTokens = 50_000_000
 	// DefaultGateTimeout is gate.timeout when the file omits it.
 	DefaultGateTimeout = 30 * time.Minute
+	// DefaultBriefAt is brief.at when the file omits it.
+	DefaultBriefAt = "08:00"
 )
+
+// briefAt is the form of brief.at: a time from 00:00 to 23:59, two digits
+// each.
+var briefAt = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
 
 // DefaultPath is the configuration file read when no path is given.
 func DefaultPath(home string) string {
@@ -183,6 +198,12 @@ func Load(path, home string) (Config, error) {
 	}
 	if err := sessionDefaults(&cfg, md); err != nil {
 		return Config{}, err
+	}
+	if !md.IsDefined("brief", "at") {
+		cfg.Brief.At = DefaultBriefAt
+	}
+	if !briefAt.MatchString(cfg.Brief.At) {
+		return Config{}, errors.New("brief.at must be HH:MM")
 	}
 	if cfg.Sessions.Dir == "" && cfg.Sessions.User == "" {
 		cfg.Sessions.Dir = DefaultWorkDir

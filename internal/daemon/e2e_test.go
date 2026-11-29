@@ -28,6 +28,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/cli"
 	"github.com/agent-fox-dev/nightshift/internal/daemon"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/forge"
 	"github.com/agent-fox-dev/nightshift/internal/gate"
 	"github.com/agent-fox-dev/nightshift/internal/gate/gatetest"
 	"github.com/agent-fox-dev/nightshift/internal/health"
@@ -2921,7 +2922,6 @@ func landsItems(t *testing.T, w hubWorkspace) *runningDaemon {
 // id and its change.
 func landingItem(t *testing.T, r *runningDaemon, h *hubtest.Hub, session string, versions ...map[string]string) (int64, string, change.Record) {
 	t.Helper()
-	ctx := t.Context()
 	code, stdout, stderr := r.nightshift("item", "new", "demo", "--text", "Greet the person")
 	if code != 0 {
 		t.Fatalf("item new exit code = %d (stderr %q)", code, stderr)
@@ -2932,6 +2932,14 @@ func landingItem(t *testing.T, r *runningDaemon, h *hubtest.Hub, session string,
 		t.Fatalf("item new printed %q, want the item's number", stdout)
 	}
 	_, thread := threadOf(t, stdout, number)
+	return n, thread, changeToLanding(t, r, h, n, session, versions...)
+}
+
+// changeToLanding gives the item n a change as landingItem does and walks
+// it to landing, and returns the change.
+func changeToLanding(t *testing.T, r *runningDaemon, h *hubtest.Hub, n int64, session string, versions ...map[string]string) change.Record {
+	t.Helper()
+	ctx := t.Context()
 	rec, err := r.d.Changes().EnsureFork(ctx, n)
 	if err != nil {
 		t.Fatalf("EnsureFork: %v", err)
@@ -2962,7 +2970,7 @@ func landingItem(t *testing.T, r *runningDaemon, h *hubtest.Hub, session string,
 			t.Fatalf("moving item %d to %s: %v", n, state, err)
 		}
 	}
-	return n, thread, rec
+	return rec
 }
 
 // verifyingItem is landingItem with the change landed on demo's main, as
@@ -3749,5 +3757,275 @@ func TestDaemon_LandsTheVersionThePersonPushedToAnItemTheyTookOver(t *testing.T)
 	})
 	if _, obj := r.request(t, http.MethodGet, fmt.Sprintf("/api/v1/items/%d", n)); fmt.Sprint(obj["markers"]) != "[]" {
 		t.Errorf("the item's markers are %v, want none", obj["markers"])
+	}
+}
+
+// writesTheADR is the fake claude's script of a rule's session: it adds
+// docs/adr/02-never-cache-greetings.md holding its input file rule,
+// commits it, pushes the branch and writes the result file.
+const writesTheADR = `input=
+for w in $prompt; do case $w in */rule) input=$w;; esac; done
+mkdir -p docs/adr
+{ echo '# 2. Never cache greetings'; echo; cat "$input"; echo; } > docs/adr/02-never-cache-greetings.md
+git add docs/adr
+git commit -qm 'Add the rule'
+git push -q origin "HEAD:refs/heads/$(git rev-parse --abbrev-ref HEAD)"
+printf '{"file":"docs/adr/02-never-cache-greetings.md"}' > "$(dirname "$input")/result.json"
+echo '{"type":"result","is_error":false,"result":"done"}'`
+
+func TestDaemon_WritesARecordedAnswerAsARuleThatReachesOrigin(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newSessionFlow(t, 0, "")
+	before := f.repo.AddCommit(t, map[string]string{"docs/adr/01-first.md": "# 1. First\n"}, "Add the first ADR")
+	f.hub.UpdateWorkspace("demo", func(w *hubtest.Workspace) { w.LandsOnDefault = true })
+	f.claude.Script(t, writesTheADR)
+	r := f.startWith(t, daemon.Env{NoPlanSteps: true, NoImplSteps: true, NoLandSteps: true, RuleInterval: passInterval,
+		Wire: func(d *daemon.Daemon) {
+			if err := d.Inbox().RegisterKind(inbox.Kind{Name: "test", Options: []inbox.Option{{Key: "yes", Does: "goes on"}}}); err != nil {
+				t.Errorf("RegisterKind: %v", err)
+			}
+		}})
+	newItems(t, r, 1, nil)
+	it, err := r.d.Items().Get(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := r.d.Inbox().Open(ctx, inbox.OpenRequest{Kind: "test", Thread: it.Thread, Question: "Cache the greetings?", Recommended: "yes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strconv.FormatInt(d.ID, 10)
+
+	if code, _, stderr := r.nightshift("decide", id, "--option", "yes", "--comment", "Never cache greetings", "--record"); code != 0 {
+		t.Fatalf("decide --record exit code = %d (stderr %q)", code, stderr)
+	}
+	var rd inbox.Decision
+	eventually(t, r, "the rule decision", func() bool {
+		for _, o := range openDecisions(t, r) {
+			if o.Kind == "rule" {
+				rd = o
+				return true
+			}
+		}
+		return false
+	})
+	ruleID := strconv.FormatInt(rd.ID, 10)
+	code, shown, stderr := r.nightshift("decision", "show", ruleID)
+	if code != 0 {
+		t.Fatalf("decision show exit code = %d (stderr %q)", code, stderr)
+	}
+	if header, _, _ := strings.Cut(shown, "\n"); header != fmt.Sprintf("decision %d (rule) open", rd.ID) {
+		t.Errorf("decision show began %q, want the header of the open decision %d of the kind rule", header, rd.ID)
+	}
+	for _, want := range []string{"Never cache greetings", "approve", "revise", "discard"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("decision show printed %q, want %q in it", shown, want)
+		}
+	}
+	if code, _, stderr := r.nightshift("decide", ruleID, "--option", "revise"); code == 0 || !strings.Contains(stderr, "comment") {
+		t.Errorf("decide --option revise without a comment = %d (stderr %q), want a refusal that asks for the comment", code, stderr)
+	}
+	if code, _, stderr := r.nightshift("decide", ruleID, "--option", "approve"); code != 0 {
+		t.Fatalf("decide approve exit code = %d (stderr %q)", code, stderr)
+	}
+
+	changes := f.hub.Changes("demo")
+	if len(changes) != 1 {
+		t.Fatalf("the hub holds the changes %+v of demo, want one", changes)
+	}
+	number := changes[0].Number
+	var landed string
+	eventually(t, r, "origin at the rule's landed commit", func() bool {
+		ch, _ := f.hub.Change("demo", number)
+		landed = ch.LandedSHA
+		return landed != "" && f.hub.OriginHead("demo") == landed
+	})
+	checks := f.hub.Checks("demo", number)
+	if len(checks) != 3 {
+		t.Errorf("the checks = %+v, want three", checks)
+	}
+	for _, c := range checks {
+		if c.Status != "passed" || c.Version != 1 || c.Summary != "rule approved by the owner" {
+			t.Errorf("the check %+v, want passed on version 1 with the summary rule approved by the owner", c)
+		}
+	}
+	diff := exec.Command("git", "diff", "--name-only", before, landed)
+	diff.Dir = f.repo.Dir()
+	if out, err := diff.Output(); err != nil || string(out) != "docs/adr/02-never-cache-greetings.md\n" {
+		t.Errorf("the files the landed commit changes = %q (%v), want the ADR alone", out, err)
+	}
+	thread := strconv.FormatInt(it.Thread, 10)
+	eventually(t, r, "the entries rule_landed and rule_published", func() bool {
+		return inOrder(threadLines(t, r, thread), []string{
+			fmt.Sprintf("rule_landed rule for decision %s landed as %s", id, landed),
+			fmt.Sprintf("rule_published rule for decision %s is on origin", id),
+		})
+	})
+	var scoped []hubtest.Session
+	for _, s := range f.hub.Sessions() {
+		if s.Archetype == "planner" && string(s.Metadata) == fmt.Sprintf(`{"scope":"rule-%s"}`, id) {
+			scoped = append(scoped, s)
+		}
+	}
+	if len(scoped) != 1 {
+		t.Errorf("the hub's sessions = %+v, want one planner of the scope rule-%s", f.hub.Sessions(), id)
+	}
+}
+
+// testClock is a daemon's time that the test sets, in the zone it was
+// made in, which is the daemon's.
+type testClock struct {
+	now  atomic.Int64
+	zone *time.Location
+}
+
+func newTestClock(at time.Time) *testClock {
+	c := &testClock{zone: at.Location()}
+	c.Set(at)
+	return c
+}
+
+func (c *testClock) Now() time.Time   { return time.Unix(0, c.now.Load()).In(c.zone) }
+func (c *testClock) Set(at time.Time) { c.now.Store(at.UnixNano()) }
+
+func TestDaemon_WritesTheMorningsBriefAndAnswersTheNumbers(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	table, docs := notifyScript(t)
+	w := withWorkspaceConfig(t, "demo", table)
+	zone := time.FixedZone("", 2*3600)
+	morning := func(h, m int) time.Time { return time.Date(2026, 11, 28, h, m, 0, 0, zone) }
+	c := newTestClock(morning(7, 59))
+	r := startDaemon(t, w.files, daemon.Env{Clock: c.Now, BriefInterval: 10 * time.Millisecond, Wire: wireTestKind(t),
+		NoPlanSteps: true, NoImplSteps: true, NoLandSteps: true, NoPublishSteps: true})
+	registerWorkspace(t, r, "demo")
+
+	done, err := r.d.Items().Create(ctx, item.NewItem{Workspace: "demo", Text: "Add a greeting"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []string{"ready", "implementing", "reviewing", "landing", "verifying", "publishing", "done"} {
+		if _, err := r.d.Items().Transition(ctx, done.Number, to, ""); err != nil {
+			t.Fatalf("Transition(%s): %v", to, err)
+		}
+	}
+	for n, s := range []struct {
+		role   string
+		tokens int64
+	}{{session.RoleImplementer, 1000}, {session.RoleReviewer, 200}} {
+		end := morning(7, 0).Add(time.Duration(n) * time.Minute)
+		if err := r.d.Sessions().RecordEnded(ctx, session.Record{ID: "s-" + strconv.Itoa(n), Item: done.Number, Workspace: "demo",
+			Role: s.role, Step: "implement", Outcome: session.Completed, Tokens: s.tokens, StartedAt: end.Add(-time.Hour), EndedAt: end}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waiting, err := r.d.Items().Create(ctx, item.NewItem{Workspace: "demo", Text: "Add a farewell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.d.Inbox().Open(ctx, inbox.OpenRequest{Kind: "test", Thread: waiting.Thread, Question: "Say goodbye?", Recommended: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	thread, err := r.d.Inbox().BriefThread(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	briefs := func() int {
+		entries, err := r.d.Inbox().Entries(ctx, thread.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+	if n := briefs(); n != 0 {
+		t.Fatalf("before 08:00 the brief thread holds %d entries, want none", n)
+	}
+	c.Set(morning(8, 0))
+	eventually(t, r, "the morning's brief", func() bool { return briefs() == 1 })
+
+	if code, stdout, _ := r.nightshift("inbox", "--unread"); code != 0 || !strings.Contains(stdout, "daily brief") {
+		t.Errorf("inbox --unread = %d %q, want the brief thread listed", code, stdout)
+	}
+	_, shown, _ := r.nightshift("thread", "show", strconv.FormatInt(thread.ID, 10))
+	for _, want := range []string{"  done:\n    #1 Add a greeting", "  decisions open:\n", ": Say goodbye?",
+		"  tokens: planner 0, implementer 1000, reviewer 200, total 1200 of ", "  last 30 days:\n"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("thread show printed %q, want %q in it", shown, want)
+		}
+	}
+	eventually(t, r, "the brief's notification", func() bool {
+		var told int
+		for _, doc := range notified(t, docs) {
+			if doc["event"] == "brief" && doc["thread"] == "/api/v1/threads/"+strconv.FormatInt(thread.ID, 10) {
+				told++
+			}
+		}
+		return told == 1
+	})
+	if code, stdout, _ := r.nightshift("stats", "demo", "--days", "7"); code != 0 || !strings.HasPrefix(stdout, "demo, last 7 days\n  done 1, abandoned 0\n") {
+		t.Errorf("stats demo --days 7 = %d %q, want the seven lines of demo with one item done", code, stdout)
+	}
+	c.Set(morning(11, 0))
+	if code, stdout, _ := r.nightshift("brief"); code != 0 || !strings.HasPrefix(stdout, "brief ") {
+		t.Errorf("nightshift brief = %d %q, want the brief since the morning's", code, stdout)
+	}
+	if n := briefs(); n != 1 {
+		t.Errorf("after nightshift brief the brief thread holds %d entries, want still 1", n)
+	}
+}
+
+func TestDaemon_WritesBackToAnImportedIssueAcrossAForgeOutage(t *testing.T) {
+	t.Parallel()
+	w := withWorkspace(t, "demo")
+	w.hub.AddIssue("demo", hubtest.Issue{Number: 7, Title: "Greet the person"})
+	c := newTestClock(time.Now())
+	r := startDaemon(t, w.files, daemon.Env{Clock: c.Now, ForgeInterval: 10 * time.Millisecond, PassInterval: passInterval,
+		NoPlanSteps: true, NoImplSteps: true, NoPublishSteps: true})
+	registerWorkspace(t, r, "demo")
+	code, stdout, stderr := r.nightshift("item", "import", "demo", "--issue", "7")
+	if code != 0 {
+		t.Fatalf("item import exit code = %d (stderr %q)", code, stderr)
+	}
+	_, thread := threadOf(t, stdout, "1")
+	if _, err := r.d.Items().Transition(t.Context(), 1, item.StatePlanning, ""); err != nil {
+		t.Fatal(err)
+	}
+	comments := func() []string { return w.hub.PostedComments("demo", 7) }
+
+	rec := changeToLanding(t, r, w.hub, 1, "s-1", map[string]string{"api/greet.go": "package api\n"})
+	eventually(t, r, "the approval's comment on issue 7", func() bool { return len(comments()) == 1 })
+	if got := comments()[0]; !strings.Contains(got, fmt.Sprintf("change %d of demo", rec.Change)) {
+		t.Errorf("issue 7's comment is %q, want it to name change %d of demo", got, rec.Change)
+	}
+	w.hub.FailNext(hubtest.RouteIssueComment, hubtest.ErrorAnswer{Status: http.StatusBadGateway, Name: "forge_unreachable", Message: "the forge did not answer"})
+	itemShows(t, r, 1, "state: "+item.StateVerifying)
+	landed, _ := w.hub.Change("demo", rec.Change)
+	for _, to := range []string{item.StatePublishing, item.StateDone} {
+		if _, err := r.d.Items().Transition(t.Context(), 1, to, ""); err != nil {
+			t.Fatalf("moving item 1 to %s: %v", to, err)
+		}
+	}
+	eventually(t, r, "the done comment's failed try", func() bool { return len(w.hub.Sent(http.MethodPost, "/issues/7/comments")) == 2 })
+	time.Sleep(50 * time.Millisecond)
+	if is, _ := w.hub.Issue("demo", 7); len(comments()) != 1 || is.State != "open" {
+		t.Errorf("before the clock moved issue 7 is %s with the comments %q, want open with the approval's alone", is.State, comments())
+	}
+	itemShows(t, r, 1, "state: "+item.StateDone)
+
+	c.Set(c.Now().Add(10 * time.Minute))
+	eventually(t, r, "the done comment and the close of issue 7", func() bool {
+		is, _ := w.hub.Issue("demo", 7)
+		return len(comments()) == 2 && is.State == "closed"
+	})
+	if got := comments()[1]; landed.LandedSHA == "" || got != "nightshift: done. Commit "+landed.LandedSHA+" is on origin." {
+		t.Errorf("issue 7's second comment is %q, want it to name the landed commit %q", got, landed.LandedSHA)
+	}
+	for _, line := range threadLines(t, r, thread) {
+		if strings.HasPrefix(line, forge.EntryForgeFailed) {
+			t.Errorf("the item's thread holds %q, want no forge_failed entry", line)
+		}
 	}
 }

@@ -526,9 +526,29 @@ func (i *Inbox) SetUrgent(ctx context.Context, id int64, urgent bool) error {
 }
 
 // OpenDecisions returns the open decisions in the thread of the work item
-// item, oldest first.
+// item that hold it, oldest first: those of a detached kind are left out.
 func (i *Inbox) OpenDecisions(ctx context.Context, item int64) ([]Decision, error) {
-	return decisions(ctx, i.db, `d.state = 'open' AND t.kind = 'item' AND t.item = ? ORDER BY d.opened_at, d.id`, item)
+	where, args := i.holding(`d.state = 'open' AND t.kind = 'item' AND t.item = ?`, item)
+	return decisions(ctx, i.db, where+` ORDER BY d.opened_at, d.id`, args...)
+}
+
+// holding is where, with its args, narrowed to the decisions that hold
+// their item: those of a detached kind are left out (ADR 12).
+func (i *Inbox) holding(where string, args ...any) (string, []any) {
+	if kinds := i.detached(); len(kinds) > 0 {
+		where += ` AND d.kind NOT IN (?` + strings.Repeat(", ?", len(kinds)-1) + `)`
+		for _, k := range kinds {
+			args = append(args, k)
+		}
+	}
+	return where, args
+}
+
+// WorkspaceDecisions returns every decision of the threads of the
+// workspace slug, those of its items and its own, in every state, oldest
+// first.
+func (i *Inbox) WorkspaceDecisions(ctx context.Context, slug string) ([]Decision, error) {
+	return decisions(ctx, i.db, `t.workspace = ? ORDER BY d.opened_at, d.id`, slug)
 }
 
 // openDecisionsOf returns the open decisions of each of the threads ids,

@@ -549,6 +549,51 @@ have, a missing required comment, a decision already answered (with
 `--json`, the error body on stdout holds the first answer) or closed. No id
 or no `--option` is a usage error.
 
+`--record` asks nightshift to keep the answer as a rule of the workspace:
+for a decision of any kind but `rule`, of a workspace's or an item's
+thread, a planner session writes it into the repository on a fork of its
+own and the person is asked to approve its text with a decision of the
+kind `rule` (see the API's *The kind `rule`*).
+
+### `nightshift stats`
+
+```
+nightshift stats [<slug>] [--days <N>]
+```
+
+Prints the outcome numbers of each registered workspace, or of `<slug>`,
+over the last `N` times 24 hours (`N` from 1 to 365, 30 when absent), from
+`GET /api/v1/stats`:
+
+```
+demo, last 30 days
+  done 2, abandoned 1
+  first pass 50%, sessions per item 4
+  reverted 1, taken over 1
+  decisions per done item 1.5, decision wait 2h 0m
+  creation to done 14h 0m
+  tokens per done item 1175
+```
+
+A number with nothing to count is `-` (and `first pass -` without the
+`%`); a duration is `<d>d <h>h` from 24 hours on, `<h>h <m>m` from one
+hour on and `<m>m` below, rounded down; a number without a fraction has no
+decimal point. With `--json` it prints the API's answer. A `--days` that is
+not a decimal integer from 1 to 365, a second slug or an unknown flag is a
+usage error; a workspace that is not registered is exit code 1 with the
+daemon's message.
+
+### `nightshift brief`
+
+```
+nightshift brief
+```
+
+Prints the text of the brief of the time since the last daily brief (24
+hours back without one) to now, from `GET /api/v1/brief`, also when the
+daily brief would be left out; it stores nothing and marks nothing. With
+`--json` it prints the API's answer. An argument is a usage error.
+
 ### `nightshift watch`
 
 ```

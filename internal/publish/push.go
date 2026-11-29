@@ -17,10 +17,11 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
-// The kinds of the entries the service writes to an item's thread.
+// The kinds of the entries the service writes to an item's thread. The
+// brief repeats the text of EntryPublished for each item done.
 const (
 	entryPush      = "push"
-	entryPublished = "published"
+	EntryPublished = "published"
 )
 
 // retried are the error answers of a push that are tried again, after the
@@ -239,7 +240,7 @@ func (s *Service) published(ctx context.Context, it item.Item, branch, result st
 			return err
 		}
 		text := fmt.Sprintf("change %d is on origin as %s; %d tokens spent", number, landed, tokens)
-		if _, err := s.cfg.Inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: entryPublished, Text: text, Unread: true}); err != nil {
+		if _, err := s.cfg.Inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: EntryPublished, Text: text, Unread: true}); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO publish_items (item, written_at) VALUES (?, ?) ON CONFLICT (item) DO NOTHING`,
@@ -290,4 +291,68 @@ func nameOf(he *hub.Error) string {
 		return he.ErrorType
 	}
 	return he.Code
+}
+
+// PushTip pushes the default branch of the workspace slug to origin once,
+// for a part of nightshift that landed a commit no item carries, and
+// reports whether origin has it now: true for pushed and up_to_date. It
+// asks nothing and returns false with the reason while the workspace is
+// red or held, a tip a sync brought in awaits its health command, the hub
+// is not available to the worker token, an item of the workspace is
+// verifying or the branch's head is not a commit the health command
+// passed on, which it does not run itself: the hub pushes the head,
+// whatever it is (ADR 10, ADR 12). A push the hub answers with an error
+// returns false and that error. It opens no decision, changes no state,
+// writes no entry, counts no failed push and tries nothing again; what
+// PublishStep and Retry count of a workspace's pushes is theirs alone.
+func (s *Service) PushTip(ctx context.Context, slug string) (bool, error) {
+	unlock, err := s.lock(ctx, slug)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	ws, err := s.cfg.Workspaces.Get(ctx, slug)
+	if err != nil {
+		return false, err
+	}
+	switch ws.State {
+	case workspace.Red:
+		return false, errors.New("workspace red")
+	case workspace.Held:
+		return false, errors.New("workspace held")
+	}
+	if pending, err := s.cfg.Health.TipPending(ctx, slug); err != nil || pending {
+		if err == nil {
+			err = errors.New("tip pending")
+		}
+		return false, err
+	}
+	if !s.cfg.Hub.Available(hub.Worker) {
+		return false, errors.New("hub unavailable")
+	}
+	verifying, err := s.cfg.Items.List(ctx, item.Filter{Workspace: slug, State: item.StateVerifying})
+	if err != nil {
+		return false, err
+	}
+	if len(verifying) > 0 {
+		return false, errors.New("item verifying")
+	}
+	w, err := s.cfg.Hub.Workspace(ctx, slug)
+	if err != nil {
+		return false, fmt.Errorf("workspace %s: %w", slug, err)
+	}
+	if ok, err := s.cfg.Health.Verified(ctx, slug, w.HeadSHA); err != nil || !ok {
+		if err == nil {
+			err = fmt.Errorf("head %s not verified", w.HeadSHA)
+		}
+		return false, err
+	}
+	res, err := s.cfg.Hub.Push(ctx, slug, w.DefaultBranch)
+	if err != nil {
+		return false, err
+	}
+	if res.Result != "pushed" && res.Result != "up_to_date" {
+		return false, fmt.Errorf("the push of %s of %s answered %q", w.DefaultBranch, slug, res.Result)
+	}
+	return true, nil
 }

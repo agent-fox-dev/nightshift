@@ -144,10 +144,10 @@ func (r *run) writeEnd(tx *event.Tx, outcome, reason string, ended time.Time) er
 			tokenID = r.token.TokenID
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions
-			(id, item, workspace, fork, role, model, step, status, reason, hub_token_id, started_at, ended_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, item, workspace, fork, role, model, step, status, reason, hub_token_id, started_at, ended_at, thread, scope)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			r.id, r.spec.Item, r.item.Workspace, r.spec.Fork, r.spec.Role, r.model, r.spec.Step, outcome, reason,
-			tokenID, r.started.UnixNano(), ended.UnixNano()); err != nil {
+			tokenID, r.started.UnixNano(), ended.UnixNano(), r.storedThread(), r.spec.Scope.Key); err != nil {
 			return err
 		}
 	}

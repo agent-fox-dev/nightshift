@@ -10,6 +10,12 @@ import (
 type Kind struct {
 	Name    string
 	Options []Option
+	// Detached is a kind whose decision holds nothing of the item whose
+	// thread it is opened in: OpenDecisions, which the item's waiting and
+	// what closes an item's decisions read, and NotCarriedOut, which the
+	// scheduler holds an item on, leave it out, while the person's lists
+	// show it as any other.
+	Detached bool
 }
 
 // Option is one answer a decision offers: its key, what choosing it does,
@@ -54,7 +60,7 @@ func (i *Inbox) RegisterKind(k Kind) error {
 	if _, ok := i.kinds[k.Name]; ok {
 		return invalid("decision kind %s is already declared", k.Name)
 	}
-	i.kinds[k.Name] = Kind{Name: k.Name, Options: slices.Clone(k.Options)}
+	i.kinds[k.Name] = Kind{Name: k.Name, Options: slices.Clone(k.Options), Detached: k.Detached}
 	return nil
 }
 
@@ -95,7 +101,20 @@ func (i *Inbox) Kind(name string) (Kind, bool) {
 	if !ok {
 		return Kind{}, false
 	}
-	return Kind{Name: k.Name, Options: slices.Clone(k.Options)}, true
+	return Kind{Name: k.Name, Options: slices.Clone(k.Options), Detached: k.Detached}, true
+}
+
+// detached is the names of the declared kinds that are detached.
+func (i *Inbox) detached() []string {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	var out []string
+	for name, k := range i.kinds {
+		if k.Detached {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // handler is the handler of option in a decision of kind, nil when none

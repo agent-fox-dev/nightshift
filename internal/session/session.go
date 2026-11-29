@@ -39,10 +39,23 @@ const (
 	Interrupted = "interrupted"
 )
 
+// Scope is what a session that belongs to no item works for: the
+// workspace it counts toward, the thread its entries go to and the key of
+// its directory under sessions.dir. A Key of "" is no scope.
+type Scope struct {
+	Workspace string
+	Thread    int64
+	Key       string
+}
+
 // Spec is the session a step asks for.
 type Spec struct {
-	// Item is the number of the work item the session works for.
+	// Item is the number of the work item the session works for, 0 for a
+	// session of a scope.
 	Item int64
+	// Scope is what a session of no item works for; a session has an item
+	// or a scope, never both.
+	Scope Scope
 	// Role is RolePlanner, RoleImplementer or RoleReviewer.
 	Role string
 	// Step is the name of the item's step that asks for the session.
@@ -204,6 +217,92 @@ type Record struct {
 	Reason    string
 	Tokens    int64
 	StartedAt time.Time
+	// Item, Workspace and EndedAt are filled by Records: the item, 0 for
+	// a session of a scope, the workspace, and the end, zero while it
+	// runs.
+	Item      int64
+	Workspace string
+	EndedAt   time.Time
+}
+
+// RecordFilter selects the records of Records; a member left zero
+// selects nothing out.
+type RecordFilter struct {
+	Item      int64
+	Workspace string
+	// EndedFrom and EndedTo keep the sessions that ended at EndedFrom or
+	// later and before EndedTo; either one set leaves out the sessions
+	// that are running.
+	EndedFrom, EndedTo time.Time
+}
+
+// Records returns the sessions f selects, oldest start first, each with
+// its tokens counted as Usage.Tokens counts them.
+func (s *Service) Records(ctx context.Context, f RecordFilter) ([]Record, error) {
+	where, args := []string{"1"}, []any{}
+	if f.Item != 0 {
+		where, args = append(where, "item = ?"), append(args, f.Item)
+	}
+	if f.Workspace != "" {
+		where, args = append(where, "workspace = ?"), append(args, f.Workspace)
+	}
+	if !f.EndedFrom.IsZero() {
+		where, args = append(where, "ended_at >= ?"), append(args, f.EndedFrom.UnixNano())
+	}
+	if !f.EndedTo.IsZero() {
+		where, args = append(where, "ended_at < ?"), append(args, f.EndedTo.UnixNano())
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, item, workspace, role, step, status, reason,
+			input_tokens + cache_creation_tokens + output_tokens, started_at, ended_at
+		FROM sessions WHERE `+strings.Join(where, " AND ")+` ORDER BY started_at, rowid`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("the session records: %w", err)
+	}
+	defer rows.Close()
+	var out []Record
+	for rows.Next() {
+		var rec Record
+		var started int64
+		var ended sql.NullInt64
+		if err := rows.Scan(&rec.ID, &rec.Item, &rec.Workspace, &rec.Role, &rec.Step, &rec.Outcome, &rec.Reason, &rec.Tokens,
+			&started, &ended); err != nil {
+			return nil, fmt.Errorf("the session records: %w", err)
+		}
+		rec.StartedAt = time.Unix(0, started).UTC()
+		if ended.Valid {
+			rec.EndedAt = time.Unix(0, ended.Int64).UTC()
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("the session records: %w", err)
+	}
+	return out, nil
+}
+
+// RecordEnded stores rec as the record of a session that ended, as the
+// store would keep it had the service run it, its tokens counted as
+// input tokens; it is for a store seeded with sessions that were never
+// run. A record with no id, an outcome that is not one of an end or no
+// end is refused.
+func (s *Service) RecordEnded(ctx context.Context, rec Record) error {
+	switch {
+	case rec.ID == "":
+		return errors.New("a session record needs its id")
+	case rec.Outcome != Completed && rec.Outcome != Failed && rec.Outcome != Interrupted:
+		return fmt.Errorf("session %s: the outcome %q is not one of an ended session", rec.ID, rec.Outcome)
+	case rec.EndedAt.IsZero():
+		return fmt.Errorf("session %s: an ended session needs its end", rec.ID)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, item, workspace, fork, role, model, step, status, reason,
+			input_tokens, started_at, ended_at)
+		VALUES (?, ?, ?, '', ?, '', ?, ?, ?, ?, ?, ?)`,
+		rec.ID, rec.Item, rec.Workspace, rec.Role, rec.Step, rec.Outcome, rec.Reason, rec.Tokens,
+		rec.StartedAt.UnixNano(), rec.EndedAt.UnixNano())
+	if err != nil {
+		return fmt.Errorf("session %s: %w", rec.ID, err)
+	}
+	return nil
 }
 
 // Started returns the sessions of the item n of one of roles that started
@@ -310,6 +409,11 @@ func init() {
 			kind TEXT NOT NULL CHECK (kind IN ('usage', 'complete', 'revoke')),
 			body TEXT NOT NULL
 		)`,
+		// A session of a scope has no item to find its thread through
+		// after a restart: its row keeps the thread and the scope's key,
+		// 0 and empty for an item's.
+		`ALTER TABLE sessions ADD COLUMN thread INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE sessions ADD COLUMN scope TEXT NOT NULL DEFAULT ''`,
 	)
 }
 
@@ -354,8 +458,17 @@ type run struct {
 
 // Run runs the session spec asks for until it ends, and returns how it
 // ended; the error is nil whatever the outcome. A session that cannot be
-// started fails with the first line of the error that prevented it.
+// started fails with the first line of the error that prevented it. A
+// spec with neither an item nor a scope, or with both, or whose scope's
+// key is no name of a directory, is refused with an error before anything
+// is asked of the hub, recorded or written.
 func (s *Service) Run(ctx context.Context, spec Spec) (RunResult, error) {
+	if (spec.Item == 0) == (spec.Scope.Key == "") {
+		return RunResult{}, errors.New("a session needs an item or a scope")
+	}
+	if spec.Scope.Key != "" && !scopeKey.MatchString(spec.Scope.Key) {
+		return RunResult{}, fmt.Errorf("invalid scope key %q", spec.Scope.Key)
+	}
 	id, err := newID()
 	if err != nil {
 		return RunResult{}, err
@@ -461,6 +574,31 @@ func (s *Service) EndItem(ctx context.Context, n int64) error {
 	return s.d.Users.RemoveAll(ctx, s.itemDir(n))
 }
 
+// RemoveScope ends the running sessions of the scope key, as Interrupt
+// does, then removes the scope's directory, its clone and its sessions'
+// files, as the session user. The streams of its sessions are kept.
+func (s *Service) RemoveScope(ctx context.Context, key string) error {
+	if !scopeKey.MatchString(key) {
+		return fmt.Errorf("invalid scope key %q", key)
+	}
+	s.mu.Lock()
+	var runs []*run
+	for r := range s.running[0] {
+		if r.spec.Scope.Key == key {
+			r.cancel()
+			runs = append(runs, r)
+		}
+	}
+	s.mu.Unlock()
+	if err := s.await(ctx, runs); err != nil {
+		return err
+	}
+	if s.d.Dir == "" {
+		return nil
+	}
+	return s.d.Users.RemoveAll(ctx, s.scopeDir(key))
+}
+
 // RegisterWith makes items end an item's sessions and remove its
 // directory when the item is abandoned, before the abandon goes on, or
 // once it is done.
@@ -477,7 +615,9 @@ func (s *Service) RegisterWith(items *item.Service) {
 }
 
 // start reads the item, makes the prompt, registers the session on the
-// hub and mints its token, then records it as running.
+// hub and mints its token, then records it as running. A session of a
+// scope works for the scope's workspace and writes to its thread as an
+// item's does to the item's.
 func (r *run) start(ctx context.Context) error {
 	s, spec := r.s, r.spec
 	model, err := s.model(spec.Role)
@@ -485,7 +625,11 @@ func (r *run) start(ctx context.Context) error {
 		return err
 	}
 	r.model = model
-	if r.item, err = s.d.Items.Get(ctx, spec.Item); err != nil {
+	var metadata any = map[string]int64{"item": spec.Item}
+	if spec.Scope.Key != "" {
+		r.item = item.Item{Workspace: spec.Scope.Workspace, Thread: spec.Scope.Thread}
+		metadata = map[string]string{"scope": spec.Scope.Key}
+	} else if r.item, err = s.d.Items.Get(ctx, spec.Item); err != nil {
 		return err
 	}
 	if spec.Fork == "" {
@@ -494,13 +638,13 @@ func (r *run) start(ctx context.Context) error {
 	if s.d.Dir == "" {
 		return errors.New("sessions.dir is not set")
 	}
-	r.runDir = filepath.Join(s.itemDir(spec.Item), "run", r.id)
+	r.runDir = filepath.Join(r.dir(), "run", r.id)
 	if r.prompt, err = expandPrompt(spec.Prompt, r.runDir, spec.Inputs); err != nil {
 		return err
 	}
 	if _, err := s.d.Hub.CreateSession(ctx, hub.NewSession{
 		ID: r.id, WorkspaceSlug: r.item.Workspace, Archetype: spec.Role, Model: model,
-		Metadata: map[string]int64{"item": spec.Item},
+		Metadata: metadata,
 	}); err != nil {
 		return err
 	}
@@ -520,10 +664,10 @@ func (r *run) start(ctx context.Context) error {
 	r.token = tok
 	return s.d.Log.Tx(ctx, func(tx *event.Tx) error {
 		if _, err := tx.ExecContext(tx.Context(), `INSERT INTO sessions
-			(id, item, workspace, fork, role, model, step, status, hub_token_id, started_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+			(id, item, workspace, fork, role, model, step, status, hub_token_id, started_at, thread, scope)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
 			r.id, spec.Item, r.item.Workspace, spec.Fork, spec.Role, model, spec.Step, tok.TokenID,
-			r.started.UnixNano()); err != nil {
+			r.started.UnixNano(), r.storedThread(), spec.Scope.Key); err != nil {
 			return err
 		}
 		if _, err := s.d.Inbox.AppendTx(tx, r.item.Thread, inbox.Entry{
@@ -642,6 +786,33 @@ func (s *Service) model(role string) (string, error) {
 // itemDir is the directory of the item's clone and its sessions' files.
 func (s *Service) itemDir(n int64) string {
 	return filepath.Join(s.d.Dir, "items", fmt.Sprint(n))
+}
+
+// scopeKey is the form of a scope's key, the name of its directory.
+var scopeKey = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// scopeDir is the directory of the scope key's clone and its sessions'
+// files.
+func (s *Service) scopeDir(key string) string {
+	return filepath.Join(s.d.Dir, "scopes", key)
+}
+
+// dir is the directory of the session's clone and files: its scope's, or
+// its item's.
+func (r *run) dir() string {
+	if r.spec.Scope.Key != "" {
+		return r.s.scopeDir(r.spec.Scope.Key)
+	}
+	return r.s.itemDir(r.spec.Item)
+}
+
+// storedThread is the thread the session's row keeps: its scope's, 0 for
+// an item's, whose thread is the item's.
+func (r *run) storedThread() int64 {
+	if r.spec.Scope.Key != "" {
+		return r.spec.Scope.Thread
+	}
+	return 0
 }
 
 func (s *Service) now() time.Time { return time.Unix(0, s.d.Clock().UnixNano()).UTC() }

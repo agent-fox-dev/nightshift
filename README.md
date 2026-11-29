@@ -182,6 +182,16 @@ decide <id> --option <key>` answers one, and `nightshift watch` follows
 what happens. Set `[notify] command` to be told when you are needed
 ([docs/configuration.md](docs/configuration.md)).
 
+An answer given with `--record` is written back into the workspace's
+repository as a rule (an ADR, a steering line or a file under
+`docs/decisions/`), which lands only after you approved its text. Once a
+day, at `[brief] at`, the brief thread gets one entry saying what finished,
+what waits for you and what was spent; `nightshift brief` prints the same
+for the time since, and `nightshift stats [<slug>] [--days <N>]` the
+outcome numbers. An item imported from an issue comments on that issue
+when its plan is approved, when it is done (and closes it) and when it was
+reverted or abandoned.
+
 ## Documentation
 
 - [docs/cli.md](docs/cli.md): both programs, their flags, exit codes and signals

@@ -50,6 +50,8 @@ type sessionState struct {
 	usage    map[string][]Usage
 	minted   []string // PATs, in the order minted
 	errors   map[string]ErrorAnswer
+	// failNext are the answers FailNext queued, by route.
+	failNext map[string][]ErrorAnswer
 }
 
 // SetError makes the route, one of the Route constants, answer a with every
@@ -67,6 +69,20 @@ func (h *Hub) SetError(route string, a *ErrorAnswer) {
 		return
 	}
 	h.sess.errors[route] = *a
+}
+
+// FailNext makes the next request of the route, one of the Route
+// constants, answer a once the caller is authenticated, before any error
+// SetError gave the route; each call queues one more answer, and the
+// requests after them are answered as before. A status of Hang never
+// answers.
+func (h *Hub) FailNext(route string, a ErrorAnswer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.sess.failNext == nil {
+		h.sess.failNext = map[string][]ErrorAnswer{}
+	}
+	h.sess.failNext[route] = append(h.sess.failNext[route], a)
 }
 
 // Session is the session id the hub holds, and whether it holds it.
@@ -113,11 +129,14 @@ func (h *Hub) MintedTokens() []Token {
 	return out
 }
 
-// scripted answers the error SetError gave the route, and reports whether
-// it did.
+// scripted answers the next error FailNext queued for the route, else the
+// error SetError gave it, and reports whether it did.
 func (h *Hub) scripted(w http.ResponseWriter, r *http.Request, route string) bool {
 	h.mu.Lock()
 	a, ok := h.sess.errors[route]
+	if q := h.sess.failNext[route]; len(q) > 0 {
+		a, ok, h.sess.failNext[route] = q[0], true, q[1:]
+	}
 	quit := h.quit
 	h.mu.Unlock()
 	switch {

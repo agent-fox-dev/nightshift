@@ -554,3 +554,126 @@ func TestOpen_GoesOnWhenTheNotifyCommandFails(t *testing.T) {
 		t.Errorf("the log holds %q, want %q", got, want)
 	}
 }
+
+func TestOpenDecisions_LeavesOutTheDecisionsOfADetachedKind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.declareTest(t)
+	if err := f.inbox.RegisterKind(inbox.Kind{Name: "aside", Detached: true, Options: []inbox.Option{{Key: "ok", Does: "takes it"}}}); err != nil {
+		t.Fatal(err)
+	}
+	th := f.itemThread(t, 7)
+	held := f.open(t, th.ID, "Go on?")
+	aside, err := f.inbox.Open(ctx, inbox.OpenRequest{Kind: "aside", Thread: th.ID, Question: "Keep this?", Recommended: "ok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	open, err := f.inbox.OpenDecisions(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 1 || open[0].ID != held.ID {
+		t.Errorf("OpenDecisions(7) = %+v, want only decision %d of the kind that holds the item", open, held.ID)
+	}
+	if k, ok := f.inbox.Kind("aside"); !ok || !k.Detached {
+		t.Errorf("Kind(aside) = %+v, %v; want it declared detached", k, ok)
+	}
+	// The detached decision is still the person's to answer.
+	page, err := f.inbox.Decisions(ctx, inbox.DecisionQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []int64
+	for _, d := range page.Decisions {
+		listed = append(listed, d.ID)
+	}
+	if !slices.Equal(listed, []int64{held.ID, aside.ID}) {
+		t.Errorf("Decisions = %v, want both open decisions %v", listed, []int64{held.ID, aside.ID})
+	}
+	if d := f.decision(t, aside.ID); d.State != inbox.StateOpen || d.Kind != "aside" {
+		t.Errorf("Decision(%d) = %+v, want the open decision", aside.ID, d)
+	}
+}
+
+func TestWorkspaceDecisions_ListsEveryDecisionOfTheWorkspacesThreadsOldestFirst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.declareTest(t)
+	threads := f.itemThreads(t, []int64{7, 8}, func(n int64) string {
+		if n == 8 {
+			return "other"
+		}
+		return "demo"
+	}, func(int64) time.Time { return t0 })
+	own, err := f.inbox.WorkspaceThread(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.clock.Set(at(1))
+	answered := f.open(t, threads[0].ID, "Go on with 7?")
+	f.clock.Set(at(2))
+	f.open(t, threads[1].ID, "Go on with 8?")
+	f.clock.Set(at(3))
+	onWorkspace := f.open(t, own.ID, "Go on with demo?")
+	f.clock.Set(at(4))
+	closed := f.open(t, threads[0].ID, "And then?")
+	f.clock.Set(at(5))
+	f.answer(t, answered.ID, inbox.Answer{Option: "yes"})
+	if _, err := f.inbox.Close(ctx, closed.ID, "superseded"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := f.inbox.WorkspaceDecisions(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids, states []string
+	for _, d := range got {
+		ids = append(ids, fmt.Sprint(d.ID))
+		states = append(states, d.State)
+	}
+	wantIDs := []string{fmt.Sprint(answered.ID), fmt.Sprint(onWorkspace.ID), fmt.Sprint(closed.ID)}
+	if !slices.Equal(ids, wantIDs) || !slices.Equal(states, []string{inbox.StateAnswered, inbox.StateOpen, inbox.StateClosed}) {
+		t.Errorf("WorkspaceDecisions(demo) = %v in the states %v, want %v answered, open and closed", ids, states, wantIDs)
+	}
+	if len(got) > 0 && (got[0].Answer == nil || !got[0].Answer.Time.Equal(at(5)) || !got[0].OpenedAt.Equal(at(1))) {
+		t.Errorf("the answered decision = %+v, want it opened at %v and answered at %v", got[0], at(1), at(5))
+	}
+	if none, err := f.inbox.WorkspaceDecisions(ctx, "quiet"); err != nil || len(none) != 0 {
+		t.Errorf("WorkspaceDecisions(quiet) = %v, %v; want none", none, err)
+	}
+}
+
+func TestNotCarriedOut_LeavesOutTheAnswersOfADetachedKind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.declareTest(t)
+	if err := f.inbox.RegisterKind(inbox.Kind{Name: "aside", Detached: true, Options: []inbox.Option{{Key: "ok", Does: "takes it"}}}); err != nil {
+		t.Fatal(err)
+	}
+	th := f.itemThread(t, 7)
+	held := f.open(t, th.ID, "Go on?")
+	aside, err := f.inbox.Open(ctx, inbox.OpenRequest{Kind: "aside", Thread: th.ID, Question: "Keep this?", Recommended: "ok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.answer(t, aside.ID, inbox.Answer{Option: "ok"})
+	f.answer(t, held.ID, inbox.Answer{Option: "yes"})
+
+	for _, n := range []int64{7, 0} {
+		got, err := f.inbox.NotCarriedOut(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].ID != held.ID {
+			t.Errorf("NotCarriedOut(%d) = %+v, want only decision %d of the kind that holds the item", n, got, held.ID)
+		}
+	}
+	if n := f.pending(t); n != 2 {
+		t.Errorf("Pending = %d, want both answers still to carry out", n)
+	}
+}

@@ -132,13 +132,17 @@ func TestAppend_StoresEntriesInSeqOrderAndMarksTheThreadUnread(t *testing.T) {
 	}
 	appended = append(appended,
 		f.appendAt(t, th.ID, at(3), inbox.Entry{Kind: "decision_opened", Text: "c", Unread: true}),
-		f.appendAt(t, th.ID, at(4), inbox.Entry{Kind: "x", Text: "d", Unread: true}))
+		f.appendAt(t, th.ID, at(4), inbox.Entry{Kind: "x", Text: "d", Unread: true}),
+		// An entry that carries its time is stored at it, the thread's
+		// activity at the clock's.
+		f.appendAt(t, th.ID, at(6), inbox.Entry{Kind: "brief", Text: "e", Time: at(5)}))
 
 	want := []inbox.Entry{
 		{Seq: 1, Time: at(1), Kind: "state", Text: "a"},
 		{Seq: 2, Time: at(2), Kind: "check", Text: "b"},
 		{Seq: 3, Time: at(3), Kind: "decision_opened", Text: "c", Unread: true},
 		{Seq: 4, Time: at(4), Kind: "x", Text: "d", Unread: true},
+		{Seq: 5, Time: at(5), Kind: "brief", Text: "e", Unread: true},
 	}
 	if got := fmt.Sprint(appended); got != fmt.Sprint(want) {
 		t.Errorf("Append returned %s, want %s", got, fmt.Sprint(want))
@@ -148,8 +152,8 @@ func TestAppend_StoresEntriesInSeqOrderAndMarksTheThreadUnread(t *testing.T) {
 		t.Errorf("Entries = %s (%v), want %s", got, err, fmt.Sprint(want))
 	}
 	unread, err := f.inbox.Thread(ctx, th.ID)
-	if err != nil || !unread.Unread || !unread.LastActivity.Equal(at(4)) {
-		t.Errorf("after the entries that mark it, the thread is %+v (%v), want it unread with last_activity %v", unread, err, at(4))
+	if err != nil || !unread.Unread || !unread.LastActivity.Equal(at(6)) {
+		t.Errorf("after the entries that mark it, the thread is %+v (%v), want it unread with last_activity %v", unread, err, at(6))
 	}
 	var marks []bool
 	for _, ev := range f.eventsAfter(t, before) {
@@ -162,7 +166,7 @@ func TestAppend_StoresEntriesInSeqOrderAndMarksTheThreadUnread(t *testing.T) {
 		}
 		marks = append(marks, data.Unread)
 	}
-	if got, want := fmt.Sprint(marks), "[false false true true]"; got != want {
+	if got, want := fmt.Sprint(marks), "[false false true true true]"; got != want {
 		t.Errorf("the thread.updated events carry unread %s, want %s", got, want)
 	}
 }

@@ -92,10 +92,11 @@ func (i *Inbox) noteFailure(ctx context.Context, d Decision, failed error) error
 
 // NotCarriedOut returns the answered decisions of the work item item,
 // with 0 of every item, whose answer is not carried out yet, in the order
-// they were answered.
+// they were answered. The answers of a detached kind are left out: they
+// hold nothing of the item, however long their handler fails (ADR 12).
 func (i *Inbox) NotCarriedOut(ctx context.Context, item int64) ([]Decision, error) {
-	return decisions(ctx, i.db, `d.state = 'answered' AND d.carried_out = 0 AND t.kind = 'item' AND (? = 0 OR t.item = ?) ORDER BY d.answered_at, d.id`,
-		item, item)
+	where, args := i.holding(`d.state = 'answered' AND d.carried_out = 0 AND t.kind = 'item' AND (? = 0 OR t.item = ?)`, item, item)
+	return decisions(ctx, i.db, where+` ORDER BY d.answered_at, d.id`, args...)
 }
 
 // Pending is the number of stored answers not carried out yet.

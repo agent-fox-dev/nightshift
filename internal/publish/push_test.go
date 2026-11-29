@@ -2,6 +2,7 @@ package publish_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/health"
+	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
@@ -545,4 +547,112 @@ func TestPublishStep_ReturnsTheErrorOfASyncThatSaysNothingOfOrigin(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestPushTip_PushesTheDefaultBranchOnceAndOnlyAVerifiedHeadOfAWorkspaceThatMayPublish(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// given sets the workspace up.
+		given func(t *testing.T, f *fixture)
+		// ok and err are what PushTip returns, err "" for nil; refused
+		// names the hub's error a refused push returns, and pushes how
+		// many pushes the hub saw; quiet is a refusal made without a
+		// request to the hub.
+		ok      bool
+		err     string
+		refused string
+		pushes  int
+		quiet   bool
+	}{
+		{name: "a head origin lacks is pushed", given: func(t *testing.T, f *fixture) {
+			f.health.pass("demo", f.repo.AddCommit(t, map[string]string{"rule.md": "Never cache.\n"}, "Add the rule"))
+		}, ok: true, pushes: 1},
+		{name: "a head origin has is up to date", given: func(*testing.T, *fixture) {}, ok: true, pushes: 1},
+		{name: "a red workspace", given: func(t *testing.T, f *fixture) { f.ws.set("demo", workspace.Red) }, err: "workspace red", quiet: true},
+		{name: "a held workspace", given: func(t *testing.T, f *fixture) { f.ws.set("demo", workspace.Held) }, err: "workspace held", quiet: true},
+		{name: "a tip awaiting its health command", given: func(t *testing.T, f *fixture) { f.health.set("demo", true) }, err: "tip pending", quiet: true},
+		{name: "a hub not available to the worker token", given: func(t *testing.T, f *fixture) { f.hub.Lose(t, f.client.Ready) },
+			err: "hub unavailable", quiet: true},
+		{name: "an item of the workspace verifying", given: func(t *testing.T, f *fixture) { f.walkedItem(t, item.StateVerifying) },
+			err: "item verifying"},
+		{name: "a head no health command passed on", given: func(t *testing.T, f *fixture) {
+			f.repo.AddCommit(t, map[string]string{"later.go": "package main\n"}, "Later")
+		}, err: "not verified"},
+		{name: "a push origin refuses", given: func(t *testing.T, f *fixture) {
+			f.health.pass("demo", f.repo.AddCommit(t, map[string]string{"rule.md": "Never cache.\n"}, "Add the rule"))
+			f.hub.ScriptPush("demo", hubtest.PushAnswer{Error: &hubtest.ErrorAnswer{Status: http.StatusUnprocessableEntity,
+				Name: "origin_rejected", Message: "protected branch"}})
+		}, refused: "origin_rejected", pushes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			tc.given(t, f)
+			before := f.workspaceEntries(t)
+			head := f.repo.Head(t)
+			requests := len(f.hub.Requests())
+
+			ok, err := f.svc.PushTip(context.Background(), "demo")
+
+			if sent := f.hub.Requests()[requests:]; tc.quiet && len(sent) != 0 {
+				t.Errorf("the hub saw %d requests, the first %s %s, want none", len(sent), sent[0].Method, sent[0].Path)
+			}
+
+			var he *hub.Error
+			switch {
+			case tc.refused != "":
+				if ok || !errors.As(err, &he) || !he.Named(tc.refused) {
+					t.Errorf("PushTip = %v, %v; want false and the hub's %s", ok, err, tc.refused)
+				}
+			case tc.err == "":
+				if !ok || err != nil {
+					t.Errorf("PushTip = %v, %v; want true, nil", ok, err)
+				}
+			case ok || err == nil || !strings.Contains(err.Error(), tc.err) || errors.As(err, &he):
+				t.Errorf("PushTip = %v, %v; want false and an error naming %q", ok, err, tc.err)
+			}
+			if tc.name == "a head no health command passed on" && err != nil && err.Error() != "head "+head+" not verified" {
+				t.Errorf("PushTip's error = %q, want %q", err, "head "+head+" not verified")
+			}
+			pushes := f.pushes()
+			if len(pushes) != tc.pushes {
+				t.Errorf("the hub saw %d pushes, want %d", len(pushes), tc.pushes)
+			}
+			if len(pushes) == 1 && pushes[0].Body != "" {
+				t.Errorf("the push was sent with the body %q, want none, so never with force", pushes[0].Body)
+			}
+			if tc.ok && f.hub.OriginHead("demo") != head {
+				t.Errorf("origin holds %s, want the pushed head %s", f.hub.OriginHead("demo"), head)
+			}
+			if sets := f.ws.setStates(); len(sets) != 0 {
+				t.Errorf("the workspace's state was set to %v, want it unchanged", sets)
+			}
+			if after := f.workspaceEntries(t); after != before {
+				t.Errorf("the workspace's thread holds %d entries, want its %d", after, before)
+			}
+			if got := f.decisions(t); len(got) != 0 {
+				t.Errorf("origin decisions = %+v, want none", got)
+			}
+			if got := f.timers.pending(); len(got) != 0 {
+				t.Errorf("timers pending = %v, want no try again", got)
+			}
+			if got := f.failedPushes(t); got != 0 {
+				t.Errorf("the store counts %d failed pushes, want 0", got)
+			}
+			if got := f.health.verified(); len(got) != 0 {
+				t.Errorf("the health command was run on %q, want it run by no push", got)
+			}
+		})
+	}
+}
+
+// workspaceEntries is how many entries the thread of demo holds.
+func (f *fixture) workspaceEntries(t *testing.T) int {
+	t.Helper()
+	all, err := f.inbox.Entries(context.Background(), f.workspaceThread(t).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(all)
 }

@@ -178,8 +178,8 @@ func failureOf(stderr []byte, code int) string {
 	return "exit status " + strconv.Itoa(code)
 }
 
-// clone is the item's clone.
-func (r *run) clone() string { return filepath.Join(r.s.itemDir(r.spec.Item), "clone") }
+// clone is the clone of the session's item or scope.
+func (r *run) clone() string { return filepath.Join(r.dir(), "clone") }
 
 // writeInputs makes the session's run directory and writes its input
 // files there, as the session user.
