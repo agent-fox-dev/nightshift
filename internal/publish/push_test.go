@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/command"
+	"github.com/agent-fox-dev/nightshift/internal/health"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
@@ -321,10 +323,19 @@ func TestPublishStep_SendsNoPushWhileTheWorkspaceCannotPublish(t *testing.T) {
 				}
 			}
 		}},
-		{"the head of the default branch is a commit no health command passed on", func(t *testing.T, f *fixture) func() {
-			// A landing moved main after the item was verified.
+		{"another item of the workspace is landing and moved the head to a commit no health command passed on", func(t *testing.T, f *fixture) func() {
+			// A landing moved main after the item was verified; its own
+			// step of verifying runs the health command on it.
+			other := f.walkedItem(t, item.StateLanding)
 			head := f.repo.AddCommit(t, map[string]string{"later.go": "package main\n"}, "Later")
-			return func() { f.health.pass("demo", head) }
+			return func() {
+				for _, to := range []string{item.StateVerifying, item.StatePublishing} {
+					if _, err := f.items.Transition(context.Background(), other.Number, to, ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.health.pass("demo", head)
+			}
 		}},
 		{"a health run on a fast-forwarded tip is pending", func(t *testing.T, f *fixture) func() {
 			f.health.set("demo", true)
@@ -367,6 +378,63 @@ func TestPublishStep_SendsNoPushWhileTheWorkspaceCannotPublish(t *testing.T) {
 			f.step(t, it.Number)
 			if got := len(f.pushes()); got != 1 {
 				t.Errorf("once the condition ended the hub saw %d pushes, want 1", got)
+			}
+		})
+	}
+}
+
+func TestPublishStep_VerifiesAHeadALandOutsideNightshiftMovedBeforePushingIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		res  command.Result
+		// pushed is whether the hub sees the push, and state the item's
+		// state after the step.
+		pushed bool
+		state  string
+	}{
+		{"a head the health command passes on is pushed", command.Result{ExitCode: 0}, true, item.StateDone},
+		{"a head the health command fails on makes the workspace red", command.Result{ExitCode: 1, Tail: []string{"FAIL TestGreet"}},
+			false, item.StatePublishing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newHealthFixture(t)
+			it, _, landed := f.publishingItem(t)
+			// The step of verifying passed the item's landed commit.
+			if err := f.tips.VerifyTip(ctx, "demo", landed); err != nil {
+				t.Fatalf("VerifyTip(%s) = %v", landed, err)
+			}
+			// Someone lands on the hub directly: no item of nightshift is
+			// verifying or landing that commit.
+			head := f.repo.AddCommit(t, map[string]string{"outside.go": "package main\n"}, "Outside")
+			f.ws.answer(tc.res)
+
+			if err := f.svc.PublishStep(ctx, f.get(t, it.Number)); err != nil {
+				t.Errorf("PublishStep = %v, want nil", err)
+			}
+
+			if got, want := f.ws.health(), []healthCall{{"demo", landed, 200}, {"demo", head, 200}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("RunHealth was called with %+v, want %+v", got, want)
+			}
+			if got := len(f.pushes()) == 1; got != tc.pushed {
+				t.Errorf("the hub saw %d pushes, want pushed %v", len(f.pushes()), tc.pushed)
+			}
+			if got := f.get(t, it.Number).State; got != tc.state {
+				t.Errorf("item %d is %s, want %s", it.Number, got, tc.state)
+			}
+			if tc.pushed {
+				if got := f.hub.OriginHead("demo"); got != head {
+					t.Errorf("origin's head is %s, want %s", got, head)
+				}
+				return
+			}
+			if got := f.ws.state("demo"); got != workspace.Red {
+				t.Errorf("demo is %s, want %s", got, workspace.Red)
+			}
+			if d := f.workspaceDecisions(t); len(d) != 1 || d[0].Kind != health.KindMainRed || !strings.Contains(evidence(d[0], "commits tried"), head) {
+				t.Errorf("the workspace's thread holds the decisions %+v, want one main_red naming %s", d, head)
 			}
 		})
 	}

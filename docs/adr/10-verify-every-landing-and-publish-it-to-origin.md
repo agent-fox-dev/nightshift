@@ -313,10 +313,19 @@ drift from the package.
   commit; otherwise it returns nil, counts nothing and the item stays
   `publishing`: a landing that moved `main` while it ran (an item in
   `landing` is neither `verifying` nor verified) would otherwise have
-  origin take a commit no health command ran on. A head moved by a land
-  nightshift did not ask waits for the next health run on it
+  origin take a commit no health command ran on. That wait holds only
+  while an item of the workspace is `landing`, whose own step of
+  `verifying` runs on what it landed. A head no item is landing was moved
+  by a land nightshift did not ask for (a person landing on the hub,
+  another tool), which no step of `verifying` would ever run on: the step
+  runs the health command on it through `Health.VerifyTip`, as on a tip a
+  sync brought in, and pushes it once it passed; a failure makes the
+  workspace `red`, an incident without an item with its `main_red`
+  decision on the workspace's thread, and the item stays `publishing`.
+  `retry` does the same, through the same read of the head
   (`internal/publish/push.go`,
-  `TestPublishStep_SendsNoPushWhileTheWorkspaceCannotPublish`).
+  `TestPublishStep_SendsNoPushWhileTheWorkspaceCannotPublish`,
+  `TestPublishStep_VerifiesAHeadALandOutsideNightshiftMovedBeforePushingIt`).
 - **`retry` pushes under the step's conditions.** After a sync that passed,
   no push is sent while the workspace is `red`, an item of it is
   `verifying` or the head is not verified; the answer is then carried out
@@ -409,6 +418,7 @@ drift from the package.
   `TestPublishStep_TriesAFailedPushAgainAMinuteApartAndThenHolds`,
   `TestPublishStep_KeepsTheCountOfFailedPushesAcrossARestart`,
   `TestPublishStep_SendsNoPushWhileTheWorkspaceCannotPublish`,
+  `TestPublishStep_VerifiesAHeadALandOutsideNightshiftMovedBeforePushingIt`,
   `TestPublishStep_CountsTheTokensOfTheItemsRepairs`,
   `TestPublishStep_FinishesAnItemOnceAfterAStop` and
   `TestPublishStep_ReturnsTheErrorOfASyncThatSaysNothingOfOrigin`
