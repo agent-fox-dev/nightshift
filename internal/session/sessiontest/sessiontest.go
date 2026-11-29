@@ -120,14 +120,20 @@ func (c Call) Record(name string) string {
 // call's own record directory, "$prompt", the argument after -p, and arg,
 // which prints the word after "--<name>" in the prompt, so that a prompt
 // "… --result {result}" gives the result file's path as "$(arg result)".
+// A call takes its number by making its record directory, which only one
+// of the calls started at the same time can: a counter in a file would
+// give two of them one number, and the test one call for both.
 // git commits without the machine's configuration.
 const claudeScript = `#!/bin/sh
 if [ "$1" = "--version" ]; then echo '1.0.0 (Claude Code)'; exit 0; fi
 d=%q
-n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
-echo "$n" > "$d/count"
+mkdir -p "$d/calls"
+n=1
+while ! mkdir "$d/calls/$n" 2>/dev/null; do
+	[ -d "$d/calls/$n" ] || { echo "fake claude: cannot record call $n" >&2; exit 1; }
+	n=$((n + 1))
+done
 rec="$d/calls/$n"
-mkdir -p "$rec"
 pwd > "$rec/.dir"
 for a in "$@"; do printf '%%s\0' "$a"; done > "$rec/.args"
 prompt=$2
