@@ -218,7 +218,7 @@ func (n *Notifier) run(event string, doc []byte) {
 		n.logf("notify: %s: timed out after %v%s", event, n.timeout, suffix(line))
 	case waitErr == nil:
 	case errors.As(waitErr, &exitErr):
-		n.logf("notify: %s: exit %d%s", event, exitCode(cmd.ProcessState), suffix(line))
+		n.logf("notify: %s: exit %d%s", event, command.ExitCode(cmd.ProcessState), suffix(line))
 	default:
 		n.logf("notify: %s: %v", event, waitErr)
 	}
@@ -228,13 +228,6 @@ func (n *Notifier) run(event string, doc []byte) {
 // shell's process id, which no other group can take while the shell is
 // not reaped.
 func killGroup(cmd *exec.Cmd) { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-
-func exitCode(state *os.ProcessState) int {
-	if ws, ok := state.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return 128 + int(ws.Signal())
-	}
-	return state.ExitCode()
-}
 
 // firstLine returns the first line r holds, cut at maxLineBytes, and reads
 // the rest to its end, so that the command never blocks on a full pipe.

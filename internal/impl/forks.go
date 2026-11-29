@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
@@ -103,21 +102,6 @@ func (s *Service) KeepForks(ctx context.Context, ticks <-chan time.Time) {
 	}
 }
 
-// restoreLock takes the lock of the restore of the item n and returns its
-// release: an item's fork is restored by one caller at a time, and the
-// others find it restored.
-func (s *Service) restoreLock(n int64) func() {
-	s.restoring.Lock()
-	l := s.restores[n]
-	if l == nil {
-		l = &sync.Mutex{}
-		s.restores[n] = l
-	}
-	s.restoring.Unlock()
-	l.Lock()
-	return l.Unlock
-}
-
 // RestoreFork replaces the fork of the item n when the hub no longer has
 // it: a fork expires while its item waits on the person. An item without
 // a fork, one that is done or abandoned, and one whose fork the hub still
@@ -144,7 +128,9 @@ func (s *Service) restoreLock(n int64) func() {
 // returns the hub's error and goes on from there at the next call, with
 // no second fork, branch or change.
 func (s *Service) RestoreFork(ctx context.Context, n int64) error {
-	defer s.restoreLock(n)()
+	// An item's fork is restored by one caller at a time; the others
+	// find it restored.
+	defer s.restoring.Lock(n)()
 	r, begun, err := s.readRestore(ctx, n)
 	if err != nil {
 		return err
@@ -278,17 +264,11 @@ func (s *Service) restore(ctx context.Context, n int64, r restore) error {
 
 // absent reports whether err is the hub's answer for a ref the workspace
 // does not have.
-func absent(err error) bool {
-	var he *hub.Error
-	return errors.As(err, &he) && he.Status == http.StatusNotFound && he.Named("ref_not_found")
-}
+func absent(err error) bool { return hub.Answered(err, http.StatusNotFound, "ref_not_found") }
 
 // exists reports whether err is the hub's answer for a branch that is
 // there already.
-func exists(err error) bool {
-	var he *hub.Error
-	return errors.As(err, &he) && he.Status == http.StatusConflict && he.Named("ref_exists")
-}
+func exists(err error) bool { return hub.Answered(err, http.StatusConflict, "ref_exists") }
 
 // commitPlan commits the package text kept for the item n to the item's
 // branch on its new fork, which rec names, on top of the fork's default

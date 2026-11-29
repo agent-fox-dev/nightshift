@@ -259,8 +259,7 @@ func (s *Service) abandon(ctx context.Context, r Rule, reason string) error {
 		return nil
 	}
 	_, err := s.c.Hub.AbandonChange(ctx, r.Workspace, r.Change, reason)
-	var he *hub.Error
-	if err != nil && !(errors.As(err, &he) && he.Status == http.StatusConflict && he.Named("change_closed")) {
+	if err != nil && !hub.Answered(err, http.StatusConflict, "change_closed") {
 		return err
 	}
 	return nil

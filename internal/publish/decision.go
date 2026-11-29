@@ -152,8 +152,7 @@ func (s *Service) mayRetryPush(ctx context.Context, slug string) (string, bool, 
 	if err != nil || ws.State == workspace.Red {
 		return "", false, err
 	}
-	verifying, err := s.cfg.Items.List(ctx, item.Filter{Workspace: slug, State: item.StateVerifying})
-	if err != nil || len(verifying) > 0 {
+	if verifying, err := s.holds(ctx, slug, item.StateVerifying); err != nil || verifying {
 		return "", false, err
 	}
 	return s.verifiedHead(ctx, slug)

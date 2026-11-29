@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
@@ -161,7 +160,7 @@ func (s *Service) StepAwaiting(ctx context.Context, it item.Item) error {
 	// again between the close of its decision and its move to planning.
 	// The answer is carried out after it, since an approval moves the item
 	// on and the hooks of that move may send a note back to the plan.
-	unlock := s.lockAwaiting(it.Number)
+	unlock := s.awaiting.Lock(it.Number)
 	locked := true
 	defer func() {
 		if locked {
@@ -213,20 +212,6 @@ func (s *Service) StepAwaiting(ctx context.Context, it item.Item) error {
 		return s.carryOut(ctx, it, p)
 	}
 	return s.ask(ctx, it, p)
-}
-
-// lockAwaiting takes the lock of the item n under which its plan is sent
-// back and returns its release.
-func (s *Service) lockAwaiting(n int64) func() {
-	s.mu.Lock()
-	l := s.awaiting[n]
-	if l == nil {
-		l = &sync.Mutex{}
-		s.awaiting[n] = l
-	}
-	s.mu.Unlock()
-	l.Lock()
-	return l.Unlock
 }
 
 // ask opens the plan decision of it, with what the plan p holds as its
@@ -508,7 +493,7 @@ func (s *Service) ReviseWith(ctx context.Context, n int64, comment, reason strin
 	if strings.TrimSpace(comment) == "" {
 		return &failure{is: ErrInvalid, message: "a plan is sent back with a comment"}
 	}
-	defer s.lockAwaiting(n)()
+	defer s.awaiting.Lock(n)()
 	it, err := s.items.Get(ctx, n)
 	if err != nil {
 		return err

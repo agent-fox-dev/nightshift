@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/command"
@@ -253,7 +252,7 @@ func (s *Service) ImportSpec(ctx context.Context, ws, spec string) (Item, error)
 	if !s.hubAvailable() || s.checkout == nil {
 		return Item{}, unavailable()
 	}
-	defer s.imports.lock(ws)()
+	defer s.imports.Lock(ws)()
 	dir, err := s.checkout(ctx, ws)
 	if err != nil {
 		return Item{}, fromHub(ctx, err)
@@ -368,26 +367,4 @@ func alreadyItem(err error, item int64, what string) error {
 		return err
 	}
 	return conflict("%s is already item %d", what, item)
-}
-
-// slugLocks hands out one mutex per workspace.
-type slugLocks struct {
-	mu sync.Mutex
-	m  map[string]*sync.Mutex
-}
-
-// lock locks slug's mutex and returns its unlock.
-func (l *slugLocks) lock(slug string) (unlock func()) {
-	l.mu.Lock()
-	if l.m == nil {
-		l.m = map[string]*sync.Mutex{}
-	}
-	m, ok := l.m[slug]
-	if !ok {
-		m = &sync.Mutex{}
-		l.m[slug] = m
-	}
-	l.mu.Unlock()
-	m.Lock()
-	return m.Unlock
 }

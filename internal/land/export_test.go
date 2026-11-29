@@ -26,7 +26,7 @@ func (s *Service) SetApprovedVersion(ctx context.Context, n int64, version int) 
 
 // OnReleaseWait makes fn be called with the item n whenever a report of
 // its release check waits for another one to end.
-func (s *Service) OnReleaseWait(fn func(n int64)) { s.releaseWait = fn }
+func (s *Service) OnReleaseWait(fn func(n int64)) { s.releases.Waiting = fn }
 
 // StopAfterOpeningApproval leaves the approval decision id as a daemon
 // that stopped between its open and its keeping leaves it.

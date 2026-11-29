@@ -72,7 +72,7 @@ func issuePath(slug string, number int64) string {
 // hub is a *Error in the returned error; a hub that gave no answer is not.
 func (c *Client) Issue(ctx context.Context, slug string, number int64) (IssueThread, error) {
 	var th IssueThread
-	if err := c.call(ctx, http.MethodGet, issuePath(slug, number), &th); err != nil {
+	if err := c.sendJSON(ctx, http.MethodGet, issuePath(slug, number), nil, &th); err != nil {
 		return IssueThread{}, fmt.Errorf("reading the issue #%d of %s: %w", number, slug, err)
 	}
 	return th, nil
@@ -84,7 +84,7 @@ func (c *Client) Issue(ctx context.Context, slug string, number int64) (IssueThr
 func (c *Client) IssueComments(ctx context.Context, slug string, number int64, cursor string) (CommentPage, error) {
 	var page CommentPage
 	path := issuePath(slug, number) + "/comments?cursor=" + url.QueryEscape(cursor)
-	if err := c.call(ctx, http.MethodGet, path, &page); err != nil {
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &page); err != nil {
 		return CommentPage{}, fmt.Errorf("reading the comments of the issue #%d of %s: %w", number, slug, err)
 	}
 	return page, nil
@@ -127,7 +127,7 @@ func (c *Client) CommentIssue(ctx context.Context, slug string, number int64, bo
 // it; closing a closed issue succeeds. Errors are as Issue's.
 func (c *Client) CloseIssue(ctx context.Context, slug string, number int64) error {
 	var closed Issue
-	if err := c.call(ctx, http.MethodPost, issuePath(slug, number)+"/close", &closed); err != nil {
+	if err := c.sendJSON(ctx, http.MethodPost, issuePath(slug, number)+"/close", nil, &closed); err != nil {
 		return fmt.Errorf("closing the issue #%d of %s: %w", number, slug, err)
 	}
 	return nil

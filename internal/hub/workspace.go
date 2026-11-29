@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -57,7 +56,7 @@ func workspacePath(slug string) string {
 // no answer is not.
 func (c *Client) Workspace(ctx context.Context, slug string) (Workspace, error) {
 	var w Workspace
-	if err := c.call(ctx, http.MethodGet, workspacePath(slug), &w); err != nil {
+	if err := c.sendJSON(ctx, http.MethodGet, workspacePath(slug), nil, &w); err != nil {
 		return Workspace{}, fmt.Errorf("reading the workspace %s: %w", slug, err)
 	}
 	return w, nil
@@ -68,7 +67,7 @@ func (c *Client) Workspace(ctx context.Context, slug string) (Workspace, error) 
 // hub is a *Error in the returned error; a hub that gave no answer is not.
 func (c *Client) Sync(ctx context.Context, slug string) (SyncResult, error) {
 	var res SyncResult
-	if err := c.call(ctx, http.MethodPost, workspacePath(slug)+"/sync", &res); err != nil {
+	if err := c.sendJSON(ctx, http.MethodPost, workspacePath(slug)+"/sync", nil, &res); err != nil {
 		return SyncResult{}, fmt.Errorf("syncing the workspace %s: %w", slug, err)
 	}
 	return res, nil
@@ -84,24 +83,6 @@ func (c *Client) SetForkTTL(ctx context.Context, fork, ttl string) error {
 	}{ttl}
 	if err := c.sendJSON(ctx, http.MethodPatch, workspacePath(fork), body, nil); err != nil {
 		return fmt.Errorf("setting the lifetime of the fork %s: %w", fork, err)
-	}
-	return nil
-}
-
-// call sends a request without a body for path with the worker credential
-// and decodes the answer into v.
-func (c *Client) call(ctx context.Context, method, path string, v any) error {
-	req, err := c.NewRequest(ctx, method, path, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := c.Do(ctx, Worker, req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
-		return fmt.Errorf("decoding the answer: %w", err)
 	}
 	return nil
 }
@@ -128,7 +109,7 @@ type PushResult struct {
 // refusals among them; a hub that gave no answer is not.
 func (c *Client) Push(ctx context.Context, slug, branch string) (PushResult, error) {
 	var res PushResult
-	if err := c.call(ctx, http.MethodPost, workspacePath(slug)+"/branches/"+url.PathEscape(branch)+"/push", &res); err != nil {
+	if err := c.sendJSON(ctx, http.MethodPost, workspacePath(slug)+"/branches/"+url.PathEscape(branch)+"/push", nil, &res); err != nil {
 		return PushResult{}, fmt.Errorf("pushing %s of %s to origin: %w", branch, slug, err)
 	}
 	return res, nil

@@ -62,7 +62,7 @@ func object(it Item, full bool) itemObject {
 	obj := itemObject{
 		Number: it.Number, Workspace: it.Workspace, Kind: it.Kind, Title: it.Title, State: it.State,
 		StateSince: it.StateSince.UTC(), CreatedAt: it.CreatedAt.UTC(), PlanApproval: it.PlanApproval,
-		Source: sourceObject(it.Source, full), Children: it.Children, Thread: threadPath(it.Thread), Markers: it.Markers,
+		Source: sourceObject(it.Source, full), Children: it.Children, Thread: inbox.ThreadPath(it.Thread), Markers: it.Markers,
 	}
 	if obj.Children == nil {
 		obj.Children = []int64{}

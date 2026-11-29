@@ -260,7 +260,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (Result, error) {
 	if waitErr != nil && !errors.As(waitErr, &exitErr) {
 		return Result{}, fmt.Errorf("command: %w", waitErr)
 	}
-	res.ExitCode = exitCode(cmd.ProcessState)
+	res.ExitCode = ExitCode(cmd.ProcessState)
 	return res, nil
 }
 
@@ -304,7 +304,9 @@ func (r *Runner) killGroup(cmd *exec.Cmd, end func()) {
 	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 }
 
-func exitCode(state *os.ProcessState) int {
+// ExitCode is the exit code of a process that ended, 128 plus the
+// signal's number for one a signal ended, as a shell reports it.
+func ExitCode(state *os.ProcessState) int {
 	if ws, ok := state.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 		return 128 + int(ws.Signal())
 	}

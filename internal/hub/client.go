@@ -68,6 +68,13 @@ func (e *Error) Named(name string) bool {
 	return e.Code == name || e.ErrorType == name
 }
 
+// Answered reports whether err holds the hub's answer of status that
+// names name.
+func Answered(err error, status int, name string) bool {
+	var he *Error
+	return errors.As(err, &he) && he.Status == status && he.Named(name)
+}
+
 // Token is Parley's Token object.
 type Token struct {
 	TokenID     string          `json:"token_id"`
@@ -128,9 +135,6 @@ type Client struct {
 
 // Option configures a Client.
 type Option func(*Client)
-
-// WithHTTPClient sends the requests through hc.
-func WithHTTPClient(hc *http.Client) Option { return func(c *Client) { c.http = hc } }
 
 // New returns a client of the hub at endpoint holding the worker and the
 // approver token.
@@ -572,7 +576,7 @@ func (c *Client) Ref(ctx context.Context, slug, name string) (Ref, error) {
 		parts[i] = url.PathEscape(p)
 	}
 	var ref Ref
-	if err := c.call(ctx, http.MethodGet, workspacePath(slug)+"/scm/refs/"+strings.Join(parts, "/"), &ref); err != nil {
+	if err := c.sendJSON(ctx, http.MethodGet, workspacePath(slug)+"/scm/refs/"+strings.Join(parts, "/"), nil, &ref); err != nil {
 		return Ref{}, fmt.Errorf("reading the ref %s of %s: %w", name, slug, err)
 	}
 	return ref, nil
@@ -660,18 +664,24 @@ func (c *Client) EvaluatePaths(ctx context.Context, slug string, paths []string)
 
 func sessionPath(id string) string { return "/api/v1/sessions/" + url.PathEscape(id) }
 
-// sendJSON sends body as JSON for path with the worker credential and
-// decodes the answer into v unless v is nil.
+// sendJSON sends body as JSON, or no body when it is nil, for path with
+// the worker credential and decodes the answer into v unless v is nil.
 func (c *Client) sendJSON(ctx context.Context, method, path string, body, v any) error {
-	data, err := json.Marshal(body)
+	var r io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		r = bytes.NewReader(data)
+	}
+	req, err := c.NewRequest(ctx, method, path, r)
 	if err != nil {
 		return err
 	}
-	req, err := c.NewRequest(ctx, method, path, bytes.NewReader(data))
-	if err != nil {
-		return err
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.Do(ctx, Worker, req)
 	if err != nil {
 		return err

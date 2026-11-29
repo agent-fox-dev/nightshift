@@ -384,7 +384,9 @@ func (s *Scheduler) pass(ctx context.Context) {
 	s.mu.Lock()
 	listed := s.stepEnds
 	s.mu.Unlock()
-	items, err := s.c.Items.List(ctx, item.Filter{})
+	// An ended item has no step, and a request of one fails at its check
+	// whatever its rank.
+	items, err := s.c.Items.List(ctx, item.Filter{Open: true})
 	if err != nil {
 		if ctx.Err() == nil {
 			fmt.Fprintf(s.c.Logger, "scheduler: listing the items: %v\n", err)

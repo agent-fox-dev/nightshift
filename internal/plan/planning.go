@@ -271,7 +271,7 @@ func (s *Service) settle(ctx context.Context, it item.Item) error {
 		if err != nil {
 			return err
 		}
-		if _, err := s.changes.OpenDraft(ctx, it.Number, it.Title, intentOf(string(kept.Files[prdFile])), p.Session); err != nil {
+		if _, err := s.changes.OpenDraft(ctx, it.Number, it.Title, IntentOf(string(kept.Files[prdFile])), p.Session); err != nil {
 			return err
 		}
 	}

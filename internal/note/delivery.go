@@ -14,43 +14,9 @@ import (
 // as delivered (HandleEvent). A reader the log dropped reads on from the
 // last event it saw.
 func (s *Service) Follow(ctx context.Context) {
-	last := s.cursor
-	sub := s.sub
-	for ctx.Err() == nil {
-		if sub == nil {
-			var err error
-			sub, err = s.log.Subscribe(ctx, last)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				// The events after the cursor are no longer kept: the
-				// notes they would have marked are marked at the item's
-				// next event.
-				sub = s.log.SubscribeNow()
-			}
-		}
-		for _, ev := range sub.Replay {
-			s.HandleEvent(ctx, ev)
-			last = ev.Seq
-		}
-		func() {
-			defer sub.Close()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case ev, ok := <-sub.C:
-					if !ok {
-						return
-					}
-					s.HandleEvent(ctx, ev)
-					last = ev.Seq
-				}
-			}
-		}()
-		sub = nil
-	}
+	// The notes events the log no longer keeps would have marked are
+	// marked at the item's next event.
+	s.log.Follow(ctx, s.sub, s.cursor, s.HandleEvent)
 }
 
 // ended is what the service reads of the event session.ended.

@@ -35,6 +35,25 @@ func AbandonReason(ctx context.Context) string {
 // abandonReasonKey is the context key of an abandon's reason.
 type abandonReasonKey struct{}
 
+// Abandoner abandons and reads items; *Service is one.
+type Abandoner interface {
+	Abandon(ctx context.Context, number int64, reason string) (Item, error)
+	Get(ctx context.Context, number int64) (Item, error)
+}
+
+// AbandonOnce abandons the item number through items with reason, as an
+// answer that may be carried out twice does: an item that is abandoned
+// already, by an earlier call or meanwhile, is done with, and nil.
+func AbandonOnce(ctx context.Context, items Abandoner, number int64, reason string) error {
+	_, err := items.Abandon(ctx, number, reason)
+	if errors.Is(err, ErrTransition) {
+		if it, got := items.Get(ctx, number); got == nil && it.State == StateAbandoned {
+			return nil
+		}
+	}
+	return err
+}
+
 // Abandon ends the item number: it calls the OnAbandon hooks in the order
 // they were registered, writing the error of one to the item's thread as
 // the entry abandon_hook_failed and going on, since the person asked to

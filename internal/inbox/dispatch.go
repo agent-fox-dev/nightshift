@@ -10,7 +10,7 @@ import (
 )
 
 // DefaultRetryInterval is how long after a handler failed it is called
-// again, unless WithRetryInterval says otherwise.
+// again.
 const DefaultRetryInterval = 30 * time.Second
 
 // Dispatch carries out the stored answers whose next attempt is due: it

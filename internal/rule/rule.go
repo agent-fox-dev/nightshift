@@ -365,38 +365,7 @@ func (s *Service) Run(ctx context.Context) {
 // log dropped reads on from the last event it saw; events the log no
 // longer keeps are covered by the next start's Start.
 func (s *Service) follow(ctx context.Context) {
-	last, sub := s.cursor, s.sub
-	for ctx.Err() == nil {
-		if sub == nil {
-			var err error
-			if sub, err = s.c.Log.Subscribe(ctx, last); err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				sub = s.c.Log.SubscribeNow()
-			}
-		}
-		for _, ev := range sub.Replay {
-			s.HandleEvent(ctx, ev)
-			last = ev.Seq
-		}
-		func() {
-			defer sub.Close()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case ev, ok := <-sub.C:
-					if !ok {
-						return
-					}
-					s.HandleEvent(ctx, ev)
-					last = ev.Seq
-				}
-			}
-		}()
-		sub = nil
-	}
+	s.c.Log.Follow(ctx, s.sub, s.cursor, s.HandleEvent)
 }
 
 // Pass handles every rule that is not in a final state, nor landed and

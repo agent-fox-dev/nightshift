@@ -22,7 +22,6 @@ import (
 func TestPending_AnswersTheUndeliveredNotesOfTheItemInTheirOrder(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	ctx := context.Background()
 	a, b, none := f.in(t, item.StateImplementing), f.in(t, item.StateImplementing), f.in(t, item.StateImplementing)
 	f.add(t, a.Number, "first")
 	f.add(t, b.Number, "other")
@@ -31,12 +30,8 @@ func TestPending_AnswersTheUndeliveredNotesOfTheItemInTheirOrder(t *testing.T) {
 	if got := f.pending(t, a.Number); !slices.Equal(got, []string{"first", "second"}) {
 		t.Errorf("Pending = %q, want the item's two notes in their order", got)
 	}
-	texts, through, err := f.svc.Source().Pending(ctx, a.Number)
-	if err != nil || !slices.Equal(texts, []string{"first", "second"}) || through != 3 {
-		t.Errorf("Source().Pending = %q, %d, %v; want the two texts through note 3", texts, through, err)
-	}
-	if texts, through, err := f.svc.Source().Pending(ctx, none.Number); err != nil || len(texts) != 0 || through != 0 {
-		t.Errorf("Source().Pending of an item without notes = %q, %d, %v; want nothing through 0", texts, through, err)
+	if got := f.pending(t, none.Number); len(got) != 0 {
+		t.Errorf("Pending of an item without notes = %q, want none", got)
 	}
 
 	f.open(t)

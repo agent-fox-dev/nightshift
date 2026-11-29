@@ -12,7 +12,6 @@ import (
 
 	"github.com/agent-fox-dev/spec/afspec"
 
-	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
@@ -83,8 +82,7 @@ func (s *Service) LoadPackage(ctx context.Context, slug, ref, dir string) (*afsp
 // notThere reports whether err is the hub's answer that a path or a
 // revision does not exist.
 func notThere(err error) bool {
-	var he *hub.Error
-	return errors.As(err, &he) && he.Status == http.StatusNotFound && (he.Named("path_not_found") || he.Named("ref_not_found"))
+	return hub.Answered(err, http.StatusNotFound, "path_not_found") || hub.Answered(err, http.StatusNotFound, "ref_not_found")
 }
 
 // packageDir is the directory of the package the item it implements: the
@@ -130,11 +128,8 @@ func (s *Service) UsePackageOf(ctx context.Context, n, of int64) error {
 	if err != nil {
 		return err
 	}
-	return s.log.Tx(ctx, func(tx *event.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO impl_items (item, used_package) VALUES (?, ?)
-			ON CONFLICT (item) DO UPDATE SET used_package = excluded.used_package`, n, dir)
-		return err
-	})
+	return s.exec(ctx, `INSERT INTO impl_items (item, used_package) VALUES (?, ?)
+		ON CONFLICT (item) DO UPDATE SET used_package = excluded.used_package`, n, dir)
 }
 
 // usedPackage is the directory of the package of another item the item n

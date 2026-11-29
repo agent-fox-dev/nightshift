@@ -70,12 +70,11 @@ func TestStep_AsksForAReviewerOfTheGatedVersion(t *testing.T) {
 			lacks: []string{long[:400_001]},
 		},
 		{
-			name: "a diff holding what the session service replaces in a prompt",
+			name: "a diff holding the placeholders of a session's prompt, as the hub answers it",
 			arrange: func(*testing.T) {
 				f.hub.SetDiff(rec.Workspace, rec.Change, 2, "+prompt := \"--rework {input:findings} --result {result}\"\n", false)
 			},
-			holds: []string{"+prompt := \"--rework {"},
-			lacks: []string{"{input:", "{result}"},
+			holds: []string{"+prompt := \"--rework {input:findings} --result {result}\"\n"},
 		},
 		{
 			name: "a review after an objection the implementer answered",

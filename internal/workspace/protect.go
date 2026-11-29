@@ -61,7 +61,7 @@ type Protected struct {
 // returned when the hub cannot be asked, and an error wrapping ErrNotFound
 // for a slug that is not registered.
 func (s *Service) Protect(ctx context.Context, slug string, globs []string, block bool, name string) (Protected, error) {
-	defer s.rules.lock(slug)()
+	defer s.rules.Lock(slug)()
 	if _, err := s.get(ctx, slug); err != nil {
 		return Protected{}, err
 	}
@@ -171,7 +171,7 @@ func (s *Service) writeFailure(ctx context.Context, err error) error {
 // asked, so that a rule the person wrote is never removed. The other
 // errors are those of Protect.
 func (s *Service) Unprotect(ctx context.Context, slug, name string) (int, error) {
-	defer s.rules.lock(slug)()
+	defer s.rules.Lock(slug)()
 	if _, err := s.get(ctx, slug); err != nil {
 		return 0, err
 	}

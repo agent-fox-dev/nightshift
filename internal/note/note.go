@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/keylock"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 )
@@ -152,8 +152,7 @@ type Service struct {
 	sub    *event.Subscription
 
 	// locks hold one item's notes still while one is added or handed.
-	mu    sync.Mutex
-	locks map[int64]*sync.Mutex
+	locks keylock.Map[int64]
 }
 
 // New returns the service kept in c.Store, and has the notes no session
@@ -163,7 +162,7 @@ func New(c Config) *Service {
 	s := &Service{
 		db: c.Store.DB(), log: c.Log, items: c.Items, inbox: c.Inbox, hub: c.Hub,
 		planner: c.Planner, implementer: c.Implementer, lander: c.Lander, clock: c.Clock, logger: c.Logger,
-		cursor: c.Log.Newest(), locks: map[int64]*sync.Mutex{},
+		cursor: c.Log.Newest(),
 	}
 	s.sub = c.Log.SubscribeNow()
 	if s.clock == nil {
@@ -174,19 +173,6 @@ func New(c Config) *Service {
 	}
 	c.Items.OnChange(s.changed)
 	return s
-}
-
-// lock takes the lock of the item n and returns its release.
-func (s *Service) lock(n int64) func() {
-	s.mu.Lock()
-	l := s.locks[n]
-	if l == nil {
-		l = &sync.Mutex{}
-		s.locks[n] = l
-	}
-	s.mu.Unlock()
-	l.Lock()
-	return l.Unlock
 }
 
 // Add stores text as a note of the item n with the next id and the
@@ -209,7 +195,7 @@ func (s *Service) Add(ctx context.Context, n int64, text string) (Note, error) {
 	if count := utf8.RuneCountInString(text); count < 1 || count > MaxText {
 		return Note{}, &failure{is: ErrInvalid, message: "text must be 1 to 20,000 characters"}
 	}
-	defer s.lock(n)()
+	defer s.locks.Lock(n)()
 	it, err := s.items.Get(ctx, n)
 	if err != nil {
 		return Note{}, err
@@ -362,7 +348,7 @@ func (s *Service) changed(ctx context.Context, _, after item.Item) error {
 // called at the item's ready, at each of its updates and at the start
 // (Recover), and an item that is landing is left to a note's withdrawal.
 func (s *Service) handOver(ctx context.Context, n int64) error {
-	defer s.lock(n)()
+	defer s.locks.Lock(n)()
 	pending, err := s.rows(ctx, n, "")
 	if err != nil {
 		return err
@@ -576,33 +562,4 @@ func (s *Service) MarkDelivered(ctx context.Context, n, through int64, session s
 		_, err = s.inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: EntryDelivered, Text: text})
 		return err
 	})
-}
-
-// Findings is the findings source over the notes of the service: the
-// notes no completed session was given, and their delivery.
-type Findings struct{ s *Service }
-
-// Source is the findings source over the service's notes.
-func (s *Service) Source() Findings { return Findings{s} }
-
-// Pending is the texts of the pending notes of the item n, in the order
-// they were given, and the id of the last of them, 0 for none.
-func (f Findings) Pending(ctx context.Context, n int64) ([]string, int64, error) {
-	notes, err := f.s.Pending(ctx, n)
-	if err != nil {
-		return nil, 0, err
-	}
-	texts := make([]string, 0, len(notes))
-	var through int64
-	for _, nt := range notes {
-		texts = append(texts, nt.Text)
-		through = nt.ID
-	}
-	return texts, through, nil
-}
-
-// Delivered marks the pending notes of the item n up to through as given
-// to session, as MarkDelivered does.
-func (f Findings) Delivered(ctx context.Context, n, through int64, session string) error {
-	return f.s.MarkDelivered(ctx, n, through, session)
 }

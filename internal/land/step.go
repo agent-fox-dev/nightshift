@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/gate"
@@ -382,40 +381,12 @@ func rules(reqs []hub.Requirement) []string {
 // item has it, and returns what gives it back; a wait the context ends
 // returns its error.
 func (s *Service) lock(ctx context.Context, slug string) (func(), error) {
-	return acquire(ctx, &s.mu, s.locks, slug, nil)
+	return s.locks.Lock(ctx, slug)
 }
 
 // lockRelease takes the release check of the item n, waiting while a
 // report of it is made, and returns what gives it back; a wait the
 // context ends returns its error.
 func (s *Service) lockRelease(ctx context.Context, n int64) (func(), error) {
-	return acquire(ctx, &s.mu, s.releases, n, s.releaseWait)
-}
-
-// acquire takes the lock of key among locks, which mu guards, waiting
-// while another caller has it, and returns what gives it back; waiting,
-// when set, is called with key before a wait. A wait the context ends
-// returns its error.
-func acquire[K comparable](ctx context.Context, mu *sync.Mutex, locks map[K]chan struct{}, key K, waiting func(K)) (func(), error) {
-	mu.Lock()
-	ch, ok := locks[key]
-	if !ok {
-		ch = make(chan struct{}, 1)
-		locks[key] = ch
-	}
-	mu.Unlock()
-	select {
-	case ch <- struct{}{}:
-		return func() { <-ch }, nil
-	default:
-	}
-	if waiting != nil {
-		waiting(key)
-	}
-	select {
-	case ch <- struct{}{}:
-		return func() { <-ch }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return s.releases.Lock(ctx, n)
 }

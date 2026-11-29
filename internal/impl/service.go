@@ -21,6 +21,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/keylock"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
@@ -128,26 +129,24 @@ type Service struct {
 	// which moves the item in between.
 	stored func(n int64)
 
-	// registered guards handlers, followers and carries: the handlers of
-	// the answers registered through OnAnswer, by kind and option, what
-	// follows a check's report once the hub took it, by the check's name,
-	// and the lock of each item's kept answers, which are carried out by
-	// one caller at a time.
+	// registered guards handlers and followers: the handlers of the
+	// answers registered through OnAnswer, by kind and option, and what
+	// follows a check's report once the hub took it, by the check's name.
 	registered sync.Mutex
 	handlers   map[answerKey]inbox.Handler
 	followers  map[string]Follower
-	carries    map[int64]*sync.Mutex
+	// carrying makes an item's kept answers be carried out by one caller
+	// at a time.
+	carrying keylock.Map[int64]
 
 	// sending makes the check reports of an item be sent one at a time,
 	// and blocking the blocked decisions be opened one at a time. The
 	// reports of one item never wait for the hub's answer to another's.
-	sending  keyed[int64]
+	sending  keylock.Map[int64]
 	blocking sync.Mutex
 
-	// restoring guards restores, the lock of each item's restore of its
-	// fork.
-	restoring sync.Mutex
-	restores  map[int64]*sync.Mutex
+	// restoring makes an item's fork be restored by one caller at a time.
+	restoring keylock.Map[int64]
 
 	// guarding makes the dependency guard read an item's dependencies
 	// once, and reading makes it read a workspace's default branch one
@@ -155,33 +154,10 @@ type Service struct {
 	// branches and what the entry holds, and guard the map itself. The
 	// guard of one item never waits for the hub's answer to a read for
 	// another item or workspace.
-	guarding keyed[int64]
-	reading  keyed[string]
+	guarding keylock.Map[int64]
+	reading  keylock.Map[string]
 	guard    sync.Mutex
 	branches map[string]*branchState
-}
-
-// keyed is a lock for each key, an item or a workspace, so that work on
-// one never waits for a call to the hub made for another.
-type keyed[K comparable] struct {
-	mu    sync.Mutex
-	locks map[K]*sync.Mutex
-}
-
-// lock takes the lock of key and returns its release.
-func (k *keyed[K]) lock(key K) func() {
-	k.mu.Lock()
-	l := k.locks[key]
-	if l == nil {
-		if k.locks == nil {
-			k.locks = map[K]*sync.Mutex{}
-		}
-		l = &sync.Mutex{}
-		k.locks[key] = l
-	}
-	k.mu.Unlock()
-	l.Lock()
-	return l.Unlock
 }
 
 // New returns the service kept in c.Store.
@@ -191,9 +167,7 @@ func New(c Config) *Service {
 		plans: c.Plans, sessions: c.Sessions, clock: c.Clock, logger: c.Logger,
 		runner: c.Runner, dir: c.SessionsDir, timeout: c.GateTimeout,
 		cursor: c.Log.Newest(), branches: map[string]*branchState{},
-		handlers: map[answerKey]inbox.Handler{}, followers: map[string]Follower{}, carries: map[int64]*sync.Mutex{},
-		restores: map[int64]*sync.Mutex{},
-	}
+		handlers: map[answerKey]inbox.Handler{}, followers: map[string]Follower{}}
 	s.sub = c.Log.SubscribeNow()
 	s.evaluate, s.gate, s.report = s.evaluation, s.gating, s.reporting
 	s.followers[gate.CheckName] = s.gateReported

@@ -140,7 +140,7 @@ func (s *Service) closeOpen(ctx context.Context, n int64, kind string, through i
 // item's next update or the next start. It is called at every update of
 // the item and at the start (Recover).
 func (s *Service) closeLeft(ctx context.Context, n int64) error {
-	defer s.lock(n)()
+	defer s.locks.Lock(n)()
 	q, err := s.db.QueryContext(ctx, `SELECT id, closes, closes_through FROM notes WHERE item = ? AND closes != '' ORDER BY id`, n)
 	if err != nil {
 		return fmt.Errorf("item %d: reading its notes: %w", n, err)

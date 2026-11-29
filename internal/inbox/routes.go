@@ -51,7 +51,7 @@ type threadObject struct {
 func object(th Thread, open []Decision) threadObject {
 	obj := threadObject{
 		ID:            th.ID,
-		Path:          threadPath(th.ID),
+		Path:          ThreadPath(th.ID),
 		Kind:          th.Kind,
 		Title:         th.Title,
 		Unread:        th.Unread,
@@ -213,7 +213,7 @@ type decisionObject struct {
 
 func decisionOf(d Decision) decisionObject {
 	obj := decisionObject{
-		ID: d.ID, Kind: d.Kind, State: d.State, Thread: threadPath(d.Thread),
+		ID: d.ID, Kind: d.Kind, State: d.State, Thread: ThreadPath(d.Thread),
 		Question: d.Question, Evidence: []evidenceObject{}, Options: []optionObject{},
 		Blocks: d.Blocks, OpenedAt: d.OpenedAt.UTC(), Urgent: d.Urgent,
 	}

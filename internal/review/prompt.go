@@ -12,13 +12,6 @@ import (
 // most.
 const diffLength = 400_000
 
-// verbatim keeps the session service from taking a text it did not write
-// for one of the placeholders it replaces in a prompt, {result} and
-// {input:<name>}: a diff or a finding may hold either, and a prompt that
-// names an input the session was not given is refused. A zero-width
-// space after the brace leaves the text readable.
-var verbatim = strings.NewReplacer("{result}", "{​result}", "{input:", "{​input:")
-
 // prompt is what the reviewer of the version v of the item n's change is
 // told: where the plan of the work is, the files the version changes and
 // its diff against its base as the hub answers it, cut to what a prompt
@@ -45,18 +38,18 @@ func (s *Service) prompt(ctx context.Context, n int64, v impl.Version, gate impl
 	b.WriteString("You did not write this code and share nothing with its author. Your working directory is a clone of the\n" +
 		"change's fork at the version's head: read there whatever you need. Judge whether the version does what its\n" +
 		"specification package asks, whether its tests show that, and whether it is correct.\n\n")
-	fmt.Fprintf(&b, "## Specification package\n\n%s (prd.md, requirements.json, tasks.json)\n\n", verbatim.Replace(dir))
+	fmt.Fprintf(&b, "## Specification package\n\n%s (prd.md, requirements.json, tasks.json)\n\n", dir)
 	b.WriteString("## Files the version changes\n\n")
 	for _, p := range v.Paths {
-		fmt.Fprintf(&b, "- %s\n", verbatim.Replace(p))
+		fmt.Fprintf(&b, "- %s\n", p)
 	}
-	fmt.Fprintf(&b, "\n## The gate's verdict\n\n%s\n\n", verbatim.Replace(strings.TrimSpace(gate.Summary)))
+	fmt.Fprintf(&b, "\n## The gate's verdict\n\n%s\n\n", strings.TrimSpace(gate.Summary))
 	if earlier := earlierFindings(history); earlier != "" {
-		b.WriteString("## Findings of the earlier reviews, each with the implementer's reply\n\n" + verbatim.Replace(earlier) + "\n")
+		b.WriteString("## Findings of the earlier reviews, each with the implementer's reply\n\n" + earlier + "\n")
 	}
 	b.WriteString("## Diff of the version against its base\n\n")
 	shown, left := cut(diff, diffLength)
-	b.WriteString(verbatim.Replace(shown))
+	b.WriteString(shown)
 	if !strings.HasSuffix(shown, "\n") {
 		b.WriteString("\n")
 	}
