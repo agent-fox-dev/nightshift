@@ -135,6 +135,17 @@ item and keeps beside it the version of the item's change at that moment.
   Then the note is reworked, which moves the item to `implementing`, and
   every open decision of the item is closed as `superseded by a note`
   (`TestNoteRoute_WithdrawsTheLandingBeforeTheNoteStartsARework`).
+- **A close a note could not make is tried again until it is made.**
+  The note is answered all the same, since it was stored and handed, but
+  an open decision would keep the scheduler from calling the step of the
+  rework or the revision. The note is kept with the kind it was to close
+  (`plan`, or every kind for a withdrawn landing) and the newest decision
+  of the item's thread at its keep (the columns `notes.closes` and
+  `notes.closes_through`); at every `item.updated` of the item and at the
+  start (`Recover`) the open decisions of that kind up to that one are
+  closed as `superseded by a note`, and a decision opened since, about
+  what the note led to, stays open (`internal/note/effects.go`
+  `closeLeft`, `TestAdd_ClosesTheDecisionsItLeftOpenAtTheNextUpdateOrStart`).
 
 - **A taken-over item is held by its own pause flag, set by
   `Scheduler.HoldItem`**, the pause of an item as a Go function, which

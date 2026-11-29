@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/impl"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/note"
@@ -331,6 +332,78 @@ func TestAdd_WithdrawsALandingTheItemReachedWhileTheNoteWasHanded(t *testing.T) 
 			}
 			if got := len(f.notes(t, it.Number)); (got == 1) != (tt.want == nil) {
 				t.Errorf("the item has %d notes, want the note only when it was taken", got)
+			}
+		})
+	}
+}
+
+func TestAdd_ClosesTheDecisionsItLeftOpenAtTheNextUpdateOrStart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tests := []struct {
+		name string
+		// state is the item's state, kinds the kinds of the decisions
+		// open before the note, which it closes, and kept one of a kind it
+		// leaves open.
+		state string
+		kinds []string
+		kept  string
+		// restart is whether the close is tried again at a start rather
+		// than at the item's next update.
+		restart bool
+	}{
+		{name: "a withdrawn landing at the next update", state: item.StateLanding, kinds: []string{"approval", "test"}},
+		{name: "a withdrawn landing at the start", state: item.StateLanding, kinds: []string{"approval", "test"}, restart: true},
+		{name: "a plan sent back at the next update", state: item.StateAwaitingApproval, kinds: []string{"plan"}, kept: "test"},
+		{name: "a plan sent back at the start", state: item.StateAwaitingApproval, kinds: []string{"plan"}, kept: "test",
+			restart: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			it := f.in(t, tt.state)
+			var closed []inbox.Decision
+			for _, kind := range tt.kinds {
+				closed = append(closed, f.openKind(t, it.Thread, kind))
+			}
+			open := []inbox.Decision{}
+			if tt.kept != "" {
+				open = append(open, f.openKind(t, it.Thread, tt.kept))
+			}
+			// Every close fails once, as on an error of the store.
+			if _, err := f.store.DB().Exec(`CREATE TRIGGER failing_close BEFORE UPDATE OF state ON decisions
+				WHEN NEW.state = 'closed' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`); err != nil {
+				t.Fatal(err)
+			}
+			f.add(t, it.Number, "Keep the old log line")
+			if _, err := f.store.DB().Exec(`DROP TRIGGER failing_close`); err != nil {
+				t.Fatal(err)
+			}
+			// A decision opened after the note asks about what the note
+			// led to.
+			open = append(open, f.openKind(t, it.Thread, tt.kinds[0]))
+
+			if tt.restart {
+				f.open(t)
+				if err := f.svc.Recover(ctx); err != nil {
+					t.Fatalf("Recover: %v", err)
+				}
+			} else {
+				f.svc.HandleEvent(ctx, updated(t, it))
+			}
+
+			for _, d := range closed {
+				if got, err := f.inbox.Decision(ctx, d.ID); err != nil || got.State != inbox.StateClosed ||
+					got.ClosedReason != "superseded by a note" {
+					t.Errorf("the %s decision %d is %s closed as %q (%v), want it closed as superseded by a note",
+						d.Kind, d.ID, got.State, got.ClosedReason, err)
+				}
+			}
+			for _, d := range open {
+				if got, err := f.inbox.Decision(ctx, d.ID); err != nil || got.State != inbox.StateOpen {
+					t.Errorf("the %s decision %d is %s (%v), want it still open", d.Kind, d.ID, got.State, err)
+				}
 			}
 		})
 	}

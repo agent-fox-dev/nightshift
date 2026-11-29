@@ -24,5 +24,11 @@ func init() {
 			delivered_time INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE INDEX notes_item ON notes (item, id)`,
+		// The decisions a note's hand-over was to close and could not,
+		// tried again until they are closed: their kind, * for every kind,
+		// empty for none, and the newest decision of the item's thread
+		// when the note was kept, past which none is closed.
+		`ALTER TABLE notes ADD COLUMN closes TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE notes ADD COLUMN closes_through INTEGER NOT NULL DEFAULT 0`,
 	)
 }
