@@ -208,7 +208,7 @@ func (h *Hub) createRef(w http.ResponseWriter, r *http.Request) {
 // allow_empty is true. The commit is the next version of a change whose
 // source is the branch.
 func (h *Hub) createCommit(w http.ResponseWriter, r *http.Request) {
-	_, ws, ok := h.workspaceAs(w, r, "git:write")
+	caller, ws, ok := h.workspaceAs(w, r, "git:write")
 	if !ok || h.scripted(w, r, RouteCommit) {
 		return
 	}
@@ -285,7 +285,7 @@ func (h *Hub) createCommit(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, http.StatusInternalServerError, "internal", "committing: "+err.Error())
 		return
 	}
-	h.moved(ws.Slug, "commit")
+	h.moved(ws.Slug, "commit", caller.PAT())
 	h.answer(w, r, http.StatusCreated, "", map[string]any{"sha": sha, "branch": body.Branch})
 }
 

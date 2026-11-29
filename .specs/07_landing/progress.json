@@ -3,11 +3,99 @@
   "spec_id": "07",
   "spec_name": "landing",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-29T08:18:57Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-6.1",
+          "tests": [
+            {
+              "test": "./internal/land:TestLandChange_MapsEveryAnswerOfTheHubToAnOutcome",
+              "failed": {
+                "at": "2026-11-29T08:14:24Z",
+                "tree": "b325a97525f43a0808fe59421fe040ed72581e24"
+              },
+              "passed": {
+                "at": "2026-11-29T08:18:56Z",
+                "tree": "c991c9363446a2f728f5da2e28a0437d54d78607"
+              }
+            },
+            {
+              "test": "./internal/land:TestLandChange_SendsNoSessionWhenTheRequestNamesNone",
+              "failed": {
+                "at": "2026-11-29T08:14:24Z",
+                "tree": "b325a97525f43a0808fe59421fe040ed72581e24"
+              },
+              "passed": {
+                "at": "2026-11-29T08:18:56Z",
+                "tree": "c991c9363446a2f728f5da2e28a0437d54d78607"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/land:TestLandChange_MapsEveryAnswerOfTheHubToAnOutcome",
+              "failed": {
+                "at": "2026-11-29T08:14:24Z",
+                "tree": "b325a97525f43a0808fe59421fe040ed72581e24"
+              },
+              "passed": {
+                "at": "2026-11-29T08:18:56Z",
+                "tree": "c991c9363446a2f728f5da2e28a0437d54d78607"
+              }
+            },
+            {
+              "test": "./internal/land:TestLandChange_SendsNoSessionWhenTheRequestNamesNone",
+              "failed": {
+                "at": "2026-11-29T08:14:24Z",
+                "tree": "b325a97525f43a0808fe59421fe040ed72581e24"
+              },
+              "passed": {
+                "at": "2026-11-29T08:18:56Z",
+                "tree": "c991c9363446a2f728f5da2e28a0437d54d78607"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-6.2",
+          "tests": [
+            {
+              "test": "./internal/land:TestLandChange_SendsTheLandAgainWithoutASessionTheHubDoesNotKnow",
+              "failed": {
+                "at": "2026-11-29T08:14:24Z",
+                "tree": "b325a97525f43a0808fe59421fe040ed72581e24"
+              },
+              "passed": {
+                "at": "2026-11-29T08:18:56Z",
+                "tree": "c991c9363446a2f728f5da2e28a0437d54d78607"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.6",
+          "tests": [
+            {
+              "test": "./internal/land:TestLandChange_FollowsARunningAttemptToItsEnd",
+              "failed": {
+                "at": "2026-11-29T08:14:24Z",
+                "tree": "b325a97525f43a0808fe59421fe040ed72581e24"
+              },
+              "passed": {
+                "at": "2026-11-29T08:18:56Z",
+                "tree": "c991c9363446a2f728f5da2e28a0437d54d78607"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,

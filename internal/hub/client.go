@@ -530,10 +530,13 @@ type Change struct {
 	PathsTruncated bool     `json:"paths_truncated"`
 	// Landing is what the workspace's policy asks of the current version.
 	Landing Landing `json:"landing"`
-	// Versions and Overlaps are answered only to a read that asks for
-	// them.
+	// Landed is how the change landed, nil while it has not.
+	Landed *Landed `json:"landed"`
+	// Versions, Overlaps and Checks are answered only to a read that asks
+	// for them.
 	Versions []ChangeVersion `json:"versions"`
 	Overlaps []Overlap       `json:"overlaps"`
+	Checks   []ChangeCheck   `json:"checks"`
 }
 
 // CreateFork creates the task fork name of the workspace parent with the

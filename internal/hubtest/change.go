@@ -55,6 +55,13 @@ type Change struct {
 	// AbandonReason is the reason its abandon gave; the hub's change object
 	// does not carry it.
 	AbandonReason string `json:"-"`
+	// LandedSHA and LandID say how a landed change landed; the change
+	// object answers them as its landed member.
+	LandedSHA string `json:"-"`
+	LandID    string `json:"-"`
+	// LandingReason is what the change object answers as its landing's
+	// reason.
+	LandingReason string `json:"-"`
 }
 
 // forkName is the form of a fork's name: 1 to 32 characters of a to z,
@@ -272,7 +279,7 @@ func (h *Hub) getRef(w http.ResponseWriter, r *http.Request) {
 // openChange opens a change of the workspace from a branch of one of its
 // task forks, or of its own.
 func (h *Hub) openChange(w http.ResponseWriter, r *http.Request) {
-	_, target, ok := h.workspaceAs(w, r, "changes:write")
+	caller, target, ok := h.workspaceAs(w, r, "changes:write")
 	if !ok || h.scripted(w, r, RouteOpenChange) {
 		return
 	}
@@ -352,6 +359,7 @@ func (h *Hub) openChange(w http.ResponseWriter, r *http.Request) {
 		Title: body.Title, Intent: body.Intent, Source: body.Source, SessionID: body.SessionID, Version: 1, HeadSHA: head,
 	}
 	h.changes[target.Slug] = append(h.changes[target.Slug], c)
+	h.detailsOf(c).opener = caller.PAT()
 	stored := *c
 	h.mu.Unlock()
 	h.answer(w, r, http.StatusCreated, "", stored)
@@ -440,6 +448,29 @@ type changeDetails struct {
 	checks []Check
 	// diffs are the diffs a test gave the change's versions, by version.
 	diffs map[int]scriptedDiff
+	// opener is the credential that opened the change, and creators the
+	// credential that created each version, by version, where it is known;
+	// a version of an unknown creator is the opener's.
+	opener   string
+	creators map[int]string
+	// approvals are the verdicts recorded for the change's versions.
+	approvals []Approval
+}
+
+// setCreator records credential as the creator of the version.
+func (d *changeDetails) setCreator(version int, credential string) {
+	if d.creators == nil {
+		d.creators = map[int]string{}
+	}
+	d.creators[version] = credential
+}
+
+// creator is the credential that created the version.
+func (d *changeDetails) creator(version int) string {
+	if c, ok := d.creators[version]; ok {
+		return c
+	}
+	return d.opener
 }
 
 // detailsOf is the details of the change c, with its first version. The
@@ -468,14 +499,15 @@ const versionTime = "2026-11-28T00:00:00Z"
 // itself, as Parley catches up with a branch that moved while it was
 // stopped. It starts no git command.
 func (h *Hub) countVersions(slug string, number int64) {
-	h.recordVersion(slug, number, "push")
+	h.recordVersion(slug, number, "push", "")
 }
 
 // moved records a version, of the kind kind, of every draft or open
 // change whose source branch is a branch of the workspace source that
-// moved: Parley records every head the source branch has, so two pushes
-// between two reads of a change are two versions.
-func (h *Hub) moved(source, kind string) {
+// moved, created by the credential that moved it, or by an unknown one
+// when empty: Parley records every head the source branch has, so two
+// pushes between two reads of a change are two versions.
+func (h *Hub) moved(source, kind, credential string) {
 	type held struct {
 		target string
 		number int64
@@ -491,14 +523,14 @@ func (h *Hub) moved(source, kind string) {
 	}
 	h.mu.Unlock()
 	for _, c := range changes {
-		h.recordVersion(c.target, c.number, kind)
+		h.recordVersion(c.target, c.number, kind, credential)
 	}
 }
 
 // recordVersion gives the change number of the workspace slug a version
-// of the kind kind when its source branch has another head than its
-// newest version, while it is a draft or open.
-func (h *Hub) recordVersion(slug string, number int64, kind string) {
+// of the kind kind, created by credential, when its source branch has
+// another head than its newest version, while it is a draft or open.
+func (h *Hub) recordVersion(slug string, number int64, kind, credential string) {
 	h.mu.Lock()
 	c := h.changeOf(slug, number)
 	if c == nil || (c.State != "draft" && c.State != "open") {
@@ -516,6 +548,9 @@ func (h *Hub) recordVersion(slug string, number int64, kind string) {
 	}
 	d.versions = append(d.versions, ChangeVersion{Number: len(d.versions) + 1, HeadSHA: head, Kind: kind, CreatedAt: versionTime})
 	c.Version, c.HeadSHA = len(d.versions), head
+	if credential != "" {
+		d.setCreator(c.Version, credential)
+	}
 }
 
 // Versions is the versions of the change number of the workspace slug,
@@ -616,41 +651,37 @@ func (h *Hub) changeObject(target Workspace, number int64, include []string) (ma
 		return nil, nil
 	}
 	d := h.detailsOf(c)
-	st := h.policyOf(target.Slug)
 	paths := d.paths
 	if len(paths) > maxChangePaths {
 		paths = paths[:maxChangePaths]
 	}
-	status := "ready"
+	status, reqs := h.evaluate(target.Slug, c, d)
 	requirements := []map[string]any{}
-	if len(paths) > 0 {
-		for _, req := range selectRequirements(clonePolicy(st.policy), slices.Clone(st.evaluation), paths) {
-			checks := []map[string]string{}
-			for _, name := range req.checks {
-				checks = append(checks, map[string]string{"name": name, "status": "pending"})
-			}
-			switch {
-			case req.Block:
-				status = "blocked"
-			case (req.Approvals > 0 || len(checks) > 0) && status == "ready":
-				status = "pending"
-			}
-			held := req.paths
-			if len(held) > maxRequirementPaths {
-				held = held[:maxRequirementPaths]
-			}
-			requirements = append(requirements, map[string]any{
-				"rule": req.Rule, "paths": held,
-				"approvals": map[string]any{"required": req.Approvals, "counted": 0, "approvers": []string{}},
-				"checks":    checks, "block": req.Block, "satisfied": !req.Block && req.Approvals == 0 && len(checks) == 0,
-			})
-		}
+	for _, req := range reqs {
+		requirements = append(requirements, req.object())
+	}
+	var sessionID, landed any
+	if c.SessionID != "" {
+		sessionID = c.SessionID
+	}
+	if c.State == "landed" {
+		landed = map[string]any{"sha": c.LandedSHA, "at": versionTime, "by": h.ownerOf(target.Slug), "land_id": c.LandID,
+			"commits": []string{c.LandedSHA}}
 	}
 	obj := map[string]any{
 		"workspace_slug": c.WorkspaceSlug, "number": c.Number, "ref": c.Ref, "state": c.State, "title": c.Title,
-		"intent": c.Intent, "source": c.Source, "session_id": c.SessionID, "version": c.Version, "head_sha": c.HeadSHA,
+		"intent": c.Intent, "source": c.Source, "session_id": sessionID, "version": c.Version, "head_sha": c.HeadSHA,
 		"base_sha": d.versions[len(d.versions)-1].BaseSHA, "paths": orEmpty(paths), "paths_truncated": len(d.paths) > maxChangePaths,
-		"landing": map[string]any{"status": status, "reason": "", "requirements": requirements},
+		"landing": map[string]any{"status": status, "reason": c.LandingReason, "requirements": requirements},
+		"landed":  landed,
+	}
+	if slices.Contains(include, "checks") {
+		applying := []map[string]any{}
+		for _, check := range d.applying(c.Version) {
+			applying = append(applying, map[string]any{"name": check.Name, "change": c.Number, "version": check.Version,
+				"status": check.Status, "summary": check.Summary})
+		}
+		obj["checks"] = applying
 	}
 	if slices.Contains(include, "versions") {
 		obj["versions"] = slices.Clone(d.versions)
