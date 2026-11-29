@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
@@ -122,6 +123,74 @@ func TestStep_KeepsOnePolicyDecisionWhileOneIsOpen(t *testing.T) {
 	}
 	if got := f.lands(t, first) + f.lands(t, second); got != 0 {
 		t.Errorf("the steps sent %d land requests, want none", got)
+	}
+}
+
+func TestStep_FindsThePolicyDecisionAStopLeftUnkept(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	n := f.landingItem(t, "demo").Number
+	f.hub.ReplacePolicy("demo", lostChecks(0))
+	// The daemon stopped once the decision was opened: its id is not
+	// kept, the workspace is not held and the person was not told.
+	d, err := f.inbox.Open(context.Background(), inbox.OpenRequest{
+		Kind: land.KindPolicy, Thread: f.thread(t, "demo").ID, Question: "Adopt them?", Recommended: land.OptionAdopt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		f.setState(t, "demo", workspace.Green)
+		f.step(t, n)
+	}
+	if got := f.openPolicy(t, "demo"); len(got) != 1 || got[0].ID != d.ID {
+		t.Errorf("open policy decisions = %+v, want the one opened before the stop", got)
+	}
+	if got := f.state(t, "demo"); got != workspace.Held {
+		t.Errorf("the workspace is %s, want held", got)
+	}
+	if got := f.notified("workspace_held"); len(got) != 1 {
+		t.Errorf("workspace_held events = %+v, want one", got)
+	}
+	if got := f.entryTexts(t, "demo", "workspace_state"); len(got) != 1 {
+		t.Errorf("workspace_state entries = %q, want one", got)
+	}
+}
+
+func TestStep_HoldsNothingForAPolicyAdoptedAfterItsRead(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	n := f.landingItem(t, "demo").Number
+	f.hub.ReplacePolicy("demo", lostChecks(0))
+	d := f.answer(t, f.hold(t, n), "adopt")
+	// Another package made the workspace green while the decision was open.
+	f.setState(t, "demo", workspace.Green)
+	var once atomic.Bool
+	var adopted error
+	// The answer adopt is carried out once the step read the policy as it
+	// was, before the step holds the workspace for it.
+	f.hub.OnPolicyGet("demo", func() {
+		if once.CompareAndSwap(false, true) {
+			adopted = f.handler(t, "adopt")(context.Background(), d)
+		}
+	})
+
+	f.step(t, n)
+	if adopted != nil {
+		t.Fatalf("adopt: %v", adopted)
+	}
+	if got := f.openPolicy(t, "demo"); len(got) != 0 {
+		t.Errorf("open policy decisions = %+v, want none", got)
+	}
+	if got := f.state(t, "demo"); got != workspace.Green {
+		t.Errorf("the workspace is %s, want green", got)
+	}
+	if got := f.notified("workspace_held"); len(got) != 1 {
+		t.Errorf("workspace_held events = %+v, want the first alone", got)
+	}
+	if got := f.get(t, n).State; got != item.StateVerifying {
+		t.Errorf("the item is %s, want verifying", got)
 	}
 }
 

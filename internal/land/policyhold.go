@@ -55,20 +55,34 @@ func (s *Service) RegisterDecisions() error {
 	return s.registerConflict()
 }
 
-// holdForPolicy holds the workspace slug, whose policy doc does not
-// require nightshift's checks in the requirements names: with no policy
-// decision open it asks the person and tells them, and with one open it
-// sets a workspace another package made green held again.
-func (s *Service) holdForPolicy(ctx context.Context, slug string, doc policy.Document, names []string) error {
+// errPolicyUnread is the error of a policy the hold could not read again.
+var errPolicyUnread = errors.New("the policy could not be read")
+
+// holdForPolicy reads the policy of the workspace slug again and, when
+// it does not require nightshift's checks, holds the workspace: with no
+// policy decision open it asks the person and tells them, and with one
+// open it sets a workspace another package made green held again. held
+// is whether the policy lacks the checks. The policy is read with
+// policyMu held, since an answer carried out after the caller's read may
+// have completed it; a read that fails is errPolicyUnread.
+func (s *Service) holdForPolicy(ctx context.Context, slug string) (held bool, err error) {
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
-	return s.hold(ctx, slug, doc, names, true)
+	doc, err := policy.Read(ctx, s.cfg.Hub, slug)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", errPolicyUnread, err)
+	}
+	names := policy.Missing(doc)
+	if len(names) == 0 {
+		return false, nil
+	}
+	return true, s.hold(ctx, slug, doc, names, true)
 }
 
 // hold is holdForPolicy with policyMu held; tell is whether the person is
 // notified of a decision it opens.
 func (s *Service) hold(ctx context.Context, slug string, doc policy.Document, names []string, tell bool) error {
-	open, err := s.openPolicy(ctx, slug)
+	open, kept, err := s.openPolicy(ctx, slug)
 	if err != nil {
 		return err
 	}
@@ -76,7 +90,7 @@ func (s *Service) hold(ctx context.Context, slug string, doc policy.Document, na
 	if err != nil {
 		return err
 	}
-	if open != nil {
+	if open != nil && kept {
 		if ws.State == workspace.Green {
 			return s.cfg.Workspaces.SetState(ctx, slug, workspace.Held)
 		}
@@ -87,23 +101,30 @@ func (s *Service) hold(ctx context.Context, slug string, doc policy.Document, na
 		return err
 	}
 	list := strings.Join(names, ", ")
-	evidence := make([]inbox.Evidence, 0, len(names))
-	for _, name := range names {
-		evidence = append(evidence, inbox.Evidence{Label: name, Text: describe(requirementOf(doc, name))})
-	}
-	// The decision comes first: a workspace held with no decision open
-	// would never be evaluated again, while one open in a green workspace
-	// holds it at the next evaluation.
-	d, err := s.cfg.Inbox.Open(ctx, inbox.OpenRequest{
-		Kind:        KindPolicy,
-		Thread:      th.ID,
-		Question:    fmt.Sprintf("The policy of %s does not require nightshift's checks in: %s. Adopt them?", slug, list),
-		Evidence:    evidence,
-		Recommended: OptionAdopt,
-		Blocks:      "every landing in " + slug,
-	})
-	if err != nil {
-		return err
+	var d inbox.Decision
+	if open != nil {
+		// A stop came after the decision's open: what followed it is done
+		// now, for that decision.
+		d = *open
+	} else {
+		evidence := make([]inbox.Evidence, 0, len(names))
+		for _, name := range names {
+			evidence = append(evidence, inbox.Evidence{Label: name, Text: describe(requirementOf(doc, name))})
+		}
+		// The decision comes first: a workspace held with no decision open
+		// would never be evaluated again, while one open in a green
+		// workspace holds it at the next evaluation.
+		d, err = s.cfg.Inbox.Open(ctx, inbox.OpenRequest{
+			Kind:        KindPolicy,
+			Thread:      th.ID,
+			Question:    fmt.Sprintf("The policy of %s does not require nightshift's checks in: %s. Adopt them?", slug, list),
+			Evidence:    evidence,
+			Recommended: OptionAdopt,
+			Blocks:      "every landing in " + slug,
+		})
+		if err != nil {
+			return err
+		}
 	}
 	if err := s.setPolicyDecision(ctx, slug, d.ID); err != nil {
 		return err
@@ -125,23 +146,39 @@ func (s *Service) hold(ctx context.Context, slug string, doc policy.Document, na
 }
 
 // openPolicy is the policy decision open for the workspace slug, nil for
-// none.
-func (s *Service) openPolicy(ctx context.Context, slug string) (*inbox.Decision, error) {
+// none, and whether its id is kept. A decision whose id a stop did not
+// keep is found among the inbox's open decisions: the workspace's thread
+// holds one at most.
+func (s *Service) openPolicy(ctx context.Context, slug string) (*inbox.Decision, bool, error) {
 	id, err := s.policyDecision(ctx, slug)
-	if err != nil || id == 0 {
-		return nil, err
-	}
-	d, err := s.cfg.Inbox.Decision(ctx, id)
-	if errors.Is(err, inbox.ErrNotFound) {
-		return nil, nil
-	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if d.State != inbox.StateOpen {
-		return nil, nil
+	if id != 0 {
+		d, err := s.cfg.Inbox.Decision(ctx, id)
+		if err != nil && !errors.Is(err, inbox.ErrNotFound) {
+			return nil, false, err
+		}
+		if err == nil && d.State == inbox.StateOpen {
+			return &d, true, nil
+		}
 	}
-	return &d, nil
+	q := inbox.DecisionQuery{}
+	for {
+		page, err := s.cfg.Inbox.Decisions(ctx, q)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, d := range page.Decisions {
+			if d.Kind == KindPolicy && d.Workspace == slug && d.Item == 0 && d.State == inbox.StateOpen {
+				return &d, false, nil
+			}
+		}
+		if page.Next == "" {
+			return nil, false, nil
+		}
+		q.Cursor = page.Next
+	}
 }
 
 // adopt carries out the answer adopt of the policy decision d: it writes
@@ -202,7 +239,7 @@ func (s *Service) settle(ctx context.Context, slug string, doc policy.Document, 
 	}
 	// A decision a step opened while the answer was carried out asks
 	// about a policy that is complete now.
-	open, err := s.openPolicy(ctx, slug)
+	open, _, err := s.openPolicy(ctx, slug)
 	if err != nil {
 		return err
 	}

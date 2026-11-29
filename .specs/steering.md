@@ -280,7 +280,8 @@ grepping for declarations.
     is the stub scheduler (`Then` scripts the next session, `Asked`,
     `AskedAs(role)`, `Accepted`, `Recorded`, `Pause`, `Let`, `Resume`,
     `Step`, `Guard`, `Woken`, `Suspend` (a pause that calls the functions
-    registered with `OnPause`), and `OnRequest`, `OnPaused` and `OpenWith`
+    registered with `OnPause`), `PauseWorkspace(slug, workspaceOf)` (a
+    workspace's pause, for the items the lookup places in it), and `OnRequest`, `OnPaused` and `OpenWith`
     for a test's hooks); `Registered` is a workspace source of slugs. Use
     them rather than building a package or stubbing the scheduler again.
   - `internal/impl/helpers_test.go` and `internal/review/helpers_test.go`:

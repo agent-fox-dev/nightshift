@@ -367,7 +367,8 @@ An item in `landing` that waits for a landing condition carries its name
 as a marker on the `state:` line, in `item show` as in `item list`:
 `workspace red` (the workspace's main branch is broken), `workspace held`
 (its policy lost nightshift's checks, or another package holds it) or
-`origin sync` (the last sync from origin did not pass); a paused one
+`origin sync` (a sync from origin did not pass in the last minute; the
+next is tried after it); a paused one
 carries `paused`.
 
 ```

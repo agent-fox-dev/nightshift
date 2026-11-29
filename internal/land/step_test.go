@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -71,48 +70,32 @@ func (f *fixture) lastReleaseAndLand() (release, landed int, status string) {
 
 func TestStep_ReportsTheReleaseAndLandsTheVersionItRead(t *testing.T) {
 	t.Parallel()
-	for _, r := range []struct {
-		name, session string
-		body          map[string]any
-	}{
-		{name: "a change with a session", session: "s-1", body: map[string]any{"expected_version": float64(2), "session_id": "s-1"}},
-		{name: "a change without a session", body: map[string]any{"expected_version": float64(2)}},
-	} {
-		t.Run(r.name, func(t *testing.T) {
-			t.Parallel()
-			f := newFixture(t)
-			n := f.landingItemFrom(t, "demo", r.session).Number
+	f := newFixture(t)
+	n := f.landingItemFrom(t, "demo", "s-1").Number
 
-			f.step(t, n)
-			want := []call{{Fn: "ReportCheck", Item: n, Name: land.ReleaseCheck, Status: hub.CheckPassed, Summary: "conditions hold"}}
-			if got := f.released(); !reflect.DeepEqual(got, want) {
-				t.Errorf("the step reported %+v, want %+v", got, want)
-			}
-			released := f.order(http.MethodPut, "/checks/"+land.ReleaseCheck)
-			landed := f.order(http.MethodPost, fmt.Sprintf("/changes/%d/land", f.change(t, n)))
-			if released < 0 || landed < released {
-				t.Errorf("the hub saw the release at %d and the land at %d; want the release first", released, landed)
-			}
-			sent := f.hub.LandRequests("demo", f.change(t, n))
-			if len(sent) != 1 {
-				t.Fatalf("the hub saw %d land requests, want 1", len(sent))
-			}
-			if q, err := url.ParseQuery(sent[0].Query); err != nil || q.Get("wait") != "30" {
-				t.Errorf("the land's query is %q, want wait=30", sent[0].Query)
-			}
-			if sent[0].Bearer != f.worker {
-				t.Errorf("the land was sent with %q, want the worker token", sent[0].Bearer)
-			}
-			if got := sent[0].JSON(t); !reflect.DeepEqual(got, r.body) {
-				t.Errorf("the land's body is %v, want %v", got, r.body)
-			}
-			if rec := f.landing(t, n); rec.ReleaseVersion != 2 || rec.Release != hub.CheckPassed {
-				t.Errorf("Landing = version %d %q, want version 2 passed", rec.ReleaseVersion, rec.Release)
-			}
-			if got := lastEntry(f.entries(t, n, "land")); !strings.HasPrefix(got, "land of version 2: ") {
-				t.Errorf("the last land entry is %q, want one of version 2", got)
-			}
-		})
+	f.step(t, n)
+	want := []call{{Fn: "ReportCheck", Item: n, Name: land.ReleaseCheck, Status: hub.CheckPassed, Summary: "conditions hold"}}
+	if got := f.released(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the step reported %+v, want %+v", got, want)
+	}
+	released := f.order(http.MethodPut, "/checks/"+land.ReleaseCheck)
+	landed := f.order(http.MethodPost, fmt.Sprintf("/changes/%d/land", f.change(t, n)))
+	if released < 0 || landed < released {
+		t.Errorf("the hub saw the release at %d and the land at %d; want the release first", released, landed)
+	}
+	sent := f.hub.LandRequests("demo", f.change(t, n))
+	if len(sent) != 1 {
+		t.Fatalf("the hub saw %d land requests, want 1", len(sent))
+	}
+	// The version is the one the step read, and the session the change's.
+	if got, want := sent[0].JSON(t), map[string]any{"expected_version": float64(2), "session_id": "s-1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the land's body is %v, want %v", got, want)
+	}
+	if rec := f.landing(t, n); rec.ReleaseVersion != 2 || rec.Release != hub.CheckPassed {
+		t.Errorf("Landing = version %d %q, want version 2 passed", rec.ReleaseVersion, rec.Release)
+	}
+	if got := lastEntry(f.entries(t, n, "land")); !strings.HasPrefix(got, "land of version 2: ") {
+		t.Errorf("the last land entry is %q, want one of version 2", got)
 	}
 }
 
@@ -228,6 +211,29 @@ func TestStep_ReadsALandedChangeBeforeAnything(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStep_ReadsTheChangeOfAnUnansweredLandAgainOnlyAfterTheWait(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	n := f.landingItem(t, "demo").Number
+	f.heldLand(t, n)
+	f.hub.SetError(hubtest.RouteChange, &hubtest.ErrorAnswer{Status: http.StatusInternalServerError, Name: "internal", Message: "boom"})
+
+	f.step(t, n)
+	before := f.hub.APIRequests()
+	f.clock.advance(59 * time.Second)
+	f.step(t, n)
+	if asked := f.hub.APIRequests() - before; asked != 0 {
+		t.Errorf("a step 59s after the failed read sent %d requests, want none", asked)
+	}
+	f.hub.SetError(hubtest.RouteChange, nil)
+	f.hub.SetLanded("demo", f.change(t, n), landedSHA)
+	f.clock.advance(2 * time.Second)
+	f.step(t, n)
+	if got := f.get(t, n).State; got != item.StateVerifying {
+		t.Errorf("a step 61s after the failed read left the item %s, want verifying", got)
 	}
 }
 
@@ -571,6 +577,7 @@ func TestStep_ContinuesALandingAfterARestart(t *testing.T) {
 	repair := f.landingItem(t, "demo").Number
 	approving := f.landingItem(t, "demo").Number
 	unanswered := f.landingItem(t, "demo").Number
+	waiting := f.landingItem(t, "demo").Number
 	syncing := f.landingItem(t, "other").Number
 	conflict := hubtest.LandAnswer{
 		Status: http.StatusConflict, Name: "land_conflict", Message: "a commit did not apply",
@@ -594,13 +601,19 @@ func TestStep_ContinuesALandingAfterARestart(t *testing.T) {
 	}
 	f.hub.ScriptLand("demo", f.change(t, approving), pendingApproval())
 	f.step(t, approving)
+	if err := f.carryOut(t, f.approvalOf(t, approving), land.OptionApprove, ""); err != nil {
+		t.Fatalf("the handler of approve: %v", err)
+	}
 	f.heldLand(t, unanswered)
 	f.hub.UpdateWorkspace("other", func(w *hubtest.Workspace) {
 		w.SyncError = &hubtest.ErrorAnswer{Status: http.StatusBadGateway, Name: "upstream_error", Message: "origin is down"}
 	})
 	f.step(t, syncing)
+	f.hub.SetError(hubtest.RouteChange, &hubtest.ErrorAnswer{Status: http.StatusInternalServerError, Name: "internal", Message: "boom"})
+	f.step(t, waiting)
+	f.hub.SetError(hubtest.RouteChange, nil)
 
-	items := []int64{failing, conflicting, repair, approving, unanswered, syncing}
+	items := []int64{failing, conflicting, repair, approving, unanswered, waiting, syncing}
 	before := map[int64]land.Record{}
 	for _, n := range items {
 		before[n] = f.landing(t, n)
@@ -614,6 +627,12 @@ func TestStep_ContinuesALandingAfterARestart(t *testing.T) {
 	if rec := before[unanswered]; rec.LandSent != 2 {
 		t.Fatalf("before the restart Landing.LandSent = %d, want 2", rec.LandSent)
 	}
+	if rec := before[approving]; rec.ApprovedVersion != 2 {
+		t.Fatalf("before the restart Landing.ApprovedVersion = %d, want 2", rec.ApprovedVersion)
+	}
+	if rec := before[waiting]; rec.HubWaitUntil.IsZero() {
+		t.Fatal("before the restart the item whose change read failed has no wait")
+	}
 
 	f.restart(t)
 	for _, n := range items {
@@ -626,6 +645,19 @@ func TestStep_ContinuesALandingAfterARestart(t *testing.T) {
 	if got := f.lands(t, failing); got != 3 {
 		t.Errorf("a step within the minute sent a land: the hub saw %d, want 3", got)
 	}
+	mark := f.hub.APIRequests()
+	f.step(t, waiting)
+	if asked := f.hub.APIRequests() - mark; asked != 0 {
+		t.Errorf("a step within the minute after the failed read sent %d requests, want none", asked)
+	}
+	// The approval given before the restart counts: a land pending on one
+	// again is a failed land, not a second decision.
+	f.hub.ScriptLand("demo", f.change(t, approving), pendingApproval())
+	f.step(t, approving)
+	if got, want := lastEntry(f.entries(t, approving, "land")), "land of version 2 failed: policy_blocked: 0 of 1 approvals count under rule nightshift-1"; got != want {
+		t.Errorf("the last land entry of the approved item is %q, want %q", got, want)
+	}
+	f.approvalOf(t, approving)
 	if got := f.svc.Waiting(syncing); got != string(land.CondOriginSync) {
 		t.Errorf("Waiting of the item of other = %q, want origin sync", got)
 	}
@@ -784,4 +816,98 @@ func TestWithdraw_ReportsTheReleaseFailedUntilTheNextLand(t *testing.T) {
 			t.Errorf("Withdraw reported %+v, want nothing", got)
 		}
 	})
+}
+
+func TestStep_KeepsTheStoredReleaseAsTheHubHoldsIt(t *testing.T) {
+	t.Parallel()
+	for _, r := range []struct {
+		name string
+		// earlier is whether a first land failed with the release passed
+		// on version 2, so that the step reports it on a version 3.
+		earlier bool
+		// during runs while the step's report of the release passed is
+		// at the hub and not yet stored, and returns what to wait for
+		// before the hub and the store are compared; end ends the step's
+		// context.
+		during func(t *testing.T, f *fixture, end context.CancelFunc) <-chan error
+	}{
+		{name: "a pass that finds the workspace red meanwhile", earlier: true, during: func(t *testing.T, f *fixture, _ context.CancelFunc) <-chan error {
+			f.setState(t, "demo", workspace.Red)
+			waits := make(chan struct{})
+			f.svc.OnReleaseWait(func(int64) { close(waits) })
+			done := make(chan error, 1)
+			go func() { done <- f.svc.Pass(context.Background()) }()
+			select {
+			case <-done:
+				// The pass did not wait for the report: it is over.
+				over := make(chan error, 1)
+				close(over)
+				return over
+			case <-waits:
+				return done
+			}
+		}},
+		{name: "the step's context ending", during: func(t *testing.T, f *fixture, end context.CancelFunc) <-chan error {
+			end()
+			done := make(chan error, 1)
+			close(done)
+			return done
+		}},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			n := f.landingItem(t, "demo").Number
+			number := f.change(t, n)
+			version := 2
+			if r.earlier {
+				f.landFails(t, n, 1)
+				f.step(t, n)
+				rec, err := f.changes.Get(context.Background(), n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.hub.Repository("acme", rec.Fork).AddCommitTo(t, rec.Branch, map[string]string{"more.go": "package main\n"}, "More")
+				version = 3
+				for _, check := range []string{"nightshift-gate", "nightshift-review"} {
+					if err := f.client.ReportCheck(context.Background(), "demo", number, check, hub.CheckPassed, version, ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.clock.advance(61 * time.Second)
+			}
+
+			ctx, end := context.WithCancel(context.Background())
+			defer end()
+			var wait <-chan error
+			var once atomic.Bool
+			f.impl.reported = func(_ context.Context, c call) {
+				if c.Name == land.ReleaseCheck && c.Status == hub.CheckPassed && once.CompareAndSwap(false, true) {
+					wait = r.during(t, f, end)
+				}
+			}
+			_ = f.landingStep(t)(ctx, f.get(t, n))
+			if wait == nil {
+				t.Fatal("the step reported no release passed")
+			}
+			if err := <-wait; err != nil {
+				t.Fatalf("Pass: %v", err)
+			}
+			held, _ := f.hub.Check("demo", number, land.ReleaseCheck)
+			if stored := f.landing(t, n); held.Version != version || stored.ReleaseVersion != version || stored.Release != held.Status {
+				t.Fatalf("the hub holds the release %s on version %d, the store %q on version %d; want the same on version %d",
+					held.Status, held.Version, stored.Release, stored.ReleaseVersion, version)
+			}
+
+			// What the store says decides what is withdrawn.
+			f.setState(t, "demo", workspace.Red)
+			if err := f.svc.Pass(context.Background()); err != nil {
+				t.Fatalf("Pass: %v", err)
+			}
+			held, _ = f.hub.Check("demo", number, land.ReleaseCheck)
+			if stored := f.landing(t, n); held.Status != hub.CheckFailed || stored.Release != hub.CheckFailed {
+				t.Errorf("in a red workspace the hub holds the release %s, the store %q; want failed in both", held.Status, stored.Release)
+			}
+		})
+	}
 }

@@ -117,12 +117,13 @@ type Service struct {
 	cfg Config
 
 	// mu guards the conditions registered, the function a sync's result
-	// is given to, the workspaces' locks and the functions approvals are
-	// handed to, by owner.
+	// is given to, the workspaces' locks, the items' release locks and the
+	// functions approvals are handed to, by owner.
 	mu         sync.Mutex
 	conditions []namedCondition
 	onSync     func(ctx context.Context, res SyncResult) error
 	locks      map[string]chan struct{}
+	releases   map[int64]chan struct{}
 	owners     map[string]func(context.Context, Approval) error
 
 	// approving makes approval decisions be opened one at a time, so that
@@ -133,6 +134,10 @@ type Service struct {
 	// handling of a policy answer, one at a time, so that a workspace has
 	// one open policy decision at most.
 	policyMu sync.Mutex
+
+	// releaseWait, when set, is called with the item whose release lock
+	// a caller is about to wait for; tests set it.
+	releaseWait func(n int64)
 }
 
 // New returns a service built from cfg.
@@ -155,7 +160,7 @@ func New(cfg Config) *Service {
 	if cfg.PassInterval <= 0 {
 		cfg.PassInterval = DefaultPassInterval
 	}
-	return &Service{cfg: cfg, locks: map[string]chan struct{}{}}
+	return &Service{cfg: cfg, locks: map[string]chan struct{}{}, releases: map[int64]chan struct{}{}}
 }
 
 // Request names the version of a change LandChange lands, and the agent
@@ -305,21 +310,18 @@ func (s *Service) blocked(ctx context.Context, req Request, answer hub.LandAnswe
 	out := Outcome{Attempt: answer.Attempt, Requirements: b.Requirements}
 	if b.Status == "blocked" {
 		out.Kind = KindBlocked
-		for _, r := range b.Requirements {
-			if r.Block {
-				out.Reason = "policy_blocked: blocked under rule " + r.Rule
-				return out
-			}
+		if blocks := blocking(b.Requirements); len(blocks) > 0 {
+			out.Reason = "policy_blocked: blocked under rule " + blocks[0].Rule
+			return out
 		}
 		out.Reason = "policy_blocked: blocked: " + s.landingReason(ctx, req, answer.Message)
 		return out
 	}
-	for _, r := range b.Requirements {
-		if r.Approvals.Counted < r.Approvals.Required {
-			out.Kind = KindPendingApproval
-			out.Reason = fmt.Sprintf("policy_blocked: %d of %d approvals count under rule %s", r.Approvals.Counted, r.Approvals.Required, r.Rule)
-			return out
-		}
+	if lacking := lackingApproval(b.Requirements); len(lacking) > 0 {
+		r := lacking[0]
+		out.Kind = KindPendingApproval
+		out.Reason = fmt.Sprintf("policy_blocked: %d of %d approvals count under rule %s", r.Approvals.Counted, r.Approvals.Required, r.Rule)
+		return out
 	}
 	out.Kind = KindPending
 	for _, r := range b.Requirements {

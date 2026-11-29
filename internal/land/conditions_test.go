@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,9 +28,13 @@ func TestConditions_NameTheFirstThatDoesNotHold(t *testing.T) {
 	}{
 		{name: "nothing wrong", set: func(*testing.T, *fixture, int64) {}},
 		{name: "item paused", set: func(_ *testing.T, f *fixture, n int64) { f.sessions.Pause(n) }, want: land.CondPaused, quiet: true},
-		// The scheduler answers Paused for every item of a paused
-		// workspace.
-		{name: "workspace paused", set: func(_ *testing.T, f *fixture, n int64) { f.sessions.Pause(n) }, want: land.CondPaused, quiet: true},
+		{name: "workspace paused", set: func(t *testing.T, f *fixture, _ int64) {
+			elsewhere := f.landingItem(t, "other").Number
+			f.sessions.PauseWorkspace("demo", f.workspaceOf)
+			if got := f.conditions(t, elsewhere); got != "" {
+				t.Errorf("Conditions of an item of other = %q, want none", got)
+			}
+		}, want: land.CondPaused, quiet: true},
 		{name: "paused and workspace red", set: func(t *testing.T, f *fixture, n int64) {
 			f.sessions.Pause(n)
 			f.setState(t, "demo", workspace.Red)
@@ -229,6 +234,54 @@ func TestStep_AsksTheHubNothingWhileItCannotBeUsed(t *testing.T) {
 				t.Errorf("a step 61s after the error sent %d land requests, want 1", got)
 			}
 		})
+	}
+}
+
+func TestStep_LogsARestoreThatFailsAndWaitsForTheHub(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	n := f.landingItem(t, "demo").Number
+	f.impl.restore = func(context.Context, int64) error { return errors.New("the fork's store is locked") }
+	restores := func() int {
+		count := 0
+		for _, c := range f.impl.called() {
+			if c.Fn == "RestoreFork" {
+				count++
+			}
+		}
+		return count
+	}
+
+	f.step(t, n)
+	if got := f.logs.String(); !strings.Contains(got, "the fork's store is locked") {
+		t.Errorf("the log is %q, want the restore's error", got)
+	}
+	f.clock.advance(59 * time.Second)
+	f.step(t, n)
+	if got := restores(); got != 1 {
+		t.Errorf("a step 59s after the failed restore restored %d times in all, want 1", got)
+	}
+	if got := f.lands(t, n); got != 0 {
+		t.Errorf("the hub saw %d land requests, want none", got)
+	}
+}
+
+func TestWaiting_LogsAStoreThatCannotBeReadAndNamesNothing(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	n := f.landingItem(t, "demo").Number
+	if _, err := f.store.DB().Exec(`ALTER TABLE land_workspaces RENAME TO land_workspaces_gone`); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.svc.Waiting(n); got != "" {
+		t.Errorf("Waiting = %q, want nothing", got)
+	}
+	if got := threeMarkers(f.markers(t, n)); len(got) != 0 {
+		t.Errorf("the item's markers of the landing conditions are %q, want none", got)
+	}
+	if got := f.logs.String(); !strings.Contains(got, "land_workspaces") {
+		t.Errorf("the log is %q, want the store's error", got)
 	}
 }
 

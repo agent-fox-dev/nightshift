@@ -77,6 +77,9 @@ type fakeImpl struct {
 	// and openBlocked what OpenBlocked does.
 	restore     func(ctx context.Context, n int64) error
 	openBlocked func(ctx context.Context, n int64, reqs []impl.Requirement) (inbox.Decision, error)
+	// reported, when set, is called with each check report once the hub
+	// took it.
+	reported func(ctx context.Context, c call)
 }
 
 func (m *fakeImpl) record(c call) {
@@ -158,7 +161,16 @@ func (m *fakeImpl) ReportCheck(ctx context.Context, n int64, name, status, summa
 	if err != nil {
 		return err
 	}
-	return m.f.client.ReportCheck(ctx, rec.Workspace, rec.Change, name, status, ch.Version, summary)
+	if err := m.f.client.ReportCheck(ctx, rec.Workspace, rec.Change, name, status, ch.Version, summary); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	reported := m.reported
+	m.mu.Unlock()
+	if reported != nil {
+		reported(ctx, call{Fn: "ReportCheck", Item: n, Name: name, Status: status, Summary: summary})
+	}
+	return nil
 }
 
 func (m *fakeImpl) OpenBlocked(ctx context.Context, n int64, reqs []impl.Requirement) (inbox.Decision, error) {
@@ -237,6 +249,24 @@ func (c *fakeChanges) Get(_ context.Context, n int64) (change.Record, error) {
 	return rec, nil
 }
 
+// logBuffer is a logger a test reads.
+type logBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
 // fakeNotifier records the events it is given.
 type fakeNotifier struct {
 	mu     sync.Mutex
@@ -283,6 +313,7 @@ type fixture struct {
 	impl       *fakeImpl
 	notifier   *fakeNotifier
 	clock      *testClock
+	logs       *logBuffer
 	srv        *api.Server
 	svc        *land.Service
 	// path is the store's file.
@@ -312,7 +343,7 @@ func buildFixture(t *testing.T, keeps bool) *fixture {
 	worker, approver := h.GoodTokens()
 	f := &fixture{
 		hub: h, client: hub.New(h.URL(), worker, approver), worker: worker, approver: approver,
-		changes: &fakeChanges{}, notifier: &fakeNotifier{},
+		changes: &fakeChanges{}, notifier: &fakeNotifier{}, logs: &logBuffer{},
 		clock: &testClock{now: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)},
 		path:  storetest.Path(t), keeps: keeps,
 	}
@@ -357,7 +388,7 @@ func (f *fixture) open(t *testing.T) {
 	f.svc = land.New(land.Config{
 		Hub: f.client, Store: f.store, Items: f.items, Inbox: f.inbox, Workspaces: f.workspaces,
 		Sessions: f.sessions, Changes: f.changes, Impl: implementation, Notifier: f.notifier,
-		Now: f.clock.Now, PollInterval: time.Millisecond,
+		Logger: f.logs, Now: f.clock.Now, PollInterval: time.Millisecond,
 	})
 	// The scheduler's marker paused comes before the service's, as the
 	// daemon registers them.
@@ -453,6 +484,13 @@ func (f *fixture) landingItemFrom(t *testing.T, slug, session string) item.Item 
 	}
 	f.changes.set(change.Record{Item: it.Number, Workspace: slug, Fork: fork.Workspace.Slug, Branch: branch, Change: ch.Number})
 	return it
+}
+
+// workspaceOf is the workspace of the change of the item n, empty for an
+// item with none; it reads no item.
+func (f *fixture) workspaceOf(n int64) string {
+	rec, _ := f.changes.Get(context.Background(), n)
+	return rec.Workspace
 }
 
 // change is the number of the change of the item n.

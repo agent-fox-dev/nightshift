@@ -147,7 +147,8 @@ version that touches a path a rule blocks (`blocked`: `revise` or
 
 A `landing` item lands without you, while neither it nor its workspace is
 paused, the workspace is `green`, the hub's policy still requires the three
-checks and origin has not diverged: nightshift reports `nightshift-release`
+checks and a sync from origin leaves the default branch `up_to_date`,
+`ahead` or `fast_forward`: nightshift reports `nightshift-release`
 on the version and asks the hub to land exactly that version, and the item
 is `verifying`. `nightshift item show` names what a waiting item waits for
 (`workspace red`, `workspace held`, `origin sync`). You are asked when the

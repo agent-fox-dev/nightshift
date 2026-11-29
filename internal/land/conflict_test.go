@@ -278,3 +278,60 @@ func TestRetry_StartsTheImplementerOnceOnTheStoredConflict(t *testing.T) {
 		t.Errorf("the conflict after it started %d reworks in all, want 3", got)
 	}
 }
+
+func TestStep_LandsNothingWhileTheAnswerToTheConflictIsNotCarriedOut(t *testing.T) {
+	t.Parallel()
+	for _, r := range []struct {
+		option string
+		// conflicts is whether the hub answers the next land with a
+		// conflict again; otherwise it lands the version.
+		conflicts bool
+		// lands is how many more land requests the step after the
+		// answer's carrying out sends.
+		lands int
+		state string
+	}{
+		{option: land.OptionRetry, conflicts: true, lands: 1, state: item.StateLanding},
+		{option: land.OptionAbandon, lands: 0, state: item.StateAbandoned},
+	} {
+		t.Run(r.option, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newFixture(t)
+			n, d := f.askConflict(t)
+			before := f.lands(t, n)
+			if r.conflicts {
+				f.hub.ScriptLand("demo", f.change(t, n), conflictIn(originSHA, "greet.go"))
+			}
+			answered := f.answer(t, d, r.option)
+
+			// The scheduler calls the step as soon as the decision is
+			// answered, which may be before the inbox carries the answer
+			// out.
+			f.step(t, n)
+			if got := f.lands(t, n); got != before {
+				t.Errorf("the hub saw %d land requests, want the %d before the answer", got, before)
+			}
+			if open := f.conflictsOf(t, n); len(open) != 0 {
+				t.Errorf("the step opened %+v, want no conflict decision", open)
+			}
+			if got := f.landing(t, n).Conflicts; got != 2 {
+				t.Errorf("Landing.Conflicts = %d, want the 2 the decision was opened for", got)
+			}
+			if it := f.get(t, n); it.State != item.StateLanding || it.WaitingOn != nil {
+				t.Errorf("the item is %s waiting on %+v, want it landing and waiting on no decision", it.State, it.WaitingOn)
+			}
+
+			if err := f.impl.handler(t, land.KindConflict, r.option)(ctx, answered); err != nil {
+				t.Fatalf("the handler of %s: %v", r.option, err)
+			}
+			f.step(t, n)
+			if got := f.lands(t, n); got != before+r.lands {
+				t.Errorf("once the answer was carried out the hub saw %d land requests, want %d", got, before+r.lands)
+			}
+			if got := f.get(t, n).State; got != r.state {
+				t.Errorf("the item is %s, want %s", got, r.state)
+			}
+		})
+	}
+}

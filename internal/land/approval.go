@@ -124,23 +124,35 @@ func (s *Service) OpenApproval(ctx context.Context, req ApprovalRequest) (inbox.
 			return d, nil
 		}
 	}
+	a := approvalRow{item: req.Item, workspace: req.Workspace, change: req.Change, version: req.Version, owner: req.Owner}
+	if d, ok, err := s.unkept(ctx, a); ok || err != nil {
+		return d, err
+	}
+	// The request is kept before its decision is opened: a stop between
+	// the two leaves a decision that is found from it.
+	if err := s.putRequest(ctx, a); err != nil {
+		return inbox.Decision{}, err
+	}
 	ref := req.Workspace + "#" + strconv.FormatInt(req.Change, 10)
 	evidence := []inbox.Evidence{{
 		Label: "change " + ref,
 		URL:   s.cfg.Hub.Endpoint() + "/api/v1/workspaces/" + req.Workspace + "/changes/" + strconv.FormatInt(req.Change, 10),
 	}}
-	var rules []string
-	for _, r := range wantingApproval(req.Requirements) {
-		if !slices.Contains(rules, r.Rule) {
-			rules = append(rules, r.Rule)
+	var names []string
+	asked := lackingApproval(req.Requirements)
+	if len(asked) == 0 {
+		asked = req.Requirements
+	}
+	for _, r := range asked {
+		if !slices.Contains(names, r.Rule) {
+			names = append(names, r.Rule)
 		}
 		evidence = append(evidence, inbox.Evidence{Label: "rule " + r.Rule, Text: strings.Join(r.Paths, "\n")})
 	}
 	d, err := s.cfg.Inbox.Open(ctx, inbox.OpenRequest{
-		Kind:   KindApproval,
-		Thread: it.Thread,
-		Question: fmt.Sprintf("Approve version %d of change %s, which touches paths of rule %s?",
-			req.Version, ref, strings.Join(rules, ", ")),
+		Kind:        KindApproval,
+		Thread:      it.Thread,
+		Question:    asks(a) + fmt.Sprintf("which touches paths of rule %s?", strings.Join(names, ", ")),
 		Evidence:    evidence,
 		Recommended: OptionApprove,
 		Blocks:      fmt.Sprintf("the landing of item %d", it.Number),
@@ -148,32 +160,93 @@ func (s *Service) OpenApproval(ctx context.Context, req ApprovalRequest) (inbox.
 	if err != nil {
 		return inbox.Decision{}, err
 	}
-	a := approvalRow{decision: d.ID, item: req.Item, workspace: req.Workspace, change: req.Change, version: req.Version, owner: req.Owner}
-	if err := s.putApproval(ctx, a); err != nil {
+	a.decision = d.ID
+	if err := s.keepApproval(ctx, a); err != nil {
 		return inbox.Decision{}, err
 	}
 	return d, nil
 }
 
-// wantingApproval is the requirements of reqs with fewer counted
-// approvals than they require; all of reqs when none has.
-func wantingApproval(reqs []hub.Requirement) []hub.Requirement {
-	var out []hub.Requirement
-	for _, r := range reqs {
-		if r.Approvals.Counted < r.Approvals.Required {
-			out = append(out, r)
+// asks is how the question of the approval decision of a begins: it names
+// the version and the change, from which the decision is found again.
+func asks(a approvalRow) string {
+	return fmt.Sprintf("Approve version %d of change %s#%d, ", a.version, a.workspace, a.change)
+}
+
+// unkept is the open approval decision of the request a that a stop left
+// unkept, which it keeps now, and whether there is one.
+func (s *Service) unkept(ctx context.Context, a approvalRow) (inbox.Decision, bool, error) {
+	open, err := s.cfg.Inbox.OpenDecisions(ctx, a.item)
+	if err != nil {
+		return inbox.Decision{}, false, err
+	}
+	for _, d := range open {
+		if d.Kind != KindApproval {
+			continue
+		}
+		_, kept, err := s.approvalOf(ctx, d.ID)
+		if err != nil {
+			return inbox.Decision{}, false, err
+		}
+		if kept {
+			continue
+		}
+		got, ok, err := s.orphan(ctx, d)
+		if err != nil {
+			return inbox.Decision{}, false, err
+		}
+		if ok && got.item == a.item && got.workspace == a.workspace && got.change == a.change &&
+			got.version == a.version && got.owner == a.owner {
+			return d, true, nil
 		}
 	}
-	if len(out) == 0 {
-		return reqs
+	return inbox.Decision{}, false, nil
+}
+
+// orphan keeps the approval decision d, which a stop left unkept, as the
+// decision of the request of its item it asks about, and returns it; ok
+// is false when no request is kept for it. Two requests that differ in
+// their owner alone cannot be told apart, and are an error.
+func (s *Service) orphan(ctx context.Context, d inbox.Decision) (approvalRow, bool, error) {
+	reqs, err := s.requestsOf(ctx, d.Item)
+	if err != nil {
+		return approvalRow{}, false, err
 	}
-	return out
+	var found []approvalRow
+	for _, a := range reqs {
+		if strings.HasPrefix(d.Question, asks(a)) {
+			found = append(found, a)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return approvalRow{}, false, nil
+	case 1:
+	default:
+		return approvalRow{}, false, fmt.Errorf("the approval decision %d: %d requests of item %d ask for it", d.ID, len(found), d.Item)
+	}
+	a := found[0]
+	a.decision = d.ID
+	if err := s.keepApproval(ctx, a); err != nil {
+		return approvalRow{}, false, err
+	}
+	return a, true, nil
+}
+
+// approvalFor is what the service keeps of the approval decision d, and
+// whether it keeps anything; a decision a stop left unkept is kept now.
+func (s *Service) approvalFor(ctx context.Context, d inbox.Decision) (approvalRow, bool, error) {
+	a, ok, err := s.approvalOf(ctx, d.ID)
+	if ok || err != nil {
+		return a, ok, err
+	}
+	return s.orphan(ctx, d)
 }
 
 // kept is what the service keeps of the approval decision d; an approval
 // decision it keeps nothing of is an error.
 func (s *Service) kept(ctx context.Context, d inbox.Decision) (approvalRow, error) {
-	a, ok, err := s.approvalOf(ctx, d.ID)
+	a, ok, err := s.approvalFor(ctx, d)
 	if err != nil {
 		return approvalRow{}, err
 	}
@@ -205,6 +278,58 @@ func (s *Service) approve(ctx context.Context, d inbox.Decision) error {
 		return err
 	}
 	return s.updateItem(ctx, a.item, `approved_version = ?`, a.version)
+}
+
+// answering is whether the conflict decision of the item n, or an
+// approval decision of the version v of its change rec, is answered and
+// its answer not carried out yet. The scheduler calls the item's step
+// once the decision is answered, which may be before the inbox carries
+// the answer out, and a land asked for meanwhile would be pending on the
+// approval not yet recorded and ask the person again, or land a version
+// the person rejected. What the service stores of an answer carried out
+// tells the two apart: the approved version for approve, the rework for
+// reject; abandon ends the item.
+func (s *Service) answering(ctx context.Context, n int64, rec change.Record, v int) (bool, error) {
+	stored, err := s.Landing(ctx, n)
+	if err != nil {
+		return false, err
+	}
+	if waits, err := s.conflictAnswering(ctx, stored); waits || err != nil {
+		return waits, err
+	}
+	ids, err := s.approvalsFor(ctx, n, rec.Workspace, rec.Change, v, "")
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		d, err := s.cfg.Inbox.Decision(ctx, id)
+		if errors.Is(err, inbox.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if d.Answer == nil {
+			continue
+		}
+		switch d.Answer.Option {
+		case OptionApprove:
+			if stored.ApprovedVersion != v {
+				return true, nil
+			}
+		case OptionReject:
+			a, _, err := s.approvalOf(ctx, id)
+			if err != nil {
+				return false, err
+			}
+			if !a.reworked {
+				return true, nil
+			}
+		default:
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // reject carries out the answer reject of the approval decision d. For
@@ -252,7 +377,7 @@ func (s *Service) reject(ctx context.Context, d inbox.Decision) error {
 // approval decision opened for an owner is handed to the owner alone.
 func (s *Service) abandon(ctx context.Context, d inbox.Decision) error {
 	if d.Kind == KindApproval {
-		a, ok, err := s.approvalOf(ctx, d.ID)
+		a, ok, err := s.approvalFor(ctx, d)
 		if err != nil {
 			return err
 		}

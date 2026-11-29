@@ -789,11 +789,12 @@ summary, within 5 seconds, and at once for a pause; so a land asked by
 other means than nightshift is refused by the policy. It is reported
 `passed` again before the next land request.
 
-A workspace whose policy lacks the three checks is set `held` (unless it is
-`red`), gets the entry `workspace_state` and a decision of the kind
-`policy` in its thread, and the notification command is run with the event
-`workspace_held`, the workspace and the thread's path. While that decision
-is open no second one is opened and nobody is notified again.
+A workspace whose policy lacks the three checks gets a decision of the
+kind `policy` in its thread, and the notification command is run with the
+event `workspace_held`, the workspace and the thread's path. A `green`
+workspace is set `held` and its thread gets the entry `workspace_state`; a
+`red` one stays `red`, with no entry. While that decision is open no second
+one is opened and nobody is notified again.
 
 ### The kind `approval`
 
@@ -827,6 +828,13 @@ recorded on the hub, since the change the person was shown is gone;
 `reject` still sends the comment to the implementer. The answer to the
 decision of a paused item is carried out when it is resumed, in the order
 of the answers.
+
+Another package can open an `approval` decision for a change of its own
+(`OpenApproval` with an owner, such as a reverting change). For such a
+decision `approve` and `reject` record the verdict on that change and
+version with the approver token, and every answer, `abandon` included, is
+then handed to that package; nightshift lands nothing, starts no rework and
+abandons no item for it.
 
 ### The kind `conflict`
 

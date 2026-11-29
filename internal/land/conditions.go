@@ -155,8 +155,14 @@ func (s *Service) online(ctx context.Context, it item.Item) (Condition, error) {
 	if err != nil {
 		return CondHub, s.waitForHub(ctx, it.Number)
 	}
-	if names := policy.Missing(doc); len(names) > 0 {
-		return CondWorkspaceHeld, s.holdForPolicy(ctx, it.Workspace, doc, names)
+	if len(policy.Missing(doc)) > 0 {
+		held, err := s.holdForPolicy(ctx, it.Workspace)
+		if errors.Is(err, errPolicyUnread) {
+			return CondHub, s.waitForHub(ctx, it.Number)
+		}
+		if held || err != nil {
+			return CondWorkspaceHeld, err
+		}
 	}
 	ok, err := s.synced(ctx, it.Workspace)
 	if err != nil {
@@ -185,33 +191,49 @@ func (s *Service) SetRepair(ctx context.Context, n int64, on bool) error {
 // Waiting names what the item n waits for in landing, from the store
 // alone: CondPaused, a registered condition, the workspace's state or a
 // sync that did not pass within the retry interval; empty for an item
-// that waits for none of them or is not landing.
+// that waits for none of them or is not landing. A store that cannot be
+// read is written to the logger, and names nothing: what the item waits
+// for is not known then, and a name would claim a condition that may hold.
 func (s *Service) Waiting(n int64) string {
 	ctx := context.Background()
 	it, err := s.cfg.Items.Get(ctx, n)
 	if err != nil {
 		return ""
 	}
-	return string(s.waiting(ctx, it, s.cfg.Sessions.Paused(n)))
+	return string(s.shown(ctx, it, s.cfg.Sessions.Paused(n)))
+}
+
+// shown is what waiting names for it, which paused says is paused or not;
+// an error is written to the logger, and names nothing.
+func (s *Service) shown(ctx context.Context, it item.Item, paused bool) Condition {
+	c, err := s.waiting(ctx, it, paused)
+	if err != nil {
+		s.logf("item %d: what it waits for: %v", it.Number, err)
+		return ""
+	}
+	return c
 }
 
 // waiting is what Waiting names for it, which paused says is paused or
-// not.
-func (s *Service) waiting(ctx context.Context, it item.Item, paused bool) Condition {
+// not, and the error of a store that cannot be read.
+func (s *Service) waiting(ctx context.Context, it item.Item, paused bool) (Condition, error) {
 	if it.State != item.StateLanding {
-		return ""
+		return "", nil
 	}
 	if paused {
-		return CondPaused
+		return CondPaused, nil
 	}
 	if c, err := s.standing(ctx, it); c != "" || err != nil {
-		return c
+		return c, err
 	}
 	until, err := s.syncWait(ctx, it.Workspace)
-	if err == nil && s.cfg.Now().Before(until) {
-		return CondOriginSync
+	if err != nil {
+		return "", err
 	}
-	return ""
+	if s.cfg.Now().Before(until) {
+		return CondOriginSync, nil
+	}
+	return "", nil
 }
 
 // RegisterMarkers makes the item service show, for an item in landing,
@@ -222,7 +244,7 @@ func (s *Service) waiting(ctx context.Context, it item.Item, paused bool) Condit
 func (s *Service) RegisterMarkers() {
 	for _, c := range []Condition{CondWorkspaceRed, CondWorkspaceHeld, CondOriginSync} {
 		s.cfg.Items.RegisterMarker(string(c), func(ctx context.Context, it item.Item) bool {
-			return s.waiting(ctx, it, slices.Contains(it.Markers, sched.MarkerPaused)) == c
+			return s.shown(ctx, it, slices.Contains(it.Markers, sched.MarkerPaused)) == c
 		})
 	}
 }

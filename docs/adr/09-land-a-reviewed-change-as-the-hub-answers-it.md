@@ -51,7 +51,37 @@ names them, so that the code is not read as drift from the package.
   service stores (`internal/land/land.go`).
 - **The release check is stored as reported per version**: a version on
   which it is stored as passed is landed again without a second report
-  (`internal/land/step.go`).
+  (`internal/land/step.go`). Reading the stored status, the report and
+  storing its result happen under one lock per item, taken by the step,
+  `Pass`, the pause function and `Withdraw`; the status is `reporting`
+  while a report is at the hub, which `Pass` withdraws as it would a
+  `passed` one, and the result is stored whatever the step's context
+  (`internal/land/release.go`,
+  `TestStep_KeepsTheStoredReleaseAsTheHubHoldsIt`).
+- **A decision a stop left without its record is found again**: an
+  `approval` request is stored before its decision is opened
+  (`land_approval_requests`), and a handler or a repeated `OpenApproval`
+  finds a decision with no row from it; an open `policy` decision with no
+  stored id is found among the inbox's open decisions of the workspace, and
+  the hold it belongs to is finished
+  (`TestApprovalAnswers_AreCarriedOutForADecisionOpenedJustBeforeAStop`,
+  `TestStep_FindsThePolicyDecisionAStopLeftUnkept`).
+- **The step lands nothing while an answer of the item's own decisions
+  waits to be carried out.** The scheduler holds a step back only for the
+  decisions it opened itself (`internal/sched/decisions.go`), so the step
+  of `landing` may run between the answer to an `approval` or `conflict`
+  decision and its handler; a land then would open a second decision, or
+  land an item the person is abandoning. While the item's `approval`
+  decision for the version is answered and its answer not stored as
+  carried out (the approved version, the rejection's rework), or its
+  `conflict` decision is answered and not carried out
+  (`land_items.conflict_decision`, `retried_decision`), the step returns
+  nil with no failure counted
+  (`TestStep_LandsNothingWhileTheAnswerToTheApprovalIsNotCarriedOut`,
+  `TestStep_LandsNothingWhileTheAnswerToTheConflictIsNotCarriedOut`).
+- **The hold reads the policy again under the policy lock**, so that an
+  `adopt` or `recheck` carried out between the step's read and its hold
+  holds nothing (`TestStep_HoldsNothingForAPolicyAdoptedAfterItsRead`).
 - **A conflict decision is opened once per item while one is open**, and
   the answer `retry` is carried out once per decision
   (`land_items.retried_decision`), so that a handler called twice starts

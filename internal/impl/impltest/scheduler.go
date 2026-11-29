@@ -2,6 +2,7 @@ package impltest
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -35,9 +36,13 @@ type Scheduler struct {
 	opened   []Failure
 	open     func(ctx context.Context, n int64, step string, failures []sched.Failure) (inbox.Decision, error)
 	held     map[int64]bool
-	resumes  []func(ctx context.Context, it item.Item) error
-	pauses   []func(ctx context.Context, it item.Item) error
-	asking   func(n int64)
+	// workspaces are the workspaces paused, and workspaceOf names an
+	// item's workspace for them.
+	workspaces  map[string]bool
+	workspaceOf func(n int64) string
+	resumes     []func(ctx context.Context, it item.Item) error
+	pauses      []func(ctx context.Context, it item.Item) error
+	asking      func(n int64)
 }
 
 // Failure is a failure of an item's step a service gave the scheduler:
@@ -81,15 +86,32 @@ func (s *Scheduler) OpenWith(open func(ctx context.Context, n int64, step string
 	s.open = open
 }
 
-// Paused is whether the item n is held.
+// Paused is whether the item n is held, by itself or by its workspace.
 func (s *Scheduler) Paused(n int64) bool {
 	s.mu.Lock()
 	held, asking := s.held[n], s.asking
+	workspaces, workspaceOf := maps.Clone(s.workspaces), s.workspaceOf
 	s.mu.Unlock()
+	if !held && len(workspaces) > 0 {
+		held = workspaces[workspaceOf(n)]
+	}
 	if asking != nil {
 		asking(n)
 	}
 	return held
+}
+
+// PauseWorkspace holds every item of the workspace slug, as the
+// scheduler's pause of a workspace does; workspaceOf names an item's
+// workspace, and must not ask whether an item is paused.
+func (s *Scheduler) PauseWorkspace(slug string, workspaceOf func(n int64) string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.workspaces == nil {
+		s.workspaces = map[string]bool{}
+	}
+	s.workspaces[slug] = true
+	s.workspaceOf = workspaceOf
 }
 
 // OnPaused has fn told of each question whether an item is paused, once

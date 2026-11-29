@@ -14,6 +14,12 @@ import (
 // whose change has landed.
 var ErrLanded = errors.New("the item's change has landed")
 
+// releaseReporting is the stored status of a release check while a report
+// of it is at the hub, and after one whose answer was lost: the hub may
+// hold it passed, so a withdrawal takes it for passed, and a land reports
+// it passed first.
+const releaseReporting = "reporting"
+
 // Run calls Pass at once and then every pass interval until ctx ends. A
 // pass that fails is written to the logger; the next one tries again.
 func (s *Service) Run(ctx context.Context) {
@@ -32,16 +38,18 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // Pass evaluates again the conditions of the items in landing whose
-// release check is stored as passed and whose change has not landed, and
+// release check is stored as passed, or as being reported, and whose
+// change has not landed, and
 // reports the release check failed, with the condition's name as the
 // summary, for each that waits paused, for its workspace's state or for a
 // registered condition, so that the hub refuses a land asked for by other
 // means. The release check of each is reported failed once: its stored
 // status is failed from then on. A sync that does not pass withdraws
-// nothing, since it is the sync of the next landing.
+// nothing, since it is the sync of the next landing. A store that cannot
+// be read for an item is the pass's error, and withdraws nothing for it.
 func (s *Service) Pass(ctx context.Context) error {
 	rows, err := s.cfg.Store.DB().QueryContext(ctx, `SELECT item FROM land_items
-		WHERE release_status = ? AND landed_sha = '' ORDER BY item`, hub.CheckPassed)
+		WHERE release_status IN (?, ?) AND landed_sha = '' ORDER BY item`, hub.CheckPassed, releaseReporting)
 	if err != nil {
 		return fmt.Errorf("reading the released items: %w", err)
 	}
@@ -68,11 +76,15 @@ func (s *Service) Pass(ctx context.Context) error {
 			errs = append(errs, err)
 			continue
 		}
-		c := s.waiting(ctx, it, s.cfg.Sessions.Paused(n))
+		c, err := s.waiting(ctx, it, s.cfg.Sessions.Paused(n))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("item %d: %w", n, err))
+			continue
+		}
 		if c == "" || c == CondOriginSync {
 			continue
 		}
-		if err := s.withdraw(ctx, n, string(c)); err != nil {
+		if err := s.withdrawReleased(ctx, n, string(c)); err != nil {
 			errs = append(errs, fmt.Errorf("item %d: %w", n, err))
 		}
 	}
@@ -80,17 +92,34 @@ func (s *Service) Pass(ctx context.Context) error {
 }
 
 // paused reports the release check of the item it, which a pause now
-// holds, failed at once, when it is stored as passed and its change has
-// not landed.
+// holds, failed at once, when it is stored as passed, or as being
+// reported, and its change has not landed.
 func (s *Service) paused(ctx context.Context, it item.Item) error {
-	rec, err := s.Landing(ctx, it.Number)
-	if err != nil || rec.Release != hub.CheckPassed || rec.LandedSHA != "" {
+	it, err := s.cfg.Items.Get(ctx, it.Number)
+	if err != nil || it.State != item.StateLanding {
 		return err
 	}
-	if it, err = s.cfg.Items.Get(ctx, it.Number); err != nil || it.State != item.StateLanding {
+	return s.withdrawReleased(ctx, it.Number, string(CondPaused))
+}
+
+// withdrawReleased reports the release check of the item n failed with
+// summary when it is stored as passed, or as being reported, and its
+// change has not landed. The stored status is read with the release lock
+// held, so that a report of the step that runs meanwhile is stored first.
+func (s *Service) withdrawReleased(ctx context.Context, n int64, summary string) error {
+	unlock, err := s.lockRelease(ctx, n)
+	if err != nil {
 		return err
 	}
-	return s.withdraw(ctx, it.Number, string(CondPaused))
+	defer unlock()
+	rec, err := s.Landing(ctx, n)
+	if err != nil {
+		return err
+	}
+	if rec.LandedSHA != "" || (rec.Release != hub.CheckPassed && rec.Release != releaseReporting) {
+		return nil
+	}
+	return s.reportRelease(ctx, n, 0, hub.CheckFailed, summary)
 }
 
 // Withdraw reports the release check of the item n failed with summary,
@@ -113,7 +142,12 @@ func (s *Service) Withdraw(ctx context.Context, n int64, summary string) error {
 	if _, err := s.withdrawable(ctx, n); err != nil {
 		return err
 	}
-	return s.withdraw(ctx, n, summary)
+	unlockRelease, err := s.lockRelease(ctx, n)
+	if err != nil {
+		return err
+	}
+	defer unlockRelease()
+	return s.reportRelease(ctx, n, 0, hub.CheckFailed, summary)
 }
 
 // withdrawable returns the item n when its release check may be
@@ -140,11 +174,24 @@ func (s *Service) withdrawable(ctx context.Context, n int64) (item.Item, error) 
 	return it, nil
 }
 
-// withdraw reports the release check of the item n failed with summary
-// and stores it so.
-func (s *Service) withdraw(ctx context.Context, n int64, summary string) error {
-	if err := s.cfg.Impl.ReportCheck(ctx, n, ReleaseCheck, hub.CheckFailed, summary); err != nil {
+// reportRelease reports the release check of the item n with status and
+// summary and stores it so, on the version v, or on the version stored
+// for 0; the caller holds the item's release lock, so that the hub and the
+// store take the reports in one order. The status is stored as reporting
+// while the report is at the hub, and as reported once the hub took it,
+// whether or not the caller's context ended meanwhile.
+func (s *Service) reportRelease(ctx context.Context, n int64, v int, status, summary string) error {
+	set := func(ctx context.Context, status string) error {
+		if v == 0 {
+			return s.updateItem(ctx, n, `release_status = ?`, status)
+		}
+		return s.updateItem(ctx, n, `release_version = ?, release_status = ?`, v, status)
+	}
+	if err := set(ctx, releaseReporting); err != nil {
 		return err
 	}
-	return s.updateItem(ctx, n, `release_status = ?`, hub.CheckFailed)
+	if err := s.cfg.Impl.ReportCheck(ctx, n, ReleaseCheck, status, summary); err != nil {
+		return err
+	}
+	return set(context.WithoutCancel(ctx), status)
 }

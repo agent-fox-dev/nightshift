@@ -63,6 +63,19 @@ func init() {
 		// for none.
 		`ALTER TABLE land_items ADD COLUMN conflict_version INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE land_items ADD COLUMN retried_decision INTEGER NOT NULL DEFAULT 0`,
+		// Per approval request whose decision is being opened: kept until
+		// the decision is, so that a decision a stop left unkept is found
+		// from the request it was opened for.
+		`CREATE TABLE land_approval_requests (
+			item INTEGER NOT NULL,
+			workspace TEXT NOT NULL,
+			change_number INTEGER NOT NULL,
+			version INTEGER NOT NULL,
+			owner TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (item, workspace, change_number, version, owner)
+		)`,
+		// Per item: the conflict decision opened last, 0 for none.
+		`ALTER TABLE land_items ADD COLUMN conflict_decision INTEGER NOT NULL DEFAULT 0`,
 	)
 }
 
@@ -72,25 +85,27 @@ func init() {
 // commit its change landed as, the failed lands in a row with their
 // reasons and the time before which no land is asked again, the
 // conflicts in a row with the last report and the version it was for,
-// the conflict decision whose answer retry was carried out last, the
-// version the person approved, whether it is a repair, and the time
-// before which the hub is not asked for it after an error.
+// the conflict decision opened last and the one whose answer retry was
+// carried out last, the version the person approved, whether it is a
+// repair, and the time before which the hub is not asked for it after an
+// error.
 type Record struct {
-	Item            int64
-	ReleaseVersion  int
-	Release         string
-	LandSent        int
-	LandedSHA       string
-	FailedLands     int
-	FailureReasons  []string
-	NextLand        time.Time
-	Conflicts       int
-	LastConflict    *hub.ConflictReport
-	ConflictVersion int
-	RetriedDecision int64
-	ApprovedVersion int
-	Repair          bool
-	HubWaitUntil    time.Time
+	Item             int64
+	ReleaseVersion   int
+	Release          string
+	LandSent         int
+	LandedSHA        string
+	FailedLands      int
+	FailureReasons   []string
+	NextLand         time.Time
+	Conflicts        int
+	LastConflict     *hub.ConflictReport
+	ConflictVersion  int
+	ConflictDecision int64
+	RetriedDecision  int64
+	ApprovedVersion  int
+	Repair           bool
+	HubWaitUntil     time.Time
 }
 
 // Landing returns what the service keeps of the landing of the item n;
@@ -100,10 +115,10 @@ func (s *Service) Landing(ctx context.Context, n int64) (Record, error) {
 	var reasons, nextLand, conflict, hubWait string
 	var repair int
 	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT release_version, release_status, land_sent, landed_sha,
-		failed_lands, failure_reasons, next_land_at, conflicts, last_conflict, conflict_version, retried_decision,
+		failed_lands, failure_reasons, next_land_at, conflicts, last_conflict, conflict_version, conflict_decision, retried_decision,
 		approved_version, repair, hub_wait_until
 		FROM land_items WHERE item = ?`, n).Scan(&rec.ReleaseVersion, &rec.Release, &rec.LandSent, &rec.LandedSHA,
-		&rec.FailedLands, &reasons, &nextLand, &rec.Conflicts, &conflict, &rec.ConflictVersion, &rec.RetriedDecision,
+		&rec.FailedLands, &reasons, &nextLand, &rec.Conflicts, &conflict, &rec.ConflictVersion, &rec.ConflictDecision, &rec.RetriedDecision,
 		&rec.ApprovedVersion, &repair, &hubWait)
 	if errors.Is(err, sql.ErrNoRows) {
 		return rec, nil
@@ -219,11 +234,51 @@ type approvalRow struct {
 	reworked  bool
 }
 
-// putApproval keeps a, the approval decision just opened.
-func (s *Service) putApproval(ctx context.Context, a approvalRow) error {
-	_, err := s.cfg.Store.DB().ExecContext(ctx, `INSERT INTO land_approvals (decision, item, workspace, change_number, version, owner)
-		VALUES (?, ?, ?, ?, ?, ?)`, a.decision, a.item, a.workspace, a.change, a.version, a.owner)
+// putRequest keeps a, a request whose approval decision is about to be
+// opened; its decision is not set.
+func (s *Service) putRequest(ctx context.Context, a approvalRow) error {
+	_, err := s.cfg.Store.DB().ExecContext(ctx, `INSERT OR IGNORE INTO land_approval_requests
+		(item, workspace, change_number, version, owner) VALUES (?, ?, ?, ?, ?)`, a.item, a.workspace, a.change, a.version, a.owner)
 	return err
+}
+
+// requestsOf is the requests of the item n whose decisions are not kept.
+func (s *Service) requestsOf(ctx context.Context, n int64) ([]approvalRow, error) {
+	rows, err := s.cfg.Store.DB().QueryContext(ctx, `SELECT workspace, change_number, version, owner
+		FROM land_approval_requests WHERE item = ? ORDER BY workspace, change_number, version, owner`, n)
+	if err != nil {
+		return nil, fmt.Errorf("reading the approval requests of item %d: %w", n, err)
+	}
+	defer rows.Close()
+	var out []approvalRow
+	for rows.Next() {
+		a := approvalRow{item: n}
+		if err := rows.Scan(&a.workspace, &a.change, &a.version, &a.owner); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// keepApproval keeps a, an approval decision opened for its request, and
+// forgets the request, in one transaction.
+func (s *Service) keepApproval(ctx context.Context, a approvalRow) error {
+	tx, err := s.cfg.Store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO land_approvals (decision, item, workspace, change_number, version, owner)
+		VALUES (?, ?, ?, ?, ?, ?)`, a.decision, a.item, a.workspace, a.change, a.version, a.owner); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM land_approval_requests
+		WHERE item = ? AND workspace = ? AND change_number = ? AND version = ? AND owner = ?`,
+		a.item, a.workspace, a.change, a.version, a.owner); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // approvalOf is what the service keeps of the approval decision id, and

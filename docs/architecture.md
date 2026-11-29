@@ -659,7 +659,9 @@ of the hub while the change or the policy is read, and a sync that does
 not pass, make the item, or the workspace, wait 1 minute. Once every
 condition holds, it reports `nightshift-release` through
 `(*impl.Service).ReportCheck`, records the land as sent, and calls
-`LandChange`.
+`LandChange`. The step lands nothing while an answer to the item's
+`approval` or `conflict` decision is not carried out yet: the scheduler
+holds a step back only for the decisions it opened itself (ADR 09).
 
 **`LandChange`** sends `POST …/changes/{number}/land?wait=30` with the
 worker token and the body `{"expected_version"}`, plus `session_id` when it
@@ -689,9 +691,14 @@ run at once. A verdict goes to the hub with the approver token alone
 **The release check.** `Pass`, every 5 seconds, and the `OnPause` function,
 at once, report `nightshift-release` `failed` with the condition's name for
 every `landing` item whose release is stored as `passed` and whose change
-has not landed. The status is stored per version, so it is reported once
-for as long as the condition does not hold, and `passed` again before the
-next land.
+has not landed, or as `reporting`. The status is stored per version, so
+it is reported once for as long as the condition does not hold, and
+`passed` again before the next land. A lock per item covers reading the
+stored status, the report and storing its result, for the step, `Pass`,
+the pause function and `Withdraw` alike; the status is stored as
+`reporting` before a report and its result after it, whatever the step's
+context, so the store and the hub cannot hold two statuses for one
+version.
 
 **The policy hold.** A policy that lacks the three checks opens the
 `policy` decision on the workspace's thread before it sets the workspace
@@ -792,8 +799,10 @@ and its version, the conflict decision whose `retry` was carried out, the
 approved version, the repair mark and the time before which the hub is
 not asked after an error), `land_workspaces` (per workspace: the time
 before which it is not synced again, the `policy` decision opened last)
-and `land_approvals` (per `approval` decision: the item, the change, the
-version, the owner and whether its rejection's rework was started). Streams are files beside
+`land_approvals` (per `approval` decision: the item, the change, the
+version, the owner and whether its rejection's rework was started) and
+`land_approval_requests` (a request stored before its decision is opened,
+so that a decision a stop left without its row is found from it). Streams are files beside
 the store, under `streams/`. Thread ids, decision ids and item numbers come from
 `AUTOINCREMENT` and are never given twice; removing a workspace deletes its
 items and threads, and the entries and decisions go with their threads.

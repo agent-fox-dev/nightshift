@@ -221,11 +221,34 @@ func TestLandChange_MapsEveryAnswerOfTheHubToAnOutcome(t *testing.T) {
 		n := f.landingItem(t, "demo").Number
 		f.setState(t, "demo", workspace.Red)
 		f.sessions.Pause(n)
+		before := f.get(t, n)
+		entries, err := f.inbox.Entries(t.Context(), before.Thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mark := len(f.hub.Requests())
 		if _, err := f.svc.LandChange(t.Context(), land.Request{Workspace: "demo", Change: f.change(t, n), Version: 2}); err != nil {
 			t.Fatalf("LandChange: %v", err)
 		}
 		if got := f.lands(t, n); got != 1 {
 			t.Errorf("the hub saw %d land requests, want 1 whatever the landing conditions say", got)
+		}
+		for _, r := range f.requestsSince(mark) {
+			if r.Method == http.MethodPut && strings.Contains(r.Path, "/checks/") {
+				t.Errorf("LandChange reported a check: %s %s", r.Method, r.Path)
+			}
+		}
+		if got := f.impl.called(); len(got) != 0 {
+			t.Errorf("LandChange called the implementation: %+v", got)
+		}
+		if after := f.get(t, n); after.State != before.State {
+			t.Errorf("the item is %s after LandChange, want %s", after.State, before.State)
+		}
+		if open, err := f.inbox.OpenDecisions(t.Context(), n); err != nil || len(open) != 0 {
+			t.Errorf("OpenDecisions = %+v, %v; want none", open, err)
+		}
+		if got, err := f.inbox.Entries(t.Context(), before.Thread); err != nil || len(got) != len(entries) {
+			t.Errorf("the thread holds %d entries after LandChange (%v), want %d", len(got), err, len(entries))
 		}
 	})
 	t.Run("no answer, from a stopped hub", func(t *testing.T) {

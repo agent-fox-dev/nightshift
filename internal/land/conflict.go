@@ -87,7 +87,9 @@ func (s *Service) rework(ctx context.Context, n int64, v int, report hub.Conflic
 
 // askAboutConflict opens on the thread of it the decision whether to try
 // the change rec once more after the conflict report of the land of its
-// version v, unless one is open already.
+// version v, unless one is open already, and keeps its id, so that the
+// step knows when its answer is carried out. One open already is kept,
+// for a stop between an open and its keeping.
 func (s *Service) askAboutConflict(ctx context.Context, it item.Item, rec change.Record, v int, report hub.ConflictReport) error {
 	open, err := s.cfg.Inbox.OpenDecisions(ctx, it.Number)
 	if err != nil {
@@ -95,11 +97,11 @@ func (s *Service) askAboutConflict(ctx context.Context, it item.Item, rec change
 	}
 	for _, d := range open {
 		if d.Kind == KindConflict {
-			return nil
+			return s.updateItem(ctx, it.Number, `conflict_decision = ?`, d.ID)
 		}
 	}
 	ref := rec.Workspace + "#" + strconv.FormatInt(rec.Change, 10)
-	_, err = s.cfg.Inbox.Open(ctx, inbox.OpenRequest{
+	d, err := s.cfg.Inbox.Open(ctx, inbox.OpenRequest{
 		Kind:        KindConflict,
 		Thread:      it.Thread,
 		Question:    fmt.Sprintf("Change %s conflicted with the main branch twice in a row. Try once more?", ref),
@@ -107,7 +109,35 @@ func (s *Service) askAboutConflict(ctx context.Context, it item.Item, rec change
 		Recommended: OptionRetry,
 		Blocks:      fmt.Sprintf("the landing of item %d", it.Number),
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return s.updateItem(ctx, it.Number, `conflict_decision = ?`, d.ID)
+}
+
+// conflictAnswering is whether the conflict decision opened last for the
+// item n, as stored with rec, is answered and its answer not carried out
+// yet: a land asked for meanwhile would count a conflict more and ask the
+// person again, the answered decision being no longer open, or land an
+// item the person is ending. What the service stores of an answer
+// carried out tells it apart: the retried decision for retry; abandon
+// ends the item, which the step, called for an item in landing alone,
+// finds still landing until then.
+func (s *Service) conflictAnswering(ctx context.Context, rec Record) (bool, error) {
+	if rec.ConflictDecision == 0 {
+		return false, nil
+	}
+	d, err := s.cfg.Inbox.Decision(ctx, rec.ConflictDecision)
+	if errors.Is(err, inbox.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil || d.State != inbox.StateAnswered || d.Answer == nil {
+		return false, err
+	}
+	if d.Answer.Option == OptionRetry {
+		return rec.RetriedDecision != d.ID, nil
+	}
+	return true, nil
 }
 
 // retry carries out the answer retry of the conflict decision d: the

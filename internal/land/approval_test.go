@@ -217,6 +217,103 @@ func TestApprove_RecordsTheApprovalWithTheApproverTokenAndLandsTheVersion(t *tes
 	}
 }
 
+func TestStep_LandsNothingWhileTheAnswerToTheApprovalIsNotCarriedOut(t *testing.T) {
+	t.Parallel()
+	for _, r := range []struct{ option, comment string }{
+		{option: land.OptionApprove},
+		{option: land.OptionReject, comment: "Keep the old port"},
+		{option: land.OptionAbandon},
+	} {
+		t.Run(r.option, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.hub.SetPolicy("demo", hubtest.Policy{Default: hubtest.Requirement{Checks: policy.Checks, FreshChecks: true}, Rules: []hubtest.Rule{{
+				Name: "nightshift-1", Paths: []string{"greet*.go"},
+				Require: hubtest.Requirement{Approvals: 1, Checks: policy.Checks, FreshChecks: true},
+			}}})
+			n := f.landingItem(t, "demo").Number
+			number := f.change(t, n)
+			f.step(t, n)
+			d := f.approvalOf(t, n)
+			if _, err := f.inbox.Answer(context.Background(), d.ID, inbox.Answer{Option: r.option, Comment: r.comment}); err != nil {
+				t.Fatalf("answering the approval decision: %v", err)
+			}
+
+			// The scheduler calls the step as soon as the decision is
+			// answered, which may be before the inbox carries the answer
+			// out.
+			f.step(t, n)
+			if got := f.hub.LandRequests("demo", number); len(got) != 1 {
+				t.Errorf("the hub saw %d land requests, want only the one the approval was asked for", len(got))
+			}
+			if it := f.get(t, n); it.State != item.StateLanding || it.WaitingOn != nil {
+				t.Errorf("the item is %s waiting on %+v, want it landing and waiting on no decision", it.State, it.WaitingOn)
+			}
+			if r.option != land.OptionApprove {
+				return
+			}
+
+			if err := f.carryOut(t, d, land.OptionApprove, ""); err != nil {
+				t.Fatalf("the handler of approve: %v", err)
+			}
+			f.step(t, n)
+			if got := f.hub.LandRequests("demo", number); len(got) != 2 {
+				t.Errorf("the hub saw %d land requests, want a second one once the approval was recorded", len(got))
+			}
+			if got := f.get(t, n).State; got != item.StateVerifying {
+				t.Errorf("the item is %s, want verifying", got)
+			}
+		})
+	}
+}
+
+func TestApprovalAnswers_AreCarriedOutForADecisionOpenedJustBeforeAStop(t *testing.T) {
+	t.Parallel()
+	for _, r := range []struct {
+		name string
+		// carry carries out an answer to d, opened for the item n, and
+		// checks what came of it.
+		carry func(t *testing.T, f *fixture, n int64, d inbox.Decision)
+	}{
+		{name: "approve", carry: func(t *testing.T, f *fixture, n int64, d inbox.Decision) {
+			if err := f.carryOut(t, d, land.OptionApprove, ""); err != nil {
+				t.Fatalf("the handler of approve: %v", err)
+			}
+			if got := f.hub.Approvals("demo", f.change(t, n)); len(got) != 1 || got[0].Version != 2 {
+				t.Errorf("the hub holds the verdicts %+v, want one on version 2", got)
+			}
+			if got := f.landing(t, n).ApprovedVersion; got != 2 {
+				t.Errorf("Landing.ApprovedVersion = %d, want 2", got)
+			}
+		}},
+		{name: "the request asked again", carry: func(t *testing.T, f *fixture, n int64, d inbox.Decision) {
+			got, err := f.svc.OpenApproval(context.Background(), land.ApprovalRequest{
+				Item: n, Workspace: "demo", Change: f.change(t, n), Version: 2, Requirements: []hub.Requirement{{Rule: "nightshift-1"}},
+			})
+			if err != nil {
+				t.Fatalf("OpenApproval: %v", err)
+			}
+			if got.ID != d.ID {
+				t.Errorf("OpenApproval opened %d, want the open decision %d", got.ID, d.ID)
+			}
+			f.approvalOf(t, n)
+			if err := f.carryOut(t, d, land.OptionApprove, ""); err != nil {
+				t.Fatalf("the handler of approve: %v", err)
+			}
+		}},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			n, d := f.askApproval(t)
+			if err := f.svc.StopAfterOpeningApproval(context.Background(), d.ID); err != nil {
+				t.Fatal(err)
+			}
+			r.carry(t, f, n, d)
+		})
+	}
+}
+
 func TestReject_RecordsTheRejectionAndSendsTheCommentBackAsABindingFinding(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -523,6 +620,56 @@ func TestApprovalAnswers_WaitForTheResumeOfAPausedItem(t *testing.T) {
 			}
 			if got := carried(); got != want || len(verdicts(f.hub.Requests())) != sent {
 				t.Errorf("a second resume carried the answer out again: %v", got)
+			}
+		})
+	}
+	for _, order := range [][]string{{"first", "second"}, {"second", "first"}} {
+		t.Run("two answers, "+strings.Join(order, " then "), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newFixtureKeepingAnswers(t)
+			n := f.landingItem(t, "demo").Number
+			var mu sync.Mutex
+			var carried []string
+			decisions := map[string]inbox.Decision{}
+			for i, owner := range []string{"first", "second"} {
+				f.svc.OnApprovalAnswered(owner, func(context.Context, land.Approval) error {
+					mu.Lock()
+					defer mu.Unlock()
+					carried = append(carried, owner)
+					return nil
+				})
+				d, err := f.svc.OpenApproval(ctx, land.ApprovalRequest{
+					Item: n, Workspace: "demo", Change: f.change(t, n), Version: i + 1, Owner: owner,
+					Requirements: []hub.Requirement{{Rule: "nightshift-1"}},
+				})
+				if err != nil {
+					t.Fatalf("OpenApproval for %s: %v", owner, err)
+				}
+				decisions[owner] = d
+			}
+
+			f.sessions.Pause(n)
+			for _, owner := range order {
+				if _, err := f.inbox.Answer(ctx, decisions[owner].ID, inbox.Answer{Option: land.OptionAbandon}); err != nil {
+					t.Fatalf("answering the decision of %s: %v", owner, err)
+				}
+			}
+			if err := f.inbox.Dispatch(ctx); err != nil {
+				t.Fatalf("Dispatch: %v", err)
+			}
+			mu.Lock()
+			if len(carried) != 0 {
+				t.Errorf("while the item is paused the answers of %v were carried out, want none", carried)
+			}
+			mu.Unlock()
+			if err := f.sessions.Resume(ctx, f.get(t, n)); err != nil {
+				t.Fatalf("Resume: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(carried, order) {
+				t.Errorf("the resume carried out the answers of %v, want %v", carried, order)
 			}
 		})
 	}

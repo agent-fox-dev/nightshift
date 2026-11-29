@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/gate"
@@ -79,6 +80,11 @@ func (s *Service) Step(ctx context.Context, it item.Item) error {
 		// The decision of the failures was not opened yet.
 		return s.askAboutFailures(ctx, it.Number, rec.FailureReasons)
 	case rec.LandSent != 0:
+		// The read of the change keeps the wait after an error of the hub,
+		// as every other request does.
+		if c, err := s.hubWait(ctx, it.Number); c != "" || err != nil {
+			return err
+		}
 		if done, err := s.readUnanswered(ctx, it); done || err != nil {
 			return err
 		}
@@ -102,6 +108,7 @@ func (s *Service) Step(ctx context.Context, it item.Item) error {
 	// restored change is another one. A restore that fails asks the hub
 	// again no sooner than a read that fails.
 	if err := s.cfg.Impl.RestoreFork(ctx, it.Number); err != nil {
+		s.logf("item %d: restoring the fork: %v", it.Number, err)
 		return s.waitForHub(ctx, it.Number)
 	}
 	if it, err = s.cfg.Items.Get(ctx, it.Number); err != nil || it.State != item.StateLanding {
@@ -121,6 +128,9 @@ func (s *Service) Step(ctx context.Context, it item.Item) error {
 	if !gatedAndReviewed(ch) {
 		return s.notCurrent(ctx, it, ch.Version)
 	}
+	if waits, err := s.answering(ctx, it.Number, chRec, ch.Version); waits || err != nil {
+		return err
+	}
 	if c, err := s.online(ctx, it); c != "" || err != nil {
 		return err
 	}
@@ -132,9 +142,6 @@ func (s *Service) Step(ctx context.Context, it item.Item) error {
 // verifying, and done is true; otherwise the request is forgotten and the
 // step goes on. A read that fails makes the item wait, and is done.
 func (s *Service) readUnanswered(ctx context.Context, it item.Item) (done bool, err error) {
-	if !s.cfg.Hub.Available(hub.Worker) {
-		return true, nil
-	}
 	chRec, err := s.cfg.Changes.Get(ctx, it.Number)
 	if err != nil {
 		return true, err
@@ -168,17 +175,9 @@ func gatedAndReviewed(ch hub.Change) bool {
 // is stored before it is, so that a step that finds no answer handled
 // reads the change first.
 func (s *Service) land(ctx context.Context, it item.Item, rec change.Record, ch hub.Change) error {
-	stored, err := s.Landing(ctx, it.Number)
+	stored, err := s.releaseOn(ctx, it.Number, ch.Version)
 	if err != nil {
 		return err
-	}
-	if stored.ReleaseVersion != ch.Version || stored.Release != hub.CheckPassed {
-		if err := s.cfg.Impl.ReportCheck(ctx, it.Number, ReleaseCheck, hub.CheckPassed, releaseSummary); err != nil {
-			return err
-		}
-		if err := s.updateItem(ctx, it.Number, `release_version = ?, release_status = ?`, ch.Version, hub.CheckPassed); err != nil {
-			return err
-		}
 	}
 	if err := s.updateItem(ctx, it.Number, `land_sent = ?`, ch.Version); err != nil {
 		return err
@@ -188,6 +187,29 @@ func (s *Service) land(ctx context.Context, it item.Item, rec change.Record, ch 
 		return err
 	}
 	return s.handle(ctx, it, rec, ch.Version, stored, out)
+}
+
+// releaseOn reports the release check of the item n passed on the
+// version v, unless it is stored as reported so, and returns what is kept
+// of the item's landing then.
+func (s *Service) releaseOn(ctx context.Context, n int64, v int) (Record, error) {
+	unlock, err := s.lockRelease(ctx, n)
+	if err != nil {
+		return Record{}, err
+	}
+	defer unlock()
+	stored, err := s.Landing(ctx, n)
+	if err != nil {
+		return Record{}, err
+	}
+	if stored.ReleaseVersion == v && stored.Release == hub.CheckPassed {
+		return stored, nil
+	}
+	if err := s.reportRelease(ctx, n, v, hub.CheckPassed, releaseSummary); err != nil {
+		return Record{}, err
+	}
+	stored.ReleaseVersion, stored.Release = v, hub.CheckPassed
+	return stored, nil
 }
 
 // handle follows the hub's answer out to the land of the version v of
@@ -211,7 +233,7 @@ func (s *Service) handle(ctx context.Context, it item.Item, rec change.Record, v
 		if err := s.updateItem(ctx, n, `land_sent = 0`); err != nil {
 			return err
 		}
-		if err := s.entry(ctx, it, fmt.Sprintf("land of version %d: waits for an approval under rule %s", v, strings.Join(lacking(out.Requirements), ", "))); err != nil {
+		if err := s.entry(ctx, it, fmt.Sprintf("land of version %d: waits for an approval under rule %s", v, strings.Join(rules(lackingApproval(out.Requirements)), ", "))); err != nil {
 			return err
 		}
 		_, err := s.OpenApproval(ctx, ApprovalRequest{Item: n, Workspace: rec.Workspace, Change: rec.Change, Version: v, Requirements: out.Requirements})
@@ -220,13 +242,18 @@ func (s *Service) handle(ctx context.Context, it item.Item, rec change.Record, v
 		// The blocked decision is the implementation's, as for a version
 		// whose push touched a blocked path; the item waits in landing on
 		// it.
+		blocks := blocking(out.Requirements)
 		if err := s.updateItem(ctx, n, `land_sent = 0`); err != nil {
 			return err
 		}
-		if err := s.entry(ctx, it, fmt.Sprintf("land of version %d: blocked by rule %s", v, strings.Join(blocking(out.Requirements), ", "))); err != nil {
+		if err := s.entry(ctx, it, fmt.Sprintf("land of version %d: blocked by rule %s", v, strings.Join(rules(blocks), ", "))); err != nil {
 			return err
 		}
-		_, err := s.cfg.Impl.OpenBlocked(ctx, n, blockingRequirements(out.Requirements))
+		reqs := make([]impl.Requirement, 0, len(blocks))
+		for _, r := range blocks {
+			reqs = append(reqs, impl.Requirement{Rule: r.Rule, Paths: slices.Clone(r.Paths), Block: true})
+		}
+		_, err := s.cfg.Impl.OpenBlocked(ctx, n, reqs)
 		return err
 	case out.Kind == KindConflict:
 		var report hub.ConflictReport
@@ -318,43 +345,35 @@ func (s *Service) notCurrent(ctx context.Context, it item.Item, v int) error {
 	return nil
 }
 
+// logf writes a line to the logger, when there is one.
+func (s *Service) logf(format string, args ...any) {
+	if s.cfg.Logger != nil {
+		fmt.Fprintf(s.cfg.Logger, "landing: "+format+"\n", args...)
+	}
+}
+
 // entry appends text to the thread of it as an entry of the kind land.
 func (s *Service) entry(ctx context.Context, it item.Item, text string) error {
 	_, err := s.cfg.Inbox.Append(ctx, it.Thread, inbox.Entry{Kind: entryLand, Text: text})
 	return err
 }
 
-// lacking is the rules of reqs with fewer counted approvals than they
-// require.
-func lacking(reqs []hub.Requirement) []string {
-	var out []string
-	for _, r := range reqs {
-		if r.Approvals.Counted < r.Approvals.Required {
-			out = append(out, r.Rule)
-		}
-	}
-	return out
+// lackingApproval is the requirements of reqs with fewer counted
+// approvals than they require.
+func lackingApproval(reqs []hub.Requirement) []hub.Requirement {
+	return slices.DeleteFunc(slices.Clone(reqs), func(r hub.Requirement) bool { return r.Approvals.Counted >= r.Approvals.Required })
 }
 
-// blocking is the rules of reqs that block.
-func blocking(reqs []hub.Requirement) []string {
-	var out []string
-	for _, r := range reqs {
-		if r.Block {
-			out = append(out, r.Rule)
-		}
-	}
-	return out
+// blocking is the requirements of reqs that block.
+func blocking(reqs []hub.Requirement) []hub.Requirement {
+	return slices.DeleteFunc(slices.Clone(reqs), func(r hub.Requirement) bool { return !r.Block })
 }
 
-// blockingRequirements is the requirements of reqs that block, as the
-// implementation's blocked decision takes them.
-func blockingRequirements(reqs []hub.Requirement) []impl.Requirement {
-	var out []impl.Requirement
+// rules is the rules of reqs, in order.
+func rules(reqs []hub.Requirement) []string {
+	out := make([]string, 0, len(reqs))
 	for _, r := range reqs {
-		if r.Block {
-			out = append(out, impl.Requirement{Rule: r.Rule, Paths: slices.Clone(r.Paths), Block: true})
-		}
+		out = append(out, r.Rule)
 	}
 	return out
 }
@@ -363,13 +382,36 @@ func blockingRequirements(reqs []hub.Requirement) []impl.Requirement {
 // item has it, and returns what gives it back; a wait the context ends
 // returns its error.
 func (s *Service) lock(ctx context.Context, slug string) (func(), error) {
-	s.mu.Lock()
-	ch, ok := s.locks[slug]
+	return acquire(ctx, &s.mu, s.locks, slug, nil)
+}
+
+// lockRelease takes the release check of the item n, waiting while a
+// report of it is made, and returns what gives it back; a wait the
+// context ends returns its error.
+func (s *Service) lockRelease(ctx context.Context, n int64) (func(), error) {
+	return acquire(ctx, &s.mu, s.releases, n, s.releaseWait)
+}
+
+// acquire takes the lock of key among locks, which mu guards, waiting
+// while another caller has it, and returns what gives it back; waiting,
+// when set, is called with key before a wait. A wait the context ends
+// returns its error.
+func acquire[K comparable](ctx context.Context, mu *sync.Mutex, locks map[K]chan struct{}, key K, waiting func(K)) (func(), error) {
+	mu.Lock()
+	ch, ok := locks[key]
 	if !ok {
 		ch = make(chan struct{}, 1)
-		s.locks[slug] = ch
+		locks[key] = ch
 	}
-	s.mu.Unlock()
+	mu.Unlock()
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	default:
+	}
+	if waiting != nil {
+		waiting(key)
+	}
 	select {
 	case ch <- struct{}{}:
 		return func() { <-ch }, nil
