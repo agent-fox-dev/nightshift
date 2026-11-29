@@ -33,6 +33,10 @@ exit code. That is how the tests run both programs in-process.
 | `internal/item` | the work items: creation from a text, an issue or a spec package, the transition table, abandoning, linked items, their ties to the workspaces, and their API routes; it imports `internal/inbox`, never the reverse |
 | `internal/change` | an item's task fork and its change on the hub: `EnsureFork`, `Head`, `OpenDraft`, `Abandon` (the abandon hook `change`), `Get` and `Forget` |
 | `internal/plan` | planning: the steps of `new`, `planning` and `awaiting_approval`, the package number, the planner's and the reviewer's sessions, the acceptance of a package from the fork, the kept package text, the decision kind `plan`, the activation and the `activate-package` mode; it imports `internal/change`, never the reverse |
+| `internal/impl` | implementation: the start guard `dependency`, the steps of `ready` and `implementing`, the acceptance of an implementer session from the hub's state, the findings and the rework, the evaluation of every version, the decision kind `blocked`, the gate's run and the check reports, the forks' lifetime and the restore of an expired fork; it imports `internal/change`, `internal/plan` and `internal/gate`, and takes the scheduler and the plan service as interfaces |
+| `internal/gate` | runs `speca <package> --gate full` in a directory through the `command.Runner` and reads its verdict; the check name `nightshift-gate` |
+| `internal/gate/gatetest` | test helper: a fake `speca` that records its runs and prints what the test gives it |
+| `internal/review` | the review of every gated version: the step of `reviewing`, the reviewer's prompt, the check `nightshift-review`, the decision kind `review_disagreement`; it imports `internal/impl`, never the reverse |
 | `internal/session` | the agent sessions: the start checks `roles` and `sessions`, the helper mode and `UserRunner` that run every command as the session user, `Service` (a session's hub record and token, its clone, `claude -p` or the review, its stream, its bounds, its end reports), recovery at start, the log route and the `sessions` status source |
 | `internal/session/sessiontest` | test helper: the helper re-executed from a test binary, a fake `claude`, a scripted reviewer's provider (`Faux`) |
 | `internal/sched` | the scheduler: the items' steps, the queue of sessions in their start order under the limits, the failures in a row, the decisions `session_failed` and `session_limit`, the daily count, pausing and its routes |
@@ -71,7 +75,9 @@ exit code. That is how the tests run both programs in-process.
    daemon goes on). Start the inbox's loop, whose first pass carries out
    the answers a stopped daemon left and writes the reminders that fell
    due, and the hub watch, under the shutdown steps `inbox` and
-   `hub watch`. Register the shutdown step `sessions`, which stops the
+   `hub watch`. Start the implementation's reader of the event log
+   (shutdown step `implementation`) and the pass that keeps the items'
+   forks alive (shutdown step `forks`). Register the shutdown step `sessions`, which stops the
    scheduler's passes and its waiting requests, ends every running session
    as interrupted and waits for their ends and for the steps, then start
    the scheduler's passes under the shutdown step `scheduler`, then
@@ -439,6 +445,171 @@ written for a change the hub holds closed already (`409 change_closed`),
 which may have landed. None of the
 planning entries marks the thread unread, the decision's opening does.
 
+## Implementation and review
+
+`internal/impl` takes a `ready` item to a gated version of its change and
+`internal/review` takes a gated version to `landing`. Both are built in
+`wireImplementation` (`internal/daemon/run.go`) after planning; their
+decision kinds and handlers are registered at every start, and their steps,
+the start guard, the prepare function and the fork pass unless a test
+starts the daemon with `Env.NoImplSteps`.
+
+**What a step does is decided from the hub's change, the package at its
+head and the store, never from where the last call stopped.** A restart, a
+resume, a restored fork and a version a person pushed therefore need no
+case of their own. The step of `ready` and `implementing`
+(`(*impl.Service).Step`) does the first of these that applies, and then
+the next, until a session ended otherwise than `completed`, a decision of
+the item is open, an error occurred or the item left `implementing`:
+
+1. restore the item's fork when the hub no longer has it (`RestoreFork`);
+2. send a check report the hub has not taken, and do what follows its
+   verdict (`SendReports`); then set a change that is still a draft open,
+   and read the overlaps of a gated version the hub could not be read for
+   after its gate;
+3. start the implementer with `/af-impl <package directory> --unattended
+   --no-merge --result {result}` when the item has no change, or the
+   package at the change's head has an open task (a package that does not
+   load there counts as unfinished);
+4. start a rework, `/af-impl <package directory> --unattended --rework
+   {input:findings} --result {result}`, when findings wait;
+5. evaluate the change's current version when it is not evaluated;
+6. run the gate when the version has no gate verdict;
+7. move the item to `reviewing` when the gate passed on the current
+   version.
+
+Before any of it the step carries out the answers that were kept while
+the item was paused and that its resume left (`CarryOutKept`, see
+Answers).
+
+A `ready` item first gets its fork (`change.Service.EnsureFork`) and its
+draft change set open; it moves to `implementing` when the event
+`session.started` of its implementer is read from the event log, or by the
+step itself once that session completed.
+
+**The start guard `dependency`** (`DependencyGuard`) refuses a `ready` item
+with `package <NN> on <default branch>` while a package its `tasks.json`
+names under `dependencies` is not finished at the head of the workspace's
+default branch: no directory `<NN>_*` under `.specs`, one that does not
+load, or one `afspec`'s `IsFinished` denies. The default branch is read
+through the hub (`scm/tree`, `scm/file`) at most once in 30 seconds per
+workspace. An item that is not `ready`, or whose package is not known,
+is allowed.
+
+**Acceptance.** A session is believed as far as the hub confirms it
+(`session.Spec.Accept`): the change has a version greater than at the
+session's start, and for a `--no-merge` session the package read from the
+hub at that version's head (`LoadPackage`) has no open task. The refusals
+are the failed session's reason: `no new version`, `tasks still open`,
+`package does not load: <reason>`. The result file's `outcome` is never
+read. An imported package's item has no change before the first push; the
+accept function opens it (`OpenDraft`, then open) from the `## Intent` of
+the package's `prd.md`. Each entry of an accepted result's `open_items`
+becomes a linked `defect` item (`HandleResult`), once per title.
+
+**Findings and rework.** `Rework(ctx, item, findings)` stores findings
+(`gate`, `review`, `person`, `health`, `conflict`; a person's is binding)
+after those waiting, gives each without an id the next `f<n>` of the item,
+skips an id the item already has, moves a `reviewing` or `landing` item to
+`implementing` and wakes the scheduler. A call that stores nothing and
+none of whose findings still waits moves nothing and wakes no one. The
+findings wait until a rework
+that was given them is accepted; then they are the item's history, each
+with its reply. Replies are written to the thread (`reply`) from every
+rework's result file, also from one that is not accepted; `replies` that
+are no list are none.
+
+**Evaluation.** For a version not yet evaluated the change is read with
+`include=overlaps`. A requirement that blocks opens one `blocked` decision
+per version and no gate runs; otherwise the files outside the plan are
+stored (`OutsidePlan`) and noted (`outside_plan`; where the hub listed
+only the first files of the version, the entry ends with `(the hub listed
+the first <n> files)`). A file is inside the
+plan when a `touches` entry equals its path or names a directory above it,
+compared by whole path segments, or when it lies in the package's own
+directory.
+
+**The gate.** The clone `<sessions.dir>/items/<N>/gate` is brought to the
+version's head with `gitclone.Sync` and a token minted for that fetch
+(ADR 05, ADR 07). `gate.Run` runs `speca <package directory> --gate full
+--timeout <gate.timeout>` there with `sh -c` through the daemon's
+`command.Runner`, so as the session user, with `XDG_STATE_HOME` naming an
+empty directory made for the run, so that no pass recorded by a session is
+reused; the JSON goes to a file read through the session user's file read.
+Everything but the verdict `pass` is a failure: `fail`, `not_run`, an exit
+code other than 0, output without a verdict, and a run past twice the
+timeout plus one minute. The verdict is stored with the version before
+anything is reported.
+
+**Check reports.** `ReportCheck(ctx, item, name, status, summary)` stores
+the report, sends it for the change's current version, writes the `check`
+entry once the hub took it, and then calls the follower registered for the
+check's name (`OnReported`); a report the hub did not take stays stored
+and is sent first at the item's next step, so gate and reviewer each run
+once per version. `ReportCheckOn(ctx, item, change, version, …)` does the
+same for a named version and refuses with `impl.ErrStale`, storing and
+sending nothing, when that is not the change's current version any more.
+After `nightshift-gate` `passed` the count of failed
+gates in a row is zero and the item moves to `reviewing`; after `failed`
+one finding of the source `gate` is stored (`gate-<change>-<version>`), the
+first failure in a row is given to `Scheduler.RecordFailure` and the
+second opens `session_failed` (`OpenSessionFailed`); a version is counted
+once, before the scheduler is told, so a follower repeated after a restart
+neither counts nor tells it again. After every gate each overlapping
+change the hub reports is noted once (`overlap`); the overlaps of a gated
+version are read once, at a later step when the hub did not answer then.
+
+**Review.** The step of `reviewing` (`(*review.Service).Step`) restores the
+fork, sends pending reports, and moves an item whose current version has
+no passed gate back to `implementing` (`version <v> is not gated`).
+Otherwise it asks for a reviewer session at the version's head (`Commit`,
+no branch) whose prompt holds the package's directory, the version's
+files, the version's diff as the hub answers it (the first 400,000
+characters, then `diff cut: <n> characters left out`), the gate's summary
+and every earlier review finding with its reply. An objection with a
+finding without a text fails the session (`finding has no text`), and so
+does one whose finding names neither a file with a line nor a criterion
+(`finding names no file and line and no criterion`). A verdict is reported
+for the version it was reached on (`ReportCheckOn`); when that is not the
+current one any more nothing is reported, and the next step sends the
+newer version to its gate. `agree` reports
+`nightshift-review` `passed` (`reviewer agrees`) and moves the item to
+`landing`; `object` reports `failed` and sends the findings back through
+`Rework`, and from the third objection since the last `agree` on opens
+`review_disagreement` instead. The answer `side_with_implementer` passes
+the review of the version the decision was opened for; when the change's
+current version is another one, or has no passed gate, it reports nothing
+and moves the item to `implementing` (`version <v> is not gated`). The
+hub's approvals route is never called.
+
+**Answers.** Both kinds register their handlers through
+`(*impl.Service).OnAnswer(kind, option, fn)`: for a paused item the answer
+is kept (`impl_held_answers`) and carried out at the resume
+(`Scheduler.OnResume`), in the order of the answers. An answer the resume
+left, because its handler failed, because it was kept only after the
+resume had read, or because the daemon stopped before the resume, is
+carried out at the start of the item's next step (`CarryOutKept`, called
+by the steps of `ready`, `implementing` and `reviewing`); each is removed
+only once its handler returned nil.
+
+**Forks.** `KeepForks` sets the lifetime `7d` of the fork of every item
+that has one, is neither `done` nor `abandoned` and waits on no decision,
+at the start and every 6 hours. A fork that expired while its item waited
+is noticed by `GET /api/v1/workspaces/{fork}` answering `404`, when a
+decision of the item is answered (`decision.answered`, any option but
+`abandon`), before an answer to a `plan` decision is carried out (the
+prepare function `fork`) and at the start of every step. `RestoreFork`
+then makes a new fork (`change.Service.Forget`, `EnsureFork`), creates the
+item's branch at the head of the earlier change's last version, which the
+hub keeps under `refs/parley/changes/<number>/<version>`, opens a new
+change with the earlier one's title and intent, writes `fork_restored`,
+and moves a `reviewing` or `landing` item to `implementing`; the new
+change has no verdict, so gate and review run again. For an item in
+`awaiting_approval` the branch is one commit of the package text planning
+kept (`plan.Service.Kept`, every file). Each finished step of a restore is
+recorded (`impl_restores`), so one that failed part-way goes on from
+there.
+
 ## Workspaces
 
 A registration (`POST /api/v1/workspaces`) is one request that stays open
@@ -511,7 +682,17 @@ the thread). The session service keeps `sessions` (role, model, step,
 outcome, reason, the four token counts, the hub token's id, never its
 value) and `session_reports`; the scheduler keeps `sched_failures`,
 `sched_ready`, `sched_decisions`, `sched_daily`, `sched_paused_items`,
-`sched_paused_workspaces` and `sched_held_answers`. Streams are files beside
+`sched_paused_workspaces` and `sched_held_answers`. The implementation keeps
+`impl_items` (the package's directory, its dependencies, the class, the
+change and version at a session's start, the counts of failed gates and of
+objections in a row, the version whose failed gate was counted last, the
+files outside the plan), `impl_findings` (with
+the session they were given to and the reply), `impl_versions` (evaluated,
+the gate's and the review's verdict, the decisions opened for it, whether
+its overlaps were read),
+`impl_checks` (the reports, whether the hub took them and whether what
+follows was done), `impl_overlaps`, `impl_held_answers` and
+`impl_restores`; the review keeps its rows there, through `impl.Service`. Streams are files beside
 the store, under `streams/`. Thread ids, decision ids and item numbers come from
 `AUTOINCREMENT` and are never given twice; removing a workspace deletes its
 items and threads, and the entries and decisions go with their threads.
@@ -560,5 +741,15 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | hold an item's sessions | `(*sched.Scheduler).RegisterGuard(name, guard)`; `Waiting(item)` gives what an item waits for |
 | a failure that was not a session's, or the decision opened directly | `(*sched.Scheduler).RecordFailure(ctx, item, step, reason, streamPath)`, `OpenSessionFailed(ctx, item, step, failures)` |
 | pausing | `(*sched.Scheduler).Paused(item)`, `OnPause(fn)`, `OnResume(fn)` |
+| send work back to an item's implementer | `(*impl.Service).Rework(ctx, item, []impl.Finding{{ID, Source, Text, File, Line, Criterion, Output, Binding}})`, on `Daemon.Impl()`; `impl.ErrInvalid`, `impl.ErrState`; `Waiting` and `History` read the findings |
+| the class of an item's later sessions | `(*impl.Service).SetClass(ctx, item, sched.ClassRepair)`; `Class` reads it |
+| report a check on the current version of an item's change | `(*impl.Service).ReportCheck(ctx, item, name, status, summary)`, or `ReportCheckOn(ctx, item, change, version, name, status, summary)` for the version a verdict was reached on (`impl.ErrStale` when it is not the current one any more); `OnReported(name, follower)` for what follows once the hub took it, `SendReports(ctx, item)` at the start of a state's step |
+| an item's change as the hub has it | `(*impl.Service).Version(ctx, item)`: an `impl.Version` with `Workspace`, `Change`, `Number`, `HeadSHA`, `BaseSHA`, `State`, `Paths`, `PathsTruncated`, `Requirements`, `Overlaps`; `GateOf(ctx, item, change, version)` gives the stored gate verdict |
+| open the `blocked` decision | `(*impl.Service).OpenBlocked(ctx, item, []impl.Requirement{…})` |
+| restore an expired fork before using it | `(*impl.Service).RestoreFork(ctx, item)`: nothing for a fork the hub still has |
+| an answer that waits for a paused item's resume | `(*impl.Service).OnAnswer(kind, option, handler)`; a step of a further state calls `CarryOutKept(ctx, item)` first, for the answers a resume left |
+| the files of an item's last evaluated version outside its plan | `(*impl.Service).OutsidePlan(ctx, item)` |
+| run a package's gate | `gate.Run(ctx, gate.Options{Runner, Dir, Package, Timeout, StateDir, ReadFile})` gives a `gate.Verdict{Passed, Summary, Tail}`; the check names `gate.CheckName` (`nightshift-gate`) and `review.CheckName` (`nightshift-review`) |
+| the hub's changes, files and forks | `(*hub.Client).Change(ctx, slug, number, include...)`, `SetChangeState`, `ReportCheck`, `ChangeDiff`, `File`, `Tree`, `CreateRef`, `Commit`, `SetForkTTL` |
 | run a command as the session user | `Daemon.Runner()`: from this package on it runs every command through the helper |
 | tell the person | `(*notify.Notifier).Notify(notify.Event{…})`, on `Daemon.Notifier()`; it returns at once |

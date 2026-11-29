@@ -22,6 +22,10 @@ const (
 	RouteRef           = "GET /api/v1/workspaces/{slug}/scm/refs/{name...}"
 	RouteOpenChange    = "POST /api/v1/workspaces/{slug}/changes"
 	RouteAbandonChange = "POST /api/v1/workspaces/{slug}/changes/{number}/abandon"
+	RouteChange        = "GET /api/v1/workspaces/{slug}/changes/{number}"
+	RouteSetChange     = "PATCH /api/v1/workspaces/{slug}/changes/{number}"
+	RouteReportCheck   = "PUT /api/v1/workspaces/{slug}/changes/{number}/checks/{name}"
+	RouteChangeDiff    = "GET /api/v1/workspaces/{slug}/changes/{number}/diff"
 )
 
 // ChangeSource is the branch a change lands, in a task fork of the
@@ -101,8 +105,9 @@ func (h *Hub) Ref(slug, name string) string {
 }
 
 // Change is the change number of the workspace slug, and whether the hub
-// holds it.
+// holds it, with the version its source branch's head makes it.
 func (h *Hub) Change(slug string, number int64) (Change, bool) {
+	h.countVersions(slug, number)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if c := h.changeOf(slug, number); c != nil {
@@ -111,8 +116,15 @@ func (h *Hub) Change(slug string, number int64) (Change, bool) {
 	return Change{}, false
 }
 
-// Changes is every change of the workspace slug, in the order opened.
+// Changes is every change of the workspace slug, in the order opened, each
+// with the version its source branch's head makes it.
 func (h *Hub) Changes(slug string) []Change {
+	h.mu.Lock()
+	held := int64(len(h.changes[slug]))
+	h.mu.Unlock()
+	for number := int64(1); number <= held; number++ {
+		h.countVersions(slug, number)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make([]Change, len(h.changes[slug]))
@@ -383,4 +395,522 @@ func (h *Hub) abandonChange(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.answer(w, r, http.StatusOK, "", stored)
 	}
+}
+
+// ChangeVersion is one version of a change: a head its source branch had
+// while the change was a draft or open.
+type ChangeVersion struct {
+	Number  int    `json:"number"`
+	HeadSHA string `json:"head_sha"`
+	// BaseSHA is where the head left the target branch; it is known once
+	// the change was read through the API.
+	BaseSHA   string `json:"base_sha"`
+	Kind      string `json:"kind"`
+	CreatedAt string `json:"created_at"`
+}
+
+// Overlap is an overlap a test gives a change: the other change of the
+// same workspace, by its number, and the files the two have in common.
+type Overlap struct {
+	Change int64
+	Paths  []string
+}
+
+// The most paths a change object lists, of its own, of one requirement
+// and of one overlap.
+const (
+	maxChangePaths      = 2000
+	maxRequirementPaths = 50
+	maxOverlapPaths     = 100
+)
+
+// changeDetails is what the hub holds of a change beside its Change.
+type changeDetails struct {
+	// versions are the change's versions, oldest first; the first kept of
+	// them have their head under refs/parley/changes/<number>/<version>
+	// in the target workspace's repository, and their BaseSHA.
+	versions []ChangeVersion
+	kept     int
+	// paths are the files the newest kept version changes.
+	paths    []string
+	overlaps []Overlap
+	// checks are the results reported for the change's versions, one for
+	// each version and name.
+	checks []Check
+	// diffs are the diffs a test gave the change's versions, by version.
+	diffs map[int]scriptedDiff
+}
+
+// detailsOf is the details of the change c, with its first version. The
+// caller holds h.mu.
+func (h *Hub) detailsOf(c *Change) *changeDetails {
+	if h.details == nil {
+		h.details = map[*Change]*changeDetails{}
+	}
+	d, ok := h.details[c]
+	if !ok {
+		// The head the change was opened at is its first version.
+		d = &changeDetails{versions: []ChangeVersion{{Number: 1, HeadSHA: c.HeadSHA, Kind: "push", CreatedAt: versionTime}}}
+		h.details[c] = d
+	}
+	return d
+}
+
+// versionTime is when every version of the fake hub was made.
+const versionTime = "2026-11-28T00:00:00Z"
+
+// countVersions gives the change number of the workspace slug a new
+// version when its source branch has another head than its newest
+// version, while it is a draft or open. A push reaches the hub's
+// repositories without passing a handler, and so does a commit a test
+// adds, so the versions are counted when the change is read. It starts no
+// git command.
+func (h *Hub) countVersions(slug string, number int64) {
+	h.mu.Lock()
+	c := h.changeOf(slug, number)
+	if c == nil || (c.State != "draft" && c.State != "open") {
+		h.mu.Unlock()
+		return
+	}
+	source := c.Source
+	h.mu.Unlock()
+	head := h.Ref(source.WorkspaceSlug, source.Branch)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	d := h.detailsOf(c)
+	if head == "" || head == d.versions[len(d.versions)-1].HeadSHA {
+		return
+	}
+	d.versions = append(d.versions, ChangeVersion{Number: len(d.versions) + 1, HeadSHA: head, Kind: "push", CreatedAt: versionTime})
+	c.Version, c.HeadSHA = len(d.versions), head
+}
+
+// Versions is the versions of the change number of the workspace slug,
+// oldest first.
+func (h *Hub) Versions(slug string, number int64) []ChangeVersion {
+	h.countVersions(slug, number)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.changeOf(slug, number)
+	if c == nil {
+		return nil
+	}
+	return slices.Clone(h.detailsOf(c).versions)
+}
+
+// SetOverlaps makes overlaps what the change number of the workspace slug
+// answers as its overlaps, while it is a draft or open.
+func (h *Hub) SetOverlaps(slug string, number int64, overlaps ...Overlap) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if c := h.changeOf(slug, number); c != nil {
+		h.detailsOf(c).overlaps = slices.Clone(overlaps)
+	}
+}
+
+// keepVersions keeps the head of every version of the change number of
+// the workspace target in the target's repository, under
+// refs/parley/changes/<number>/<version>, as Parley does, so that a
+// version is read from the target also when its fork is gone, and works
+// out each version's base and the files the newest one changes.
+func (h *Hub) keepVersions(target Workspace, number int64) error {
+	h.countVersions(target.Slug, number)
+	h.keeping.Lock()
+	defer h.keeping.Unlock()
+	h.mu.Lock()
+	c := h.changeOf(target.Slug, number)
+	if c == nil {
+		h.mu.Unlock()
+		return nil
+	}
+	d := h.detailsOf(c)
+	source, kept := c.Source, d.kept
+	pending := slices.Clone(d.versions[kept:])
+	h.mu.Unlock()
+	if len(pending) == 0 {
+		return nil
+	}
+	into := h.Repository(target.OrgSlug, target.Slug)
+	from := h.Repository(target.OrgSlug, source.WorkspaceSlug)
+	if into == nil || from == nil {
+		return fmt.Errorf("no repository of %s or of %s", target.Slug, source.WorkspaceSlug)
+	}
+	for i, v := range pending {
+		ref := fmt.Sprintf("refs/parley/changes/%d/%d", number, v.Number)
+		var err error
+		if from == into {
+			_, err = runGit(into.Dir(), nil, "", "update-ref", ref, v.HeadSHA)
+		} else {
+			_, err = runGit(into.Dir(), nil, "", "-c", "uploadpack.allowAnySHA1InWant=true", "fetch", "-q", from.Dir(), "+"+v.HeadSHA+":"+ref)
+		}
+		if err != nil {
+			return err
+		}
+		if pending[i].BaseSHA, err = runGit(into.Dir(), nil, "", "merge-base", v.HeadSHA, "refs/heads/"+target.DefaultBranch); err != nil {
+			return err
+		}
+	}
+	last := pending[len(pending)-1]
+	out, err := runGit(into.Dir(), nil, "", "diff", "--name-only", last.BaseSHA, last.HeadSHA)
+	if err != nil {
+		return err
+	}
+	var paths []string
+	if out != "" {
+		paths = strings.Split(out, "\n")
+	}
+	slices.Sort(paths)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	copy(d.versions[kept:], pending)
+	d.kept, d.paths = kept+len(pending), paths
+	return nil
+}
+
+// changeObject is Parley's change object of the change number of the
+// workspace target: the change with its current version's base and paths,
+// what the workspace's policy asks of those paths, and the members
+// include names, versions and overlaps. It is nil for a change the hub
+// does not hold.
+func (h *Hub) changeObject(target Workspace, number int64, include []string) (map[string]any, error) {
+	if err := h.keepVersions(target, number); err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.changeOf(target.Slug, number)
+	if c == nil {
+		return nil, nil
+	}
+	d := h.detailsOf(c)
+	st := h.policyOf(target.Slug)
+	paths := d.paths
+	if len(paths) > maxChangePaths {
+		paths = paths[:maxChangePaths]
+	}
+	status := "ready"
+	requirements := []map[string]any{}
+	if len(paths) > 0 {
+		for _, req := range selectRequirements(clonePolicy(st.policy), slices.Clone(st.evaluation), paths) {
+			checks := []map[string]string{}
+			for _, name := range req.checks {
+				checks = append(checks, map[string]string{"name": name, "status": "pending"})
+			}
+			switch {
+			case req.Block:
+				status = "blocked"
+			case (req.Approvals > 0 || len(checks) > 0) && status == "ready":
+				status = "pending"
+			}
+			held := req.paths
+			if len(held) > maxRequirementPaths {
+				held = held[:maxRequirementPaths]
+			}
+			requirements = append(requirements, map[string]any{
+				"rule": req.Rule, "paths": held,
+				"approvals": map[string]any{"required": req.Approvals, "counted": 0, "approvers": []string{}},
+				"checks":    checks, "block": req.Block, "satisfied": !req.Block && req.Approvals == 0 && len(checks) == 0,
+			})
+		}
+	}
+	obj := map[string]any{
+		"workspace_slug": c.WorkspaceSlug, "number": c.Number, "ref": c.Ref, "state": c.State, "title": c.Title,
+		"intent": c.Intent, "source": c.Source, "session_id": c.SessionID, "version": c.Version, "head_sha": c.HeadSHA,
+		"base_sha": d.versions[len(d.versions)-1].BaseSHA, "paths": orEmpty(paths), "paths_truncated": len(d.paths) > maxChangePaths,
+		"landing": map[string]any{"status": status, "reason": "", "requirements": requirements},
+	}
+	if slices.Contains(include, "versions") {
+		obj["versions"] = slices.Clone(d.versions)
+	}
+	if slices.Contains(include, "overlaps") {
+		overlaps := []map[string]any{}
+		for _, o := range d.overlaps {
+			other := h.changeOf(target.Slug, o.Change)
+			// A closed change overlaps nothing, and nothing overlaps it.
+			if other == nil || (c.State != "draft" && c.State != "open") || (other.State != "draft" && other.State != "open") {
+				continue
+			}
+			common := o.Paths
+			if len(common) > maxOverlapPaths {
+				common = common[:maxOverlapPaths]
+			}
+			overlaps = append(overlaps, map[string]any{
+				"change": map[string]any{"workspace_slug": other.WorkspaceSlug, "number": other.Number, "ref": other.Ref,
+					"title": other.Title, "state": other.State, "version": other.Version},
+				"paths": orEmpty(common), "paths_truncated": len(o.Paths) > maxOverlapPaths, "count": len(o.Paths),
+			})
+		}
+		obj["overlaps"] = overlaps
+	}
+	return obj, nil
+}
+
+// answerChange answers the change object of the change number of target,
+// or 404 for a change the hub does not hold.
+func (h *Hub) answerChange(w http.ResponseWriter, r *http.Request, target Workspace, number int64) {
+	var include []string
+	for _, list := range r.URL.Query()["include"] {
+		include = append(include, strings.Split(list, ",")...)
+	}
+	obj, err := h.changeObject(target, number, include)
+	switch {
+	case err != nil:
+		h.fail(w, r, http.StatusInternalServerError, "internal", "reading the change's versions: "+err.Error())
+	case obj == nil:
+		h.fail(w, r, http.StatusNotFound, "change_not_found", "no such change")
+	default:
+		h.answer(w, r, http.StatusOK, "", obj)
+	}
+}
+
+// OnChangeGet runs fn on every GET of a change of the workspace slug,
+// before the hub looks at the request, so that fn may push a version or
+// script an error between two reads of a client. A nil fn removes it.
+func (h *Hub) OnChangeGet(slug string, fn func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.onChangeGet == nil {
+		h.onChangeGet = map[string]func(){}
+	}
+	h.onChangeGet[slug] = fn
+}
+
+// getChange answers a change of the workspace with its current version.
+func (h *Hub) getChange(w http.ResponseWriter, r *http.Request) {
+	_, target, ok := h.workspaceAs(w, r, "changes:read", "changes:write")
+	if !ok {
+		return
+	}
+	h.mu.Lock()
+	hook := h.onChangeGet[target.Slug]
+	h.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if h.scripted(w, r, RouteChange) {
+		return
+	}
+	// A number that is none names no change.
+	number, _ := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	h.answerChange(w, r, target, number)
+}
+
+// setChange marks a draft ready, which needs an intent, or turns an open
+// change back into a draft; a change that is abandoned or landed takes
+// neither.
+func (h *Hub) setChange(w http.ResponseWriter, r *http.Request) {
+	_, target, ok := h.workspaceAs(w, r, "changes:write")
+	if !ok || h.scripted(w, r, RouteSetChange) {
+		return
+	}
+	var body struct {
+		State string `json:"state"`
+	}
+	if !h.decode(w, r, &body) {
+		return
+	}
+	number, _ := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	if body.State != "open" && body.State != "draft" {
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "state must be open or draft")
+		return
+	}
+	// The version is counted while the change still is what it was: a
+	// head pushed to a draft is a version of it.
+	h.countVersions(target.Slug, number)
+	h.mu.Lock()
+	c := h.changeOf(target.Slug, number)
+	refusal := ""
+	switch {
+	case c == nil:
+		refusal = "change_not_found"
+	case c.State == "abandoned" || c.State == "landed":
+		refusal = "change_closed"
+	case body.State == "open" && c.Intent == "":
+		refusal = "intent_required"
+	default:
+		c.State = body.State
+	}
+	h.mu.Unlock()
+	switch refusal {
+	case "":
+		h.answerChange(w, r, target, number)
+	case "change_not_found":
+		h.fail(w, r, http.StatusNotFound, refusal, "no such change")
+	case "change_closed":
+		h.fail(w, r, http.StatusConflict, refusal, "the change is abandoned or landed")
+	default:
+		h.fail(w, r, http.StatusBadRequest, refusal, "a change that is not a draft needs an intent")
+	}
+}
+
+// Check is the result of a check reported for one version of a change.
+type Check struct {
+	Name string `json:"name"`
+	// Status is pending, passed or failed.
+	Status  string `json:"status"`
+	Version int    `json:"version"`
+	Summary string `json:"summary"`
+}
+
+// maxCheckSummary is how many characters the summary of a check has at
+// most.
+const maxCheckSummary = 2000
+
+// Checks is the results of the checks reported for the change number of
+// the workspace slug, by version and then by name.
+func (h *Hub) Checks(slug string, number int64) []Check {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.changeOf(slug, number)
+	if c == nil {
+		return nil
+	}
+	out := slices.Clone(h.detailsOf(c).checks)
+	slices.SortStableFunc(out, func(a, b Check) int {
+		if a.Version != b.Version {
+			return a.Version - b.Version
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
+// Check is the result of the check name reported for the newest version
+// of the change number of the workspace slug that has one, and whether
+// any has.
+func (h *Hub) Check(slug string, number int64, name string) (Check, bool) {
+	var found Check
+	var ok bool
+	for _, c := range h.Checks(slug, number) {
+		if c.Name == name {
+			found, ok = c, true
+		}
+	}
+	return found, ok
+}
+
+// reportCheck takes the result of a check for a version of a change: one
+// result for each version and name, a later report replacing the earlier
+// one whole.
+func (h *Hub) reportCheck(w http.ResponseWriter, r *http.Request) {
+	_, target, ok := h.workspaceAs(w, r, "checks:write")
+	if !ok || h.scripted(w, r, RouteReportCheck) {
+		return
+	}
+	var body struct {
+		Status  string `json:"status"`
+		Version int    `json:"version"`
+		Summary string `json:"summary"`
+	}
+	if !h.decode(w, r, &body) {
+		return
+	}
+	number, _ := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	h.countVersions(target.Slug, number)
+	h.mu.Lock()
+	c := h.changeOf(target.Slug, number)
+	var refusal string
+	var check Check
+	switch {
+	case c == nil:
+		refusal = "no such change"
+	case body.Status != "pending" && body.Status != "passed" && body.Status != "failed":
+		refusal = "status must be pending, passed or failed"
+	case utf8.RuneCountInString(body.Summary) > maxCheckSummary:
+		refusal = "summary has more than 2,000 characters"
+	case body.Version < 1 || body.Version > c.Version:
+		refusal = "the change has no such version"
+	default:
+		check = Check{Name: r.PathValue("name"), Status: body.Status, Version: body.Version, Summary: body.Summary}
+		d := h.detailsOf(c)
+		d.checks = slices.DeleteFunc(d.checks, func(old Check) bool { return old.Name == check.Name && old.Version == check.Version })
+		d.checks = append(d.checks, check)
+	}
+	h.mu.Unlock()
+	switch {
+	case refusal == "":
+		h.answer(w, r, http.StatusOK, "", check)
+	case c == nil:
+		h.fail(w, r, http.StatusNotFound, "change_not_found", refusal)
+	default:
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", refusal)
+	}
+}
+
+// scriptedDiff is a diff a test gave a version of a change, and whether
+// the hub says it cut it.
+type scriptedDiff struct {
+	text      string
+	truncated bool
+}
+
+// SetDiff makes text what the hub answers as the diff of the version of
+// the change number of the workspace slug, in place of the one its
+// repositories give, with the header that says the hub cut it when
+// truncated.
+func (h *Hub) SetDiff(slug string, number int64, version int, text string, truncated bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if c := h.changeOf(slug, number); c != nil {
+		d := h.detailsOf(c)
+		if d.diffs == nil {
+			d.diffs = map[int]scriptedDiff{}
+		}
+		d.diffs[version] = scriptedDiff{text: text, truncated: truncated}
+	}
+}
+
+// getChangeDiff answers the diff of a version of a change against the
+// version's base as a patch, the newest version's when the query names
+// none: 404 not_found for a version the change does not have.
+func (h *Hub) getChangeDiff(w http.ResponseWriter, r *http.Request) {
+	_, target, ok := h.workspaceAs(w, r, "changes:read", "changes:write")
+	if !ok || h.scripted(w, r, RouteChangeDiff) {
+		return
+	}
+	if format := r.URL.Query().Get("format"); format != "patch" {
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "the fake hub answers a diff with format=patch only")
+		return
+	}
+	number, _ := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	if err := h.keepVersions(target, number); err != nil {
+		h.fail(w, r, http.StatusInternalServerError, "internal", "reading the change's versions: "+err.Error())
+		return
+	}
+	h.mu.Lock()
+	c := h.changeOf(target.Slug, number)
+	if c == nil {
+		h.mu.Unlock()
+		h.fail(w, r, http.StatusNotFound, "change_not_found", "no such change")
+		return
+	}
+	d := h.detailsOf(c)
+	version := len(d.versions)
+	if asked := r.URL.Query().Get("version"); asked != "" && asked != "latest" {
+		// A version that is no number is one the change does not have.
+		version, _ = strconv.Atoi(asked)
+	}
+	if version < 1 || version > len(d.versions) {
+		h.mu.Unlock()
+		h.fail(w, r, http.StatusNotFound, "not_found", "the change has no such version")
+		return
+	}
+	v := d.versions[version-1]
+	diff, given := d.diffs[version]
+	h.mu.Unlock()
+	if !given {
+		repo := h.Repository(target.OrgSlug, target.Slug)
+		out, err := gitBytes(repo.Dir(), "diff", v.BaseSHA, v.HeadSHA)
+		if err != nil {
+			h.fail(w, r, http.StatusNotFound, "ref_not_found", "the version's commits are gone: "+err.Error())
+			return
+		}
+		diff.text = string(out)
+	}
+	h.note(r, http.StatusOK, "")
+	w.Header().Set("Content-Type", "text/x-diff")
+	if diff.truncated {
+		w.Header().Set("X-Parley-Truncated", "true")
+	}
+	io.WriteString(w, diff.text)
 }

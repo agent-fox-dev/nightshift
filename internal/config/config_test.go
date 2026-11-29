@@ -61,6 +61,9 @@ max_sessions = 20
 
 [limits]
 daily_tokens = 7000
+
+[gate]
+timeout = "20m"
 ` + hubKeys
 
 	tests := []struct {
@@ -108,6 +111,7 @@ daily_tokens = 7000
 				},
 				Items:  config.ItemsConfig{MaxSessions: 20},
 				Limits: config.LimitsConfig{DailyTokens: 7000},
+				Gate:   config.GateConfig{Timeout: 20 * time.Minute},
 			}
 			if cfg != want {
 				t.Errorf("Load = %+v, want %+v", cfg, want)
@@ -194,6 +198,7 @@ func TestLoad_BoundsTheSessionLimits(t *testing.T) {
 		Sessions: config.SessionsConfig{Stall: 30 * time.Minute, MaxTokens: 10000000, MaxParallel: 3},
 		Items:    config.ItemsConfig{MaxSessions: 12},
 		Limits:   config.LimitsConfig{DailyTokens: 50000000},
+		Gate:     config.GateConfig{Timeout: 30 * time.Minute},
 	}
 	with := func(change func(*config.Config)) config.Config {
 		c := defaults
@@ -219,6 +224,9 @@ func TestLoad_BoundsTheSessionLimits(t *testing.T) {
 		{name: "stall 0s", lines: "[sessions]\nstall = \"0s\"\n", want: "sessions.stall must be greater than 0"},
 		{name: "max_tokens 0", lines: "[sessions]\nmax_tokens = 0\n", want: "sessions.max_tokens must be greater than 0"},
 		{name: "daily_tokens -1", lines: "[limits]\ndaily_tokens = -1\n", want: "limits.daily_tokens must be greater than 0"},
+		{name: "gate timeout 0s", lines: "[gate]\ntimeout = \"0s\"\n", want: "gate.timeout must be greater than 0"},
+		{name: "gate timeout -1m", lines: "[gate]\ntimeout = \"-1m\"\n", want: "gate.timeout must be greater than 0"},
+		{name: "gate timeout 45m", lines: "[gate]\ntimeout = \"45m\"\n", loaded: with(func(c *config.Config) { c.Gate.Timeout = 45 * time.Minute })},
 		{name: "none of the keys", loaded: defaults},
 	}
 	for _, tt := range tests {
@@ -242,6 +250,7 @@ func TestLoad_BoundsTheSessionLimits(t *testing.T) {
 				Sessions: config.SessionsConfig{Stall: cfg.Sessions.Stall, MaxTokens: cfg.Sessions.MaxTokens, MaxParallel: cfg.Sessions.MaxParallel},
 				Items:    cfg.Items,
 				Limits:   cfg.Limits,
+				Gate:     cfg.Gate,
 			}
 			if got != tt.loaded {
 				t.Errorf("Load = %+v, want %+v", got, tt.loaded)

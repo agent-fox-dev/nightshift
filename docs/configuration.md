@@ -28,6 +28,7 @@ configuration file; see [cli.md](cli.md) for its flags and environment.
 | `[sessions] max_parallel` | the sessions that run at once, over all workspaces, 1 to 16 | `3` |
 | `[items] max_sessions` | the implementer and reviewer sessions of one item between two answers of the person, 2 to 100 | `12` |
 | `[limits] daily_tokens` | the daily token limit a workspace gets at its registration | `50000000` |
+| `[gate] timeout` | how long one command of a package's gate (its linter, its tests) may run, a Go duration | `"30m"` |
 
 A leading `~/` in `token_file`, `clones_dir`, `[store] path` and
 `[sessions] dir` is the home directory of the daemon's user. With a session
@@ -237,7 +238,7 @@ listener, no store, no token file.
 | a key the daemon does not know | `config: unknown key "hub.endpont"` |
 | a required key is missing | `config: hub.endpoint is not set` (then `hub.worker_token`, `hub.approver_token`) |
 | a limit out of its range | `config: sessions.max_parallel must be between 1 and 16`, `config: items.max_sessions must be between 2 and 100` |
-| a limit not above zero | `config: sessions.stall must be greater than 0` (also `sessions.max_tokens`, `limits.daily_tokens`) |
+| a limit not above zero | `config: sessions.stall must be greater than 0` (also `sessions.max_tokens`, `limits.daily_tokens`, `gate.timeout`) |
 
 **`hub`** asks `GET <endpoint>/readyz` and fails unless it answers `200`
 within 10 seconds: `hub: connection refused`, `hub: readyz answered <status>`

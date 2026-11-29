@@ -25,10 +25,12 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
+	"github.com/agent-fox-dev/nightshift/internal/review"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
@@ -95,6 +97,13 @@ type Env struct {
 	// a new item stays new until something else moves it, so that a test
 	// walks its items through their states by hand.
 	NoPlanSteps bool
+	// NoImplSteps starts the daemon without the steps that implement and
+	// review an item, their start guard, the move to implementing of an
+	// item whose implementer started, and what keeps an item's fork alive
+	// and restores one that expired: a ready item stays ready until
+	// something else moves it, so that a test walks its items through
+	// their states by hand, with steps of its own.
+	NoImplSteps bool
 
 	// Stdin is what the session helper reads its command from; nil means
 	// the process's standard input.
@@ -181,6 +190,8 @@ func Run(args []string, env Env) int {
 	d.recoverSessions(context.Background())
 	d.startInbox()
 	d.startHubWatch()
+	d.startImplementation()
+	d.startForkPass()
 	d.stopSessionsAtShutdown()
 	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
@@ -317,6 +328,10 @@ func (d *Daemon) open() error {
 		st.Close()
 		return fmt.Errorf("plans: %w", err)
 	}
+	if err := d.wireImplementation(st, log); err != nil {
+		st.Close()
+		return fmt.Errorf("implementation: %w", err)
+	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -357,6 +372,60 @@ func (d *Daemon) wirePlanning(st *store.Store, log *event.Log) error {
 		d.sched.RegisterStep(item.StateAwaitingApproval, d.plans.StepAwaiting)
 	}
 	return nil
+}
+
+// wireImplementation builds the service that implements a ready item and
+// gates every version of its change, over the services that plan one, and
+// the one that has every gated version reviewed, and registers their
+// steps and the start guard with the scheduler. The gate runs as the
+// session user, through the daemon's runner, and its output is read as
+// that user.
+func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) error {
+	d.impl = impl.New(impl.Config{
+		Store: st, Log: log, Hub: d.hub, Items: d.items, Inbox: d.inbox, Changes: d.changes, Plans: d.plans,
+		Sessions: d.sched, Runner: d.runner, ReadFile: d.users.ReadFile, SessionsDir: d.cfg.Sessions.Dir,
+		GateTimeout: d.cfg.Gate.Timeout, Clock: d.clock(), Logger: d.stderr,
+	})
+	// The blocked decision and its handlers are there with or without the
+	// steps: an answer a stopped daemon left is carried out at every start.
+	if err := d.impl.RegisterDecisions(); err != nil {
+		return err
+	}
+	// The review of every gated version, over the implementation; its
+	// decision and its handlers are there with or without the steps too.
+	d.review = review.New(review.Config{
+		Hub: d.hub, Items: d.items, Inbox: d.inbox, Changes: d.changes, Impl: d.impl, Sessions: d.sched, Logger: d.stderr,
+	})
+	if err := d.review.RegisterDecisions(); err != nil {
+		return err
+	}
+	if !d.env.NoImplSteps {
+		d.impl.RegisterSteps()
+		d.review.RegisterSteps()
+	}
+	return nil
+}
+
+// startImplementation runs the reader of the event log through which the
+// implementation learns that an item's implementer started, until the
+// shutdown step "implementation" stops it, before the store closes. It
+// reads from the newest event of the daemon's start, so that none the
+// scheduler's first pass leads to is missed.
+func (d *Daemon) startImplementation() { d.runUntilShutdown("implementation", d.impl.Follow) }
+
+// startForkPass sets the lifetime of the running items' forks at once
+// and then every impl.ForkInterval, so that the hub removes no fork under
+// running work, until the shutdown step "forks" stops it. A daemon that
+// implements no item by itself keeps no fork alive either.
+func (d *Daemon) startForkPass() {
+	if d.env.NoImplSteps {
+		return
+	}
+	d.runUntilShutdown("forks", func(ctx context.Context) {
+		ticker := time.NewTicker(impl.ForkInterval)
+		defer ticker.Stop()
+		d.impl.KeepForks(ctx, ticker.C)
+	})
 }
 
 // startInbox runs the inbox's loop: at once the answers a stopped daemon
@@ -515,6 +584,8 @@ type Daemon struct {
 	sched      *sched.Scheduler
 	changes    *change.Service
 	plans      *plan.Service
+	impl       *impl.Service
+	review     *review.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
@@ -569,6 +640,15 @@ func (d *Daemon) Changes() *change.Service { return d.changes }
 // Plans holds each item's plan: its package number, its package and what
 // its reviews and the person said of it.
 func (d *Daemon) Plans() *plan.Service { return d.plans }
+
+// Impl implements the items that are ready: it starts their implementer
+// sessions and holds an item back for the packages its package depends
+// on.
+func (d *Daemon) Impl() *impl.Service { return d.impl }
+
+// Review reviews every gated version of an item's change and takes a
+// disagreement to the person.
+func (d *Daemon) Review() *review.Service { return d.review }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

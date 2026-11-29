@@ -163,7 +163,9 @@ grepping for declarations.
       `details`) and `POST …/changes/{number}/abandon` (`409
       change_closed`), each scriptable with `SetError(RouteCreateFork |
       RouteRef | RouteOpenChange | RouteAbandonChange, …)`; `Fork`, `Ref`,
-      `Change` and `Changes`.
+      `Change` and `Changes`. `OnChangeGet(slug, fn)` runs `fn` on every
+      `GET` of a change before the hub looks at it, to push a version or
+      script an error between two reads of a client.
     - **the request log**: `Requests()`, and for a test's assertions
       `Sent(method, suffix)` (the requests of a method whose path ends in
       the suffix), `LastSent(t, method, suffix)` and `Request.JSON(t)` (the
@@ -178,6 +180,32 @@ grepping for declarations.
       `SetEvaluation(slug, …)` scripts the requirements in place of that,
       whatever the paths; `SetError(RouteEvaluatePolicy, …)` scripts an
       error; `Evaluations(slug)` gives the paths of each request.
+    - **a change's versions, checks and diff**: `GET` and `PATCH
+      …/changes/{number}` (a version for every head of the source branch,
+      counted when the change is read; `base_sha`, `paths` and `landing`
+      with the requirements the stored policy selects, `block` among
+      them; `include=versions,overlaps`), `PUT …/checks/{name}` (one
+      result per version and name) and `GET …/diff?format=patch`, each
+      scriptable with `SetError(RouteChange | RouteSetChange |
+      RouteReportCheck | RouteChangeDiff, …)`; `Versions`, `SetOverlaps`,
+      `Check`, `Checks` and `SetDiff`. A version's head stays in the
+      target repository under `refs/parley/changes/<number>/<version>`.
+    - **files, refs and commits**: `GET …/scm/file` and `…/scm/tree` (100
+      entries a page) at any revision, `POST …/scm/refs` (`409
+      ref_exists`) and `POST …/scm/commits`, with `RouteFile`, `RouteTree`,
+      `RouteCreateRef` and `RouteCommit`.
+    - **a fork's lifetime**: `PATCH /api/v1/workspaces/{fork}` with `ttl`
+      (`RouteSetWorkspace`, `Workspace.TTL`), and `ExpireFork(t, slug)`,
+      which removes a fork as the hub's expiry does: the fork answers
+      `404`, its draft and open changes are abandoned and their versions
+      stay readable in the parent.
+  - `internal/gate/gatetest`: `WriteSpeca(t, dir)` writes a fake `speca`
+    into a directory to put first on `PATH` (`Dir`, `Path`, `Runner(t)`
+    for a `command.Runner` that finds it); `Print(t, outputs...)` (one per
+    run, the last repeated), `Exit` and `Sleep` script it, `Pass(summary)`,
+    `Fail(summary, tail)` and `Envelope` build what it prints, and
+    `Runs(t)` gives each run's arguments, directory, `HEAD` and state
+    directory.
   - `internal/session/sessiontest`: `Main(m)` (a test binary started as the
     session helper runs it; call it from `TestMain`), `HelperOptions`,
     `NewClaude` (a fake `claude` that records each call's arguments and
@@ -204,7 +232,19 @@ grepping for declarations.
     fake `claude` that writes, revises and pushes a fixture package and
     writes its result file, and a scripted reviewer. `daemon.Env.NoPlanSteps`
     starts a daemon without the planning steps, for a flow that creates
-    items and moves them by hand.
+    items and moves them by hand, and `daemon.Env.NoImplSteps` one without
+    the steps of `ready`, `implementing` and `reviewing`, the start guard
+    `dependency`, the fork pass and the fork's restore, for a flow that
+    registers steps of its own for those states. `newImplFlow` gives a hub
+    whose `main` holds a finished package and one that depends on it, a
+    fake `claude` that implements the package, pushes and writes its
+    result file, a fake `speca` and a scripted reviewer; `ready` seeds its
+    item with a fork and a draft change.
+  - `internal/impl/helpers_test.go` and `internal/review/helpers_test.go`:
+    the impl or review service over a store copy with the real item
+    service, inbox, change service and the fake hub, a stub scheduler
+    whose `RunSession` the test scripts, and a fixture package built
+    through afspec once per process.
   - `internal/plan/helpers_test.go` and `internal/change/helpers_test.go`:
     a plan or change service over a store copy with a real item service and
     inbox and the fake hub; in `internal/plan` also a fake session runner

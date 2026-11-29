@@ -377,7 +377,7 @@ func TestClient_ForksAWorkspaceAndOpensAndAbandonsAChangeFromTheFork(t *testing.
 	})
 	want := hub.Change{WorkspaceSlug: "demo", Number: 1, Ref: "demo#1", State: "draft", Title: "Sort the list", Intent: "Because y",
 		Source: hub.ChangeSource{WorkspaceSlug: "demo--i7", Branch: "item-7"}, SessionID: "sess-1", Version: 1, HeadSHA: head}
-	if err != nil || opened != want {
+	if err != nil || !reflect.DeepEqual(opened, want) {
 		t.Errorf("OpenChange = %+v, %v; want %+v", opened, err, want)
 	}
 	_, err = c.OpenChange(ctx, "demo", hub.NewChange{Source: hub.ChangeSource{WorkspaceSlug: "demo--i7", Branch: "item-7"}, Draft: true})
@@ -499,5 +499,197 @@ func TestClient_AsksWhichRequirementsPathsWouldSelect(t *testing.T) {
 	var he *hub.Error
 	if !errors.As(err, &he) || he.Status != http.StatusBadRequest || !he.Named("invalid_request") {
 		t.Errorf("EvaluatePaths of a path from the root = %v, want the hub's 400 invalid_request", err)
+	}
+}
+
+func TestClient_ReadsAChangeWithItsVersionsAndWhatThePolicyAsks(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+	h.SetPolicy("demo", hubtest.Policy{Rules: []hubtest.Rule{
+		{Name: "secrets", Paths: []string{"secrets/**"}, Require: hubtest.Requirement{Block: true}},
+		{Name: "api", Paths: []string{"api/**"}, Require: hubtest.Requirement{Checks: []string{"nightshift-gate"}}},
+	}})
+	for _, name := range []string{"i7", "i8"} {
+		if _, err := c.CreateFork(ctx, "demo", name, ""); err != nil {
+			t.Fatalf("CreateFork: %v", err)
+		}
+	}
+	fork := h.Repository("acme", "demo--i7")
+	base := fork.BranchHead(t, "main")
+	first := fork.AddCommitTo(t, "item-7", map[string]string{"api/greet.go": "package api\n"}, "Greet")
+	source := hub.ChangeSource{WorkspaceSlug: "demo--i7", Branch: "item-7"}
+	if _, err := c.OpenChange(ctx, "demo", hub.NewChange{Source: source, Title: "Greet", Intent: "Because", Draft: true}); err != nil {
+		t.Fatalf("OpenChange: %v", err)
+	}
+	h.Repository("acme", "demo--i8").AddCommitTo(t, "item-8", map[string]string{"api/greet.go": "package api // other\n"}, "Greet too")
+	if _, err := c.OpenChange(ctx, "demo", hub.NewChange{Source: hub.ChangeSource{WorkspaceSlug: "demo--i8", Branch: "item-8"}, Draft: true}); err != nil {
+		t.Fatalf("OpenChange: %v", err)
+	}
+
+	got, err := c.Change(ctx, "demo", 1)
+	want := hub.Change{WorkspaceSlug: "demo", Number: 1, Ref: "demo#1", State: "draft", Title: "Greet", Intent: "Because", Source: source,
+		Version: 1, HeadSHA: first, BaseSHA: base, Paths: []string{"api/greet.go"},
+		Landing: hub.Landing{Status: "pending", Requirements: []hub.Requirement{{Rule: "api", Paths: []string{"api/greet.go"},
+			Approvals: hub.Approvals{Approvers: []string{}}, Checks: []hub.RequiredCheck{{Name: "nightshift-gate", Status: "pending"}}}}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Change = %+v, %v; want\n%+v", got, err, want)
+	}
+
+	// Every head the source branch has while the change is open is a
+	// version, and the hub evaluates the newest.
+	opened, err := c.SetChangeState(ctx, "demo", 1, hub.ChangeOpen)
+	if err != nil || opened.State != "open" || opened.Version != 1 {
+		t.Errorf("SetChangeState = %+v, %v; want the change open at version 1", opened, err)
+	}
+	second := fork.AddCommitTo(t, "item-7", map[string]string{"secrets/key": "k\n"}, "Add a key")
+	h.SetOverlaps("demo", 1, hubtest.Overlap{Change: 2, Paths: []string{"api/greet.go"}})
+	got, err = c.Change(ctx, "demo", 1, hub.IncludeVersions, hub.IncludeOverlaps)
+	if err != nil {
+		t.Fatalf("Change with its versions and overlaps: %v", err)
+	}
+	if got.State != "open" || got.Version != 2 || got.HeadSHA != second || !reflect.DeepEqual(got.Paths, []string{"api/greet.go", "secrets/key"}) {
+		t.Errorf("after a push the change is %+v, want it open at version 2 with both files", got)
+	}
+	versions := []hub.ChangeVersion{
+		{Number: 1, HeadSHA: first, BaseSHA: base, Kind: "push"},
+		{Number: 2, HeadSHA: second, BaseSHA: base, Kind: "push"},
+	}
+	read := slices.Clone(got.Versions)
+	for i := range read {
+		// When a version was made is the fake hub's own constant.
+		read[i].CreatedAt = ""
+	}
+	if !reflect.DeepEqual(read, versions) {
+		t.Errorf("the versions are %+v, want %+v", got.Versions, versions)
+	}
+	if got.Landing.Status != "blocked" || len(got.Landing.Requirements) != 2 || !got.Landing.Requirements[0].Block ||
+		got.Landing.Requirements[0].Rule != "secrets" || !reflect.DeepEqual(got.Landing.Requirements[0].Paths, []string{"secrets/key"}) {
+		t.Errorf("the landing is %+v, want it blocked by the rule secrets for secrets/key", got.Landing)
+	}
+	if len(got.Overlaps) != 1 || got.Overlaps[0].Change.Number != 2 || got.Overlaps[0].Change.Ref != "demo#2" || got.Overlaps[0].Count != 1 ||
+		!reflect.DeepEqual(got.Overlaps[0].Paths, []string{"api/greet.go"}) {
+		t.Errorf("the overlaps are %+v, want the change demo#2 for api/greet.go", got.Overlaps)
+	}
+	// A version's head is read in the workspace the change lands in.
+	if data, err := c.File(ctx, "demo", second, "secrets/key"); err != nil || string(data) != "k\n" {
+		t.Errorf("File of the version's head in the target = %q, %v; want the file", data, err)
+	}
+
+	var he *hub.Error
+	if _, err := c.Change(ctx, "demo", 9); !errors.As(err, &he) || he.Status != http.StatusNotFound {
+		t.Errorf("Change of a number the workspace lacks = %v, want 404", err)
+	}
+	if _, err := c.AbandonChange(ctx, "demo", 2, ""); err != nil {
+		t.Fatalf("AbandonChange: %v", err)
+	}
+	if _, err := c.SetChangeState(ctx, "demo", 2, hub.ChangeOpen); !errors.As(err, &he) || !he.Named("change_closed") {
+		t.Errorf("SetChangeState of an abandoned change = %v, want 409 change_closed", err)
+	}
+}
+
+func TestClient_ReadsFilesAndDirectoriesAtARevision(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	repo := h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+	before := repo.Head(t)
+	// More entries than one page of the hub's list holds.
+	files := map[string]string{"docs/guide/intro.md": "# Intro\n\n"}
+	for i := range 150 {
+		files[fmt.Sprintf("docs/page-%03d.md", i)] = fmt.Sprintf("page %d\n", i)
+	}
+	head := repo.AddCommit(t, files, "Add the docs")
+
+	entries, err := c.Tree(ctx, "demo", head, "docs")
+	if err != nil || len(entries) != 151 {
+		t.Fatalf("Tree = %d entries, %v; want the 151 of docs over two pages", len(entries), err)
+	}
+	if dir := entries[0]; dir.Name != "guide" || dir.Path != "docs/guide" || dir.Type != "tree" {
+		t.Errorf("the first entry is %+v, want the directory docs/guide", dir)
+	}
+	if file := entries[150]; file.Name != "page-149.md" || file.Path != "docs/page-149.md" || file.Type != "blob" || file.Size != 9 {
+		t.Errorf("the last entry is %+v, want the file docs/page-149.md of 9 bytes", file)
+	}
+	if n := len(h.Sent(http.MethodGet, "/scm/tree")); n != 2 {
+		t.Errorf("the hub saw %d requests for the directory, want one for each page", n)
+	}
+	if data, err := c.File(ctx, "demo", head, "docs/guide/intro.md"); err != nil || string(data) != "# Intro\n\n" {
+		t.Errorf("File = %q, %v; want the file's bytes as they are", data, err)
+	}
+	if data, err := c.File(ctx, "demo", "main", "README.md"); err != nil || !strings.HasPrefix(string(data), "# demo") {
+		t.Errorf("File of a branch = %q, %v; want the README", data, err)
+	}
+
+	for name, read := range map[string]func() error{
+		"a file the revision lacks":      func() error { _, err := c.File(ctx, "demo", before, "docs/page-001.md"); return err },
+		"a directory the revision lacks": func() error { _, err := c.Tree(ctx, "demo", before, "docs"); return err },
+	} {
+		var he *hub.Error
+		if err := read(); !errors.As(err, &he) || he.Status != http.StatusNotFound || !he.Named("path_not_found") {
+			t.Errorf("%s: %v, want 404 path_not_found", name, err)
+		}
+	}
+	var he *hub.Error
+	if _, err := c.File(ctx, "demo", "nosuch", "README.md"); !errors.As(err, &he) || !he.Named("ref_not_found") {
+		t.Errorf("File at a revision the repository lacks = %v, want 404 ref_not_found", err)
+	}
+
+	// A file of 16 MiB is read whole, and one byte more is refused.
+	const most = 16 << 20
+	large := repo.AddCommit(t, map[string]string{"data/most.bin": strings.Repeat("a", most), "data/more.bin": strings.Repeat("a", most+1)}, "Add large files")
+	if data, err := c.File(ctx, "demo", large, "data/most.bin"); err != nil || len(data) != most {
+		t.Errorf("File of 16 MiB = %d bytes, %v; want the file whole", len(data), err)
+	}
+	if data, err := c.File(ctx, "demo", large, "data/more.bin"); err == nil || !strings.Contains(err.Error(), "data/more.bin") || errors.As(err, &he) {
+		t.Errorf("File of more than 16 MiB = %d bytes, %v; want an error of the client that names the path", len(data), err)
+	}
+}
+
+func TestClient_ReadsTheDiffOfAVersionOfAChange(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	repo := h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+	repo.AddCommitTo(t, "feature", map[string]string{"greet.go": "package greet\n"}, "Greet")
+	ch, err := c.OpenChange(ctx, "demo", hub.NewChange{Source: hub.ChangeSource{WorkspaceSlug: "demo", Branch: "feature"},
+		Title: "Greet", Intent: "Greet the person."})
+	if err != nil {
+		t.Fatalf("OpenChange: %v", err)
+	}
+	repo.AddCommitTo(t, "feature", map[string]string{"greet.go": "package greet\n\nconst hello = \"hello\"\n"}, "Say hello")
+
+	// Each version's diff is the one against its own base, whole.
+	for version, line := range map[int]string{1: "+package greet", 2: "+const hello = \"hello\""} {
+		text, truncated, err := c.ChangeDiff(ctx, "demo", ch.Number, version)
+		if err != nil || truncated || !strings.Contains(text, "+++ b/greet.go") || !strings.Contains(text, line) {
+			t.Errorf("ChangeDiff of version %d = %q, %v, %v; want the patch of greet.go with the line %q, not cut", version, text, truncated, err, line)
+		}
+	}
+
+	h.SetDiff("demo", ch.Number, 2, "+cut here", true)
+	if text, truncated, err := c.ChangeDiff(ctx, "demo", ch.Number, 2); err != nil || !truncated || text != "+cut here" {
+		t.Errorf("ChangeDiff of a diff the hub cut = %q, %v, %v; want its text and that it was cut", text, truncated, err)
+	}
+	// A diff longer than the hub's own limit allows for is cut at 9 MiB.
+	const most = 9 << 20
+	h.SetDiff("demo", ch.Number, 2, strings.Repeat("+", most+1), false)
+	if text, truncated, err := c.ChangeDiff(ctx, "demo", ch.Number, 2); err != nil || !truncated || len(text) != most {
+		t.Errorf("ChangeDiff of a diff of more than 9 MiB = %d bytes, %v, %v; want its first 9 MiB and that it was cut", len(text), truncated, err)
+	}
+	h.SetDiff("demo", ch.Number, 2, strings.Repeat("+", most), false)
+	if text, truncated, err := c.ChangeDiff(ctx, "demo", ch.Number, 2); err != nil || truncated || len(text) != most {
+		t.Errorf("ChangeDiff of a diff of 9 MiB = %d bytes, %v, %v; want it whole and not cut", len(text), truncated, err)
+	}
+	var he *hub.Error
+	if _, _, err := c.ChangeDiff(ctx, "demo", ch.Number, 9); !errors.As(err, &he) || he.Status != http.StatusNotFound {
+		t.Errorf("ChangeDiff of a version the change does not have = %v, want 404", err)
 	}
 }

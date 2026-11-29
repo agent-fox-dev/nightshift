@@ -28,6 +28,13 @@ type Config struct {
 	Sessions  SessionsConfig `toml:"sessions"`
 	Items     ItemsConfig    `toml:"items"`
 	Limits    LimitsConfig   `toml:"limits"`
+	Gate      GateConfig     `toml:"gate"`
+}
+
+// GateConfig is the [gate] table.
+type GateConfig struct {
+	// Timeout is how long each command of a package's gate may run.
+	Timeout time.Duration `toml:"timeout"`
 }
 
 // RolesConfig is the [roles] tables: the model of each role, and the
@@ -118,6 +125,8 @@ const (
 	DefaultStall       = 30 * time.Minute
 	DefaultMaxTokens   = 10_000_000
 	DefaultDailyTokens = 50_000_000
+	// DefaultGateTimeout is gate.timeout when the file omits it.
+	DefaultGateTimeout = 30 * time.Minute
 )
 
 // DefaultPath is the configuration file read when no path is given.
@@ -201,8 +210,8 @@ func Load(path, home string) (Config, error) {
 	return cfg, nil
 }
 
-// sessionDefaults gives the session keys the file omits their defaults and
-// refuses a value out of its range. An omitted key is told from one set to
+// sessionDefaults gives the session keys and the gate's timeout the file
+// omits their defaults and refuses a value out of its range. An omitted key is told from one set to
 // zero by the decoder's metadata.
 func sessionDefaults(cfg *Config, md toml.MetaData) error {
 	defaults := []struct {
@@ -214,6 +223,7 @@ func sessionDefaults(cfg *Config, md toml.MetaData) error {
 		{[]string{"sessions", "stall"}, func() { cfg.Sessions.Stall = DefaultStall }},
 		{[]string{"sessions", "max_tokens"}, func() { cfg.Sessions.MaxTokens = DefaultMaxTokens }},
 		{[]string{"limits", "daily_tokens"}, func() { cfg.Limits.DailyTokens = DefaultDailyTokens }},
+		{[]string{"gate", "timeout"}, func() { cfg.Gate.Timeout = DefaultGateTimeout }},
 	}
 	for _, d := range defaults {
 		if !md.IsDefined(d.key...) {
@@ -231,6 +241,8 @@ func sessionDefaults(cfg *Config, md toml.MetaData) error {
 		return errors.New("sessions.max_tokens must be greater than 0")
 	case cfg.Limits.DailyTokens <= 0:
 		return errors.New("limits.daily_tokens must be greater than 0")
+	case cfg.Gate.Timeout <= 0:
+		return errors.New("gate.timeout must be greater than 0")
 	}
 	if cfg.Sessions.Dir == "" && cfg.Sessions.User != "" {
 		// A user that cannot be looked up leaves the directory empty: the

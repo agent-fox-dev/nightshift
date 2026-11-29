@@ -652,6 +652,87 @@ to `ready`; `revise` moves it back to `planning` with the comment
 as a finding the planner must follow; `abandon` abandons the item, which
 abandons its change on the hub.
 
+### The kind `blocked`
+
+A version of an item's change that touches a path a policy rule blocks can
+never land. nightshift opens a decision of the kind `blocked` on the item's
+thread as soon as it reads the hub's evaluation of that version, before any
+gate runs, with the question `Version <v> of item <N> touches paths that
+rule <rule> blocks. Revise it or abandon the item?` (several rules are
+joined with `, `) and `item <N>` as what it blocks. One decision is opened
+per version, and the hub gets no check report for that version. Its options,
+in this order:
+
+| Option | `does` | Comment |
+|---|---|---|
+| `revise` | `starts the implementer with your comment` | required |
+| `abandon` | `ends the item without landing` | |
+
+`revise` is recommended. Its evidence: one entry `change <ref>` with the
+change's `url`, then one entry `rule <name>` for each blocking rule, its
+`text` the files that selected it, one to a line.
+
+`revise` gives the implementer the comment as a finding it must fix, and an
+item that was `reviewing` or `landing` is `implementing` again; `abandon`
+abandons the item with the reason `blocked: abandoned by the person`.
+
+### The kind `review_disagreement`
+
+Every version that passed its gate is reviewed. From the third review in a
+row that ends in `object` on, nightshift starts no further rework and opens
+a decision of the kind `review_disagreement`, with the question `The
+reviewer objected to item <N> <count> times. Whose side do you take?` and
+`item <N>` as what it blocks; the item stays `reviewing`. Its options, in
+this order, none requiring a comment:
+
+| Option | `does` |
+|---|---|
+| `side_with_reviewer` | `gives the implementer one more session with the findings as binding` |
+| `side_with_implementer` | `passes the review on your word` |
+| `abandon` | `ends the item without landing` |
+
+`side_with_reviewer` is recommended. Its evidence: one entry `change <ref>`
+with the change's `url`; one entry `finding of the review of version <v>`
+for each finding of the last review, with its file and line or its
+criterion; and one entry `earlier finding <id>` for each finding of an
+earlier review, with the implementer's reply to it (`<action>: <text>`).
+
+`side_with_reviewer` sends the last review's findings back as findings the
+implementer must fix; a further objection after it opens the decision again
+at once, since an answer does not set the count back. `side_with_implementer`
+reports the check `nightshift-review` as `passed` on the change's current
+version with the summary `passed by the owner's decision:
+side_with_implementer`, and the item is `landing`. `abandon` abandons the
+item with the reason `review disagreement: abandoned by the person`.
+
+The answer to a decision of either kind is carried out at once, and for a
+paused item when it is resumed, in the order of the answers. nightshift
+never records an approval on the hub for a reviewer's verdict or for one of
+these answers: a review is a check, and an approval a policy rule requires
+stays a person's.
+
+### Entries of the implementation and the review
+
+While an item is implemented and reviewed, nightshift writes these entries
+to its thread; none of them marks the thread unread:
+
+| Kind | Text | When |
+|---|---|---|
+| `check` | `<name> <status> on version <v>: <summary>` | the hub took the report of `nightshift-gate` or `nightshift-review` (`passed` or `failed`) for a version |
+| `reply` | `<finding id> <action>: <text>`, cut to 2,000 characters | an implementer's rework answered a finding (`fixed`, `declined`, `not_reproduced` or `failed`), whether or not the session was accepted |
+| `outside_plan` | `outside the plan: <files>`: the first 50 in path order, joined with `, `, then ` and <n> more` | a version touches files no task of the package names in `touches`, and the list differs from the one last written |
+| `overlap` | `overlaps change <workspace>#<number>` | the hub reports, after a gate, that the item's change overlaps another open change; once per other change |
+| `fork_restored` | `fork expired: change <workspace>#<old> continues as <workspace>#<new>` | the item's fork had expired on the hub and was replaced by a new fork and a new change |
+
+The moves are `state` entries as for every item: `ready -> implementing:
+implementer session started`, `implementing -> reviewing: gate passed on
+version <v>`, `reviewing -> landing: review passed on version <v>`,
+`reviewing -> implementing: version <v> is not gated`, `<state> ->
+implementing: rework: <n> findings (<sources>)` and `<state> ->
+implementing: fork restored`. An open item an implementer's result lists
+becomes a new item of kind `defect` in `new`, linked to the item
+(`linked_item`), which stays `new` until `POST /api/v1/items/{number}/plan`.
+
 ### `GET /api/v1/decisions`
 
 The open decisions, or every decision with `state=all`, oldest first, 50 to

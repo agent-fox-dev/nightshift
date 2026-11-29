@@ -518,8 +518,22 @@ type Change struct {
 	Intent    string       `json:"intent"`
 	Source    ChangeSource `json:"source"`
 	SessionID string       `json:"session_id"`
-	Version   int          `json:"version"`
-	HeadSHA   string       `json:"head_sha"`
+	// Version numbers the heads the source branch has had, from 1, and
+	// HeadSHA is the head of the current one; BaseSHA is where it left the
+	// target branch.
+	Version int    `json:"version"`
+	HeadSHA string `json:"head_sha"`
+	BaseSHA string `json:"base_sha"`
+	// Paths are the files the current version changes, at most 2,000 of
+	// them; PathsTruncated says that there are more.
+	Paths          []string `json:"paths"`
+	PathsTruncated bool     `json:"paths_truncated"`
+	// Landing is what the workspace's policy asks of the current version.
+	Landing Landing `json:"landing"`
+	// Versions and Overlaps are answered only to a read that asks for
+	// them.
+	Versions []ChangeVersion `json:"versions"`
+	Overlaps []Overlap       `json:"overlaps"`
 }
 
 // CreateFork creates the task fork name of the workspace parent with the
@@ -598,9 +612,19 @@ type Requirement struct {
 	Rule      string    `json:"rule"`
 	Paths     []string  `json:"paths"`
 	Approvals Approvals `json:"approvals"`
+	// Checks are the checks the rule requires, each with its result for
+	// the version; an evaluation of paths alone names none.
+	Checks []RequiredCheck `json:"checks"`
 	// Block is whether the rule keeps such a change from landing at all.
 	Block     bool `json:"block"`
 	Satisfied bool `json:"satisfied"`
+}
+
+// RequiredCheck is a check a Requirement asks for, with its status for the
+// change's current version: pending, passed or failed.
+type RequiredCheck struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
 }
 
 // Approvals is the approvals a Requirement asks for and has.

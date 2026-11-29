@@ -1,0 +1,142 @@
+package hub
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// The states a change is set to with SetChangeState.
+const (
+	ChangeDraft = "draft"
+	ChangeOpen  = "open"
+)
+
+// The members a read of a change may ask for beside the change itself.
+const (
+	IncludeVersions = "versions"
+	IncludeOverlaps = "overlaps"
+)
+
+// Landing is the hub's evaluation of a change's current version against
+// the landing policy of its workspace.
+type Landing struct {
+	// Status is ready, pending or blocked.
+	Status       string        `json:"status"`
+	Reason       string        `json:"reason"`
+	Requirements []Requirement `json:"requirements"`
+}
+
+// ChangeVersion is one head the source branch of a change has had.
+type ChangeVersion struct {
+	Number    int    `json:"number"`
+	HeadSHA   string `json:"head_sha"`
+	BaseSHA   string `json:"base_sha"`
+	Kind      string `json:"kind"`
+	CreatedAt string `json:"created_at"`
+}
+
+// Overlap is another draft or open change with the same target branch
+// that changes a file this change changes too.
+type Overlap struct {
+	Change Change `json:"change"`
+	// Paths are the first 100 files the two have in common, of Count.
+	Paths          []string `json:"paths"`
+	PathsTruncated bool     `json:"paths_truncated"`
+	Count          int      `json:"count"`
+}
+
+// changePath is the path of the change number of the workspace slug.
+func changePath(slug string, number int64) string {
+	return workspacePath(slug) + "/changes/" + strconv.FormatInt(number, 10)
+}
+
+// Change reads the change number of the workspace slug with the worker
+// credential: its state, its current version with its heads and paths,
+// and what the policy asks of it. Each of include, IncludeVersions and
+// IncludeOverlaps, adds that member to the answer.
+func (c *Client) Change(ctx context.Context, slug string, number int64, include ...string) (Change, error) {
+	path := changePath(slug, number)
+	if len(include) > 0 {
+		path += "?include=" + url.QueryEscape(strings.Join(include, ","))
+	}
+	var ch Change
+	if err := c.call(ctx, http.MethodGet, path, &ch); err != nil {
+		return Change{}, fmt.Errorf("reading the change %d of %s: %w", number, slug, err)
+	}
+	return ch, nil
+}
+
+// SetChangeState sets the change number of the workspace slug to state
+// with the worker credential: ChangeOpen marks a draft ready, which the
+// hub refuses for a change without an intent, and ChangeDraft turns it
+// back. It returns the change as it is then.
+func (c *Client) SetChangeState(ctx context.Context, slug string, number int64, state string) (Change, error) {
+	body := struct {
+		State string `json:"state"`
+	}{state}
+	var ch Change
+	if err := c.sendJSON(ctx, http.MethodPatch, changePath(slug, number), body, &ch); err != nil {
+		return Change{}, fmt.Errorf("setting the change %d of %s %s: %w", number, slug, state, err)
+	}
+	return ch, nil
+}
+
+// The results a check is reported with.
+const (
+	CheckPassed = "passed"
+	CheckFailed = "failed"
+)
+
+// ReportCheck reports the result of the check name for the version of the
+// change number of the workspace slug with the worker credential: its
+// status, CheckPassed or CheckFailed, and a summary of at most 2,000
+// characters. The hub holds one result for each version and name; a
+// report replaces the earlier one whole.
+func (c *Client) ReportCheck(ctx context.Context, slug string, number int64, name, status string, version int, summary string) error {
+	body := struct {
+		Status  string `json:"status"`
+		Version int    `json:"version"`
+		Summary string `json:"summary"`
+	}{status, version, summary}
+	path := changePath(slug, number) + "/checks/" + url.PathEscape(name)
+	if err := c.sendJSON(ctx, http.MethodPut, path, body, nil); err != nil {
+		return fmt.Errorf("reporting the check %s for version %d of the change %d of %s: %w", name, version, number, slug, err)
+	}
+	return nil
+}
+
+// maxDiff is how many bytes of a diff the client reads: what is read is
+// held in memory. The hub cuts a patch at 8 MiB.
+const maxDiff = 9 << 20
+
+// ChangeDiff reads the diff of the version of the change number of the
+// workspace slug against that version's base, as a patch, with the worker
+// credential. truncated is whether the hub cut the patch at its limit, or
+// the client at its own of 9 MiB; a version the change does not have
+// answers 404 not_found.
+func (c *Client) ChangeDiff(ctx context.Context, slug string, number int64, version int) (text string, truncated bool, err error) {
+	query := url.Values{"version": {strconv.Itoa(version)}, "format": {"patch"}}
+	req, err := c.NewRequest(ctx, http.MethodGet, changePath(slug, number)+"/diff?"+query.Encode(), nil)
+	if err != nil {
+		return "", false, err
+	}
+	resp, err := c.Do(ctx, Worker, req)
+	if err != nil {
+		return "", false, fmt.Errorf("reading the diff of version %d of the change %d of %s: %w", version, number, slug, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDiff+1))
+	if err != nil {
+		return "", false, fmt.Errorf("reading the diff of version %d of the change %d of %s: %w", version, number, slug, err)
+	}
+	truncated = resp.Header.Get("X-Parley-Truncated") == "true"
+	if len(data) > maxDiff {
+		data, truncated = data[:maxDiff], true
+	}
+	return string(data), truncated, nil
+}
