@@ -103,6 +103,9 @@ func (s *syncer) prepare(ctx context.Context) (fresh bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("gitclone: %w", err)
 	}
+	if res.TimedOut {
+		return false, fmt.Errorf("gitclone: looking at %s timed out after %v", s.opts.Dir, s.opts.Timeout)
+	}
 	state := ""
 	if len(res.Tail) > 0 {
 		state = res.Tail[len(res.Tail)-1]
