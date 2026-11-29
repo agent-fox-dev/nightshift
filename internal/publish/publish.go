@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
+	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
@@ -34,6 +35,15 @@ func init() {
 			sync_failures INTEGER NOT NULL DEFAULT 0,
 			sync_next TEXT NOT NULL DEFAULT '',
 			origin_decision INTEGER NOT NULL DEFAULT 0
+		)`,
+		// Per answered origin decision: its item, 0 for one on the
+		// workspace's thread, and whether its answer was carried out; a
+		// row not carried out is the answer of a paused item, kept for its
+		// resume.
+		`CREATE TABLE publish_answers (
+			decision INTEGER PRIMARY KEY,
+			item INTEGER NOT NULL DEFAULT 0,
+			carried INTEGER NOT NULL DEFAULT 0
 		)`,
 	)
 }
@@ -93,9 +103,19 @@ type Notifier interface {
 	Notify(e notify.Event)
 }
 
+// Scheduler says whether an item is paused, calls the functions
+// registered with OnResume with an item a resume lets go, and calls the
+// steps again soon when woken.
+type Scheduler interface {
+	Paused(n int64) bool
+	OnResume(fn func(ctx context.Context, it item.Item) error)
+	Wake()
+}
+
 // Config is what a Service is built from.
 type Config struct {
 	Store      *store.Store
+	Log        *event.Log
 	Items      *item.Service
 	Inbox      *inbox.Inbox
 	Workspaces Workspaces
@@ -105,6 +125,9 @@ type Config struct {
 	Land       Land
 	Hub        Hub
 	Notifier   Notifier
+	// Sched holds the answers of a paused item until its resume and is
+	// woken after an answer; nil for none.
+	Sched Scheduler
 	// Now is the service's clock; time.Now when nil.
 	Now func() time.Time
 	// RetryInterval is how long after a push that failed the next is
@@ -153,13 +176,23 @@ func New(cfg Config) *Service {
 	return s
 }
 
-// RegisterDecisions declares the decision kind origin. The daemon calls
-// it whether or not the step is registered, so that the inbox serves a
-// decision a stopped daemon left.
+// RegisterDecisions declares the decision kind origin with the handler of
+// its answer retry, and the function that carries out the answers a pause
+// held at the item's resume. The daemon calls it whether or not the step
+// is registered, so that the inbox serves and carries out a decision a
+// stopped daemon left.
 func (s *Service) RegisterDecisions() error {
-	return s.cfg.Inbox.RegisterKind(inbox.Kind{Name: KindOrigin, Options: []inbox.Option{
+	err := s.cfg.Inbox.RegisterKind(inbox.Kind{Name: KindOrigin, Options: []inbox.Option{
 		{Key: OptionRetry, Does: "syncs from origin and pushes again"},
 	}})
+	if err != nil {
+		return err
+	}
+	s.cfg.Inbox.OnAnswer(KindOrigin, OptionRetry, s.Retry)
+	if s.cfg.Sched != nil {
+		s.cfg.Sched.OnResume(s.resumed)
+	}
+	return nil
 }
 
 // hold holds the workspace slug for its origin: it opens an origin

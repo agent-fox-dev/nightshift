@@ -297,8 +297,8 @@ func (n *fakeNotifier) told() []notify.Event {
 // real item service, inbox and session table, the hub client against a
 // fake hub that holds the workspace demo, the real landing's sync, and
 // stand-ins for the workspace service, the change service, the health
-// service's pending tips and the notifier, with a clock the test moves and
-// timers it fires. With real health, the health service is the real one
+// service's pending tips, the scheduler and the notifier, with a clock the
+// test moves and timers it fires. With real health, the health service is the real one
 // over the same store and stand-ins (tips).
 type fixture struct {
 	hub      *hubtest.Hub
@@ -317,6 +317,7 @@ type fixture struct {
 	notifier *fakeNotifier
 	clock    *testClock
 	timers   *fakeTimers
+	sched    *impltest.Scheduler
 	real     bool
 	tips     *health.Service
 	svc      *publish.Service
@@ -343,7 +344,7 @@ func build(t *testing.T, real bool, cfg ...func(*publish.Config)) *fixture {
 		hub: h, repo: h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"}), path: storetest.Path(t),
 		ws: &fakeWorkspaces{states: map[string]workspace.State{}}, changes: &fakeChanges{records: map[int64]change.Record{}},
 		health: &fakeHealth{pending: map[string]bool{}}, notifier: &fakeNotifier{}, clock: &testClock{now: t0},
-		timers: &fakeTimers{}, real: real, cfg: func(*publish.Config) {},
+		timers: &fakeTimers{}, sched: &impltest.Scheduler{}, real: real, cfg: func(*publish.Config) {},
 	}
 	if len(cfg) > 0 {
 		f.cfg = cfg[0]
@@ -373,8 +374,10 @@ func (f *fixture) open(t *testing.T) {
 	f.inbox = inbox.New(st, log, f.clock.Now, ws)
 	f.items = item.New(st, f.inbox, log, ws, f.clock.Now, io.Discard)
 	landing := land.New(land.Config{Hub: f.client})
+	// A daemon started again has no function registered for a resume yet.
+	f.sched.ForgetResumes()
 	cfg := publish.Config{
-		Store: st, Items: f.items, Inbox: f.inbox, Workspaces: f.ws, Changes: f.changes,
+		Store: st, Log: log, Sched: f.sched, Items: f.items, Inbox: f.inbox, Workspaces: f.ws, Changes: f.changes,
 		Sessions: session.NewService(session.Deps{Store: st}), Health: f.health,
 		Land: landing, Hub: f.client, Notifier: f.notifier, Now: f.clock.Now, AfterFunc: f.timers.AfterFunc,
 	}

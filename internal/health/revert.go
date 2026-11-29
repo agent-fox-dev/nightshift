@@ -52,9 +52,11 @@ type Revert struct {
 	Refusal   string `json:"refusal,omitempty"`
 }
 
-// RegisterDecisions declares the decision kind main_red and registers the
-// function the answers to the approvals of the lands of reverting changes
-// are handed to, which the landing requires before it opens one.
+// RegisterDecisions declares the decision kind main_red with the handler
+// of its answer resume, and the function that carries out the answers a
+// pause held at the item's resume, and registers the function the answers
+// to the approvals of the lands of reverting changes are handed to, which
+// the landing requires before it opens one.
 func (s *Service) RegisterDecisions() error {
 	err := s.cfg.Inbox.RegisterKind(inbox.Kind{Name: KindMainRed, Options: []inbox.Option{
 		{Key: OptionResume, Does: "runs the health command once more on the main branch"},
@@ -63,6 +65,10 @@ func (s *Service) RegisterDecisions() error {
 		return err
 	}
 	s.cfg.Land.OnApprovalAnswered(OwnerRevert, s.approvalAnswered)
+	s.cfg.Inbox.OnAnswer(KindMainRed, OptionResume, s.Resume)
+	if s.cfg.Sched != nil {
+		s.cfg.Sched.OnResume(s.resumed)
+	}
 	return nil
 }
 

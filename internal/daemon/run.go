@@ -355,7 +355,7 @@ func (d *Daemon) open() error {
 		st.Close()
 		return fmt.Errorf("health: %w", err)
 	}
-	if err := d.wirePublishing(st); err != nil {
+	if err := d.wirePublishing(st, log); err != nil {
 		st.Close()
 		return fmt.Errorf("publishing: %w", err)
 	}
@@ -461,12 +461,13 @@ func (d *Daemon) wireLanding(st *store.Store) error {
 func (d *Daemon) wireHealth(st *store.Store, log *event.Log) error {
 	d.health = health.New(health.Config{
 		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Changes: d.changes,
-		Plans: d.plans, Impl: d.impl, Land: d.land, Hub: d.hub, Notifier: d.notifier, Wake: d.sched.Wake, Now: d.clock(),
+		Plans: d.plans, Impl: d.impl, Land: d.land, Hub: d.hub, Notifier: d.notifier, Sched: d.sched, Wake: d.sched.Wake, Now: d.clock(),
 	})
-	// The decision main_red, and the function the landing hands the answers
-	// to the approvals of reverting changes to, are there with or without
-	// the step: the landing opens no approval for an owner without one, and
-	// an answer a stopped daemon left is carried out at every start.
+	// The decision main_red with the handler of resume, and the function
+	// the landing hands the answers to the approvals of reverting changes
+	// to, are there with or without the step: the landing opens no approval
+	// for an owner without one, and an answer a stopped daemon left is
+	// carried out at every start.
 	if err := d.health.RegisterDecisions(); err != nil {
 		return err
 	}
@@ -481,15 +482,17 @@ func (d *Daemon) wireHealth(st *store.Store, log *event.Log) error {
 
 // wirePublishing builds the service that pushes a workspace's default
 // branch to origin once what landed on it is verified, over the services
-// that verify and land an item, and registers its decision, the function
-// the landing hands the result of every sync to, and its step.
-func (d *Daemon) wirePublishing(st *store.Store) error {
+// that verify and land an item, and registers its decision with its
+// handler, the function the landing hands the result of every sync to, and
+// its step.
+func (d *Daemon) wirePublishing(st *store.Store, log *event.Log) error {
 	d.publish = publish.New(publish.Config{
-		Store: st, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Changes: d.changes, Sessions: d.sessions,
-		Health: d.health, Land: d.land, Hub: d.hub, Notifier: d.notifier, Now: d.clock(),
+		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Changes: d.changes, Sessions: d.sessions,
+		Health: d.health, Land: d.land, Hub: d.hub, Notifier: d.notifier, Sched: d.sched, Now: d.clock(),
 	})
-	// The decision origin is there with or without the step: the inbox
-	// serves one a stopped daemon left.
+	// The decision origin with the handler of retry is there with or
+	// without the step: the inbox serves and carries out one a stopped
+	// daemon left.
 	if err := d.publish.RegisterDecisions(); err != nil {
 		return err
 	}

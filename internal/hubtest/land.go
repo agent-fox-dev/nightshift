@@ -433,7 +433,7 @@ func (h *Hub) settle(slug string, number int64, a Attempt) Attempt {
 		c.State, c.LandedSHA, c.LandID = "landed", a.LandedSHA, a.ID
 		// A reverting change is built on the head of the default branch,
 		// and its land is what takes the reverted commit back there.
-		if c.Reverts != 0 {
+		if ws := h.workspaces[slug]; c.Reverts != 0 || ws != nil && ws.LandsOnDefault {
 			h.advanceDefault(slug, a.LandedSHA)
 		}
 	}

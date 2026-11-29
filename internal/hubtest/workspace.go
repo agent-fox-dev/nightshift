@@ -56,6 +56,11 @@ type Workspace struct {
 	Branches []SyncBranch
 	// SyncError, when set, is the error every sync answers.
 	SyncError *ErrorAnswer
+	// LandsOnDefault makes every land of a change of the workspace move
+	// its default branch to the commit it landed as, when the branch is an
+	// ancestor of it, as Parley's land does; without it only the land of a
+	// reverting change moves it.
+	LandsOnDefault bool
 }
 
 // SyncBranch is one branch of a sync's answer.

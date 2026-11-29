@@ -68,6 +68,15 @@ func init() {
 			incident INTEGER NOT NULL DEFAULT 0,
 			since TEXT NOT NULL
 		)`,
+		// Per answered main_red decision: its item, 0 for one on the
+		// workspace's thread, and whether its answer was carried out; a
+		// row not carried out is the answer of a paused item, kept for its
+		// resume.
+		`CREATE TABLE health_answers (
+			decision INTEGER PRIMARY KEY,
+			item INTEGER NOT NULL DEFAULT 0,
+			carried INTEGER NOT NULL DEFAULT 0
+		)`,
 	)
 }
 
@@ -137,6 +146,13 @@ type Notifier interface {
 	Notify(e notify.Event)
 }
 
+// Scheduler says whether an item is paused, and calls the functions
+// registered with OnResume with an item a resume lets go.
+type Scheduler interface {
+	Paused(n int64) bool
+	OnResume(fn func(ctx context.Context, it item.Item) error)
+}
+
 // Config is what a Service is built from.
 type Config struct {
 	Store      *store.Store
@@ -150,6 +166,9 @@ type Config struct {
 	Land       Land
 	Hub        Hub
 	Notifier   Notifier
+	// Sched holds the answers of a paused item until its resume; nil for
+	// a scheduler that pauses nothing.
+	Sched Scheduler
 	// Wake has the scheduler call the steps again soon, after an answer
 	// the steps wait for; nil for none.
 	Wake func()
@@ -199,10 +218,13 @@ type Incident struct {
 }
 
 // Run is one run of the health command for an incident: the commit it
-// ran on, its result ("passed", "exited <N>" or "timed out") and, for a
-// run that failed, the last lines of its output.
+// ran on, its result ("passed", "exited <N>" or "timed out"), for a run
+// that failed the last lines of its output, and whether it ran for the
+// answer resume of a main_red decision, after every refusal the incident
+// records.
 type Run struct {
-	Commit string   `json:"commit"`
-	Result string   `json:"result"`
-	Output []string `json:"output,omitempty"`
+	Commit   string   `json:"commit"`
+	Result   string   `json:"result"`
+	Output   []string `json:"output,omitempty"`
+	Answered bool     `json:"answered,omitempty"`
 }

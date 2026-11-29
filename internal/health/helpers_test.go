@@ -17,6 +17,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/land"
@@ -415,7 +416,7 @@ func (n *fakeNotifier) told() []notify.Event {
 // real item service and inbox, the hub client against a fake hub that
 // holds the workspace demo, stored green, and stand-ins for the workspace
 // service, the change service, the plan, implementation and landing
-// services and the notifier.
+// services, the scheduler's pauses and the notifier.
 type fixture struct {
 	hub      *hubtest.Hub
 	client   *hub.Client
@@ -428,6 +429,7 @@ type fixture struct {
 	changes  *fakeChanges
 	others   *recorder
 	notifier *fakeNotifier
+	sched    *impltest.Scheduler
 	svc      *health.Service
 }
 
@@ -437,7 +439,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{
 		hub: h, repo: h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"}), path: storetest.Path(t),
 		changes: &fakeChanges{records: map[int64]change.Record{}}, others: &recorder{}, notifier: &fakeNotifier{},
-		ws: &fakeWorkspaces{states: map[string]workspace.State{}},
+		ws: &fakeWorkspaces{states: map[string]workspace.State{}}, sched: &impltest.Scheduler{},
 	}
 	f.open(t)
 	if _, err := f.store.DB().Exec(`INSERT INTO workspaces
@@ -473,9 +475,11 @@ func (f *fixture) open(t *testing.T) {
 	f.others.mu.Lock()
 	f.others.items, f.others.inbox = f.items, f.inbox
 	f.others.mu.Unlock()
+	// A daemon started again has no function registered for a resume yet.
+	f.sched.ForgetResumes()
 	f.svc = health.New(health.Config{
 		Store: f.store, Log: log, Items: f.items, Inbox: f.inbox, Workspaces: f.ws, Changes: f.changes,
-		Plans: f.others, Impl: f.others, Land: f.others, Hub: f.client, Notifier: f.notifier,
+		Plans: f.others, Impl: f.others, Land: f.others, Hub: f.client, Notifier: f.notifier, Sched: f.sched,
 		Now: func() time.Time { return now },
 	})
 	if err := f.svc.RegisterDecisions(); err != nil {

@@ -239,6 +239,67 @@ drift from the package.
   unless `ScriptPush` queued answers or `SetError(RoutePush, …)` scripts
   one for every workspace (`internal/hubtest/push.go`,
   `TestClient_PushesTheDefaultBranchToOrigin`).
+- **An answer to `main_red` or `origin` is recorded carried out in a
+  table of its package** (`health_answers`, `publish_answers`), in the
+  transaction of the last write of its effect: the close of the incident,
+  the store of the new decision's id, or the entries `push` and
+  `workspace_green`. A handler called again for a recorded answer returns
+  nil and changes nothing; one called again after a stop before that write
+  does the effect again, which asks the hub and runs the health command
+  once more, and opens no second decision, since the open one is found by
+  its kind (`internal/health/mainred.go`, `internal/publish/decision.go`,
+  `TestResume_ChangesNothingWhenCalledAgainForAnAnswer`,
+  `TestRetry_ChangesNothingWhenCalledAgainForAnAnswer`).
+- **The answer for a paused item is kept in the same table, not carried
+  out, until the item's resume**: the function each package registers with
+  `Scheduler.OnResume` carries out the kept answers of the item, reading
+  each from the inbox. The scheduler's own keeping of answers serves its
+  own decision kinds only. A decision on the workspace's thread is carried
+  out at once (`TestResume_CarriesOutTheAnswerOfAPausedItemAtItsResume`,
+  `TestRetry_CarriesOutTheAnswerOfAPausedItemAtItsResume`).
+- **`resume` carries out nothing but its record for a decision that is no
+  longer the incident's**: an incident that is closed, out of `main_red`,
+  or whose decision is another one. It removes the repair mark whenever the
+  incident has a repair item, as the revert's end does, and moves on only
+  an item or repair item still `verifying`: through `awaiting_approval` and
+  `plan.Reopen` (or the imported entry), or abandoned for a repair item,
+  where the revert of its own change landed, else to `publishing`
+  (`TestResume_MakesTheWorkspaceGreenWhenTheHeadIsHealthy`).
+- **A run of the health command for `resume` is marked `answered`**, and
+  `commits tried` lists it after the refusals, so that the evidence keeps
+  the order things happened in and ends with the new run; its lines keep
+  the form `<commit>: <result>`, so the new run reads `<head>: exited 4`
+  (`TestResume_AsksAgainWhenTheHeadIsStillUnhealthy`).
+- **`retry` ends the tries of the syncs first** (a pending try stopped,
+  the count at zero), then judges the one sync without them. A sync or a
+  push the hub could not be asked for (no answer, `401`) is the handler's
+  error, which the inbox tries again: it says nothing of origin, as for
+  the step. Every error answer of the push, `non_fast_forward` and the
+  three that the step tries again among them, asks again. The new
+  decision's question is the one its cause asks elsewhere, and for a sync
+  that failed `The sync of <slug> from origin failed: <reason>; retry?`
+  (`TestRetry_AsksAgainWhenOriginIsStillNotInOrder`).
+- **A `fast_forward` whose tip fails the health command on `retry` asks
+  again for origin** with the reason `health command failed on <tip>`,
+  beside the `main_red` decision `VerifyTip` opened; the workspace stays
+  `red`. After a `retry` that succeeds a `red` workspace stays `red`, and
+  only the `push` entry is written: red is the health's to lift.
+- **`publish.Config` takes the event log** (`Log`), for the transaction of
+  the entries and the record, **and both services the scheduler**
+  (`Sched`: `Paused`, `OnResume`, and for publishing `Wake`).
+- **The fake hub lands on the default branch where a workspace asks for
+  it** (`hubtest.Workspace.LandsOnDefault`): its land then moves the branch
+  to the landed commit when it is ahead, as Parley's does, so that a repair
+  lands on top of what broke the branch and a revert finds the landing
+  there. Without it only the land of a reverting change moves the branch,
+  as the tests before it expect (`internal/hubtest/land.go`).
+- **The end-to-end flow of a repair plans its item** through the real
+  planning, as a defect without a plan approval, rather than walking it to
+  `verifying` with `verifyingItem`: `plan.Reopen` needs the package that
+  package 05 kept, which only a plan keeps. The item's land is held
+  (`ScriptLand` with `Hold`) until the daily limit is set to one token, so
+  that every session of the repair starts under it
+  (`TestDaemon_RepairsAMainBranchALandingBrokeOnceAndThenRevertsTheLanding`).
 
 ## Consequences
 
@@ -271,7 +332,7 @@ drift from the package.
   (`internal/health/revert_test.go`);
   `TestVerifyStep_AsksThePersonWhenTheRevertsDoNotHealMain`
   (`internal/health/mainred_test.go`);
-  `TestDaemon_RunsTheHealthCommandOnTheLandedCommitOfAVerifyingItem`
+  `TestDaemon_VerifiesALandedChangeAndPublishesItToOrigin`
   (`internal/daemon/e2e_test.go`), whose item the step of `publishing`
   takes on to `done`;
   `TestPublishStep_PushesTheDefaultBranchAndFinishesTheItem`,
@@ -293,7 +354,21 @@ drift from the package.
   `TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds`
   (`internal/publish/sync_test.go`);
   `TestRecover_FinishesTheIncidentOfATipAStopLeftBeforeItsDecision`
-  (`internal/health/tip_test.go`).
+  (`internal/health/tip_test.go`);
+  `TestResume_MakesTheWorkspaceGreenWhenTheHeadIsHealthy`,
+  `TestResume_AsksAgainWhenTheHeadIsStillUnhealthy`,
+  `TestResume_CarriesOutTheAnswerOfAPausedItemAtItsResume` and
+  `TestResume_ChangesNothingWhenCalledAgainForAnAnswer`
+  (`internal/health/mainred_test.go`);
+  `TestRetry_PublishesOnceOriginIsInOrder`,
+  `TestRetry_AsksAgainWhenOriginIsStillNotInOrder`,
+  `TestRetry_CarriesOutTheAnswerOfAPausedItemAtItsResume` and
+  `TestRetry_ChangesNothingWhenCalledAgainForAnAnswer`
+  (`internal/publish/decision_test.go`);
+  `TestDaemon_RepairsAMainBranchALandingBrokeOnceAndThenRevertsTheLanding`
+  and `TestDaemon_HoldsAWorkspaceWhoseOriginRefusesThePushUntilThePersonRetries`
+  (`internal/daemon/e2e_test.go`), the flows of a repair and a revert and
+  of a refused push and its `retry`.
 - The answer `retry` of an `origin` decision reads the decision's id from
   `publish_workspaces.origin_decision`; the sync's tries are counted in
   `sync_failures` and `sync_next` beside the push's `push_failures` and
