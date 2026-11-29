@@ -38,6 +38,7 @@ exit code. That is how the tests run both programs in-process.
 | `internal/gate` | runs `speca <package> --gate full` in a directory through the `command.Runner` and reads its verdict; the check name `nightshift-gate` |
 | `internal/gate/gatetest` | test helper: a fake `speca` that records its runs and prints what the test gives it |
 | `internal/review` | the review of every gated version: the step of `reviewing`, the reviewer's prompt, the check `nightshift-review`, the decision kind `review_disagreement`; it imports `internal/impl`, never the reverse |
+| `internal/land` | the landing: the step of `landing`, the landing conditions and the markers `workspace red`, `workspace held` and `origin sync`, the sync from origin before a landing, the check `nightshift-release`, the land request and its answers, the hold of a workspace for its policy, the decision kinds `approval`, `conflict` and `policy`; it takes the scheduler, the change service, the implementation and the workspaces as interfaces |
 | `internal/session` | the agent sessions: the start checks `roles` and `sessions`, the helper mode and `UserRunner` that run every command as the session user, `Service` (a session's hub record and token, its clone, `claude -p` or the review, its stream, its bounds, its end reports), recovery at start, the log route and the `sessions` status source |
 | `internal/session/sessiontest` | test helper: the helper re-executed from a test binary, a fake `claude`, a scripted reviewer's provider (`Faux`) |
 | `internal/sched` | the scheduler: the items' steps, the queue of sessions in their start order under the limits, the failures in a row, the decisions `session_failed` and `session_limit`, the daily count, pausing and its routes |
@@ -630,6 +631,83 @@ approval activates the package on the new fork. Each finished step of a restore 
 recorded (`impl_restores`), so one that failed part-way goes on from
 there.
 
+## Landing
+
+`internal/land` takes a `landing` item to `verifying`. It is built in
+`wireLanding` (`internal/daemon/run.go`) after the implementation, over the
+hub client, the item service, the inbox, the workspaces, the scheduler, the
+change service and `*impl.Service`, which it takes as interfaces so that
+its tests stub them. Its markers and its decision kinds are registered at
+every start; its step, its `OnPause` function and its pass (the shutdown
+step `landing`) unless a test starts the daemon with `Env.NoLandSteps`.
+
+**The step** (`(*land.Service).Step`) first carries out the answers kept
+while the item was paused (`CarryOutKept`). An item for which a land
+request was recorded as sent and not answered (the daemon stopped, or the
+item was paused, while the hub answered) has its change read before
+anything else: the hub, not the store, says whether it landed. A land that
+failed is not asked again before the retry interval. Then the conditions
+that need no hub (the pause, the conditions registered with
+`AddCondition`, the workspace's state) are read from the store, so that an
+item that waits in a `red` or `held` workspace costs no request. Then,
+under a lock per workspace held from here to the hub's final answer, the
+step calls `RestoreFork`, reads the change with `include=checks`, and
+evaluates the policy (`policy.Read`, `policy.Missing`) and the sync
+(`hub.Client.Sync`, the result of the answer's `default_branch`, handed to
+the function registered with `OnSyncResult` when there is one). An error
+of the hub while the change or the policy is read, and a sync that does
+not pass, make the item, or the workspace, wait 1 minute. Once every
+condition holds, it reports `nightshift-release` through
+`(*impl.Service).ReportCheck`, records the land as sent, and calls
+`LandChange`. The step lands nothing while an answer to the item's
+`approval` or `conflict` decision is not carried out yet: the scheduler
+holds a step back only for the decisions it opened itself (ADR 09).
+
+**`LandChange`** sends `POST …/changes/{number}/land?wait=30` with the
+worker token and the body `{"expected_version"}`, plus `session_id` when it
+has one, and sends it once more without `session_id` when the hub answers
+`400 unknown_session`. A `202` or a `409 land_in_progress` is followed by
+reading the attempt (`GET …/lands/{id}`) every 2 seconds for at most 10
+minutes. The answer becomes an `Outcome` whose `Kind` is `landed`,
+`pending_approval`, `pending`, `blocked`, `conflict`, `version_mismatch` or
+`failed`. It checks no condition and touches no item, so a later package
+can land a change of its own with it.
+
+**The answers.** `landed` stores the commit and moves the item to
+`verifying`; `version_mismatch` moves it to `implementing`;
+`pending_approval` opens the `approval` decision (`OpenApproval`); a
+`blocked` answer with a blocking rule calls `(*impl.Service).OpenBlocked`;
+a conflict calls `Rework` with the report as one finding of the source
+`conflict` the first time in a row, and opens the `conflict` decision the
+second (ADR 09). Every other answer is a failure: its reason is stored, the
+land is asked again after the retry interval, and the sixth in a row opens
+`session_failed` through `OpenSessionFailed(ctx, item, "land", failures)`.
+The handlers of `approval` and `conflict` are registered through
+`(*impl.Service).OnAnswer`, so a paused item's answers wait for its resume;
+those of `policy`, which is no item's, through the inbox's `OnAnswer`, and
+run at once. A verdict goes to the hub with the approver token alone
+(`hub.Client.Verdict`).
+
+**The release check.** `Pass`, every 5 seconds, and the `OnPause` function,
+at once, report `nightshift-release` `failed` with the condition's name for
+every `landing` item whose release is stored as `passed` and whose change
+has not landed, or as `reporting`. The status is stored per version, so
+it is reported once for as long as the condition does not hold, and
+`passed` again before the next land. A lock per item covers reading the
+stored status, the report and storing its result, for the step, `Pass`,
+the pause function and `Withdraw` alike; the status is stored as
+`reporting` before a report and its result after it, whatever the step's
+context, so the store and the hub cannot hold two statuses for one
+version.
+
+**The policy hold.** A policy that lacks the three checks opens the
+`policy` decision on the workspace's thread before it sets the workspace
+`held` (a workspace held with no decision open would never be looked at
+again), writes the entry `workspace_state` and notifies `workspace_held`.
+A `red` workspace is not set `held`: `red` is the health check's. `adopt`
+and `recheck` settle the state under one lock of the service, apart from
+the landing lock, so a handler never waits for a landing.
+
 ## Workspaces
 
 A registration (`POST /api/v1/workspaces`) is one request that stays open
@@ -712,7 +790,19 @@ the gate's and the review's verdict, the decisions opened for it, whether
 its overlaps were read),
 `impl_checks` (the reports, whether the hub took them and whether what
 follows was done), `impl_overlaps`, `impl_held_answers` and
-`impl_restores`; the review keeps its rows there, through `impl.Service`. Streams are files beside
+`impl_restores`; the review keeps its rows there, through `impl.Service`.
+The landing keeps `land_items` (per item: the version the release check
+was last reported on and its status, a land request sent and not yet
+answered, the landed commit, the failed lands in a row with their reasons
+and the time before the next, the conflicts in a row with the last report
+and its version, the conflict decision whose `retry` was carried out, the
+approved version, the repair mark and the time before which the hub is
+not asked after an error), `land_workspaces` (per workspace: the time
+before which it is not synced again, the `policy` decision opened last)
+`land_approvals` (per `approval` decision: the item, the change, the
+version, the owner and whether its rejection's rework was started) and
+`land_approval_requests` (a request stored before its decision is opened,
+so that a decision a stop left without its row is found from it). Streams are files beside
 the store, under `streams/`. Thread ids, decision ids and item numbers come from
 `AUTOINCREMENT` and are never given twice; removing a workspace deletes its
 items and threads, and the entries and decisions go with their threads.
@@ -771,6 +861,13 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | an answer that waits for a paused item's resume | `(*impl.Service).OnAnswer(kind, option, handler)`; a step of a further state calls `CarryOutKept(ctx, item)` first, for the answers a resume left |
 | the files of an item's last evaluated version outside its plan | `(*impl.Service).OutsidePlan(ctx, item)` |
 | run a package's gate | `gate.Run(ctx, gate.Options{Runner, Dir, Package, Timeout, StateDir})` gives a `gate.Verdict{Passed, Summary, Tail}`; the check names `gate.CheckName` (`nightshift-gate`) and `review.CheckName` (`nightshift-review`) |
-| the hub's changes, files and forks | `(*hub.Client).Change(ctx, slug, number, include...)`, `SetChangeState`, `ReportCheck`, `ChangeDiff`, `File`, `Tree`, `CreateRef`, `Commit`, `SetForkTTL` |
+| the hub's changes, files and forks | `(*hub.Client).Change(ctx, slug, number, include...)` (`hub.IncludeChecks` adds `Checks`; `Landed` once landed), `SetChangeState`, `ReportCheck`, `ChangeDiff`, `Land`, `LandAttempt`, `Verdict` (with the approver token), `File`, `Tree`, `CreateRef`, `Commit`, `SetForkTTL` |
+| land one version of a change, with no condition | `(*land.Service).LandChange(ctx, land.Request{Workspace, Change, Version, SessionID})`, on `Daemon.Land()`: a `land.Outcome` (`Kind`, `LandedSHA`, `Requirements`, `Conflict`, `Reason`); an error only when the hub could not be asked |
+| let an item land in a `red` workspace | `(*land.Service).SetRepair(ctx, item, on)` (`item.ErrNotFound` for an unknown item) |
+| act on the sync before a landing | `(*land.Service).OnSyncResult(func(ctx, land.SyncResult) error)`: called with every sync's default branch (`Workspace`, `Branch`, `Result`, `LocalSHA`, `OriginSHA`, `Err`), the landing goes on only when it returns nil; `SyncOrigin(ctx, slug)` syncs without calling it |
+| what an item in `landing` waits for | `(*land.Service).Conditions(ctx, item)` (it may hold the workspace and sync), `Waiting(item)` (the store alone), `Landing(ctx, item)` (the `land.Record`) |
+| a further landing condition | `(*land.Service).AddCondition(name, func(ctx, item) bool)`, evaluated after the pause in the order registered |
+| withdraw the release check | `(*land.Service).Withdraw(ctx, item, summary)`: reports `nightshift-release` `failed` once no land of the item is being answered; `land.ErrLanded` for a change that landed |
+| ask the person to approve a change of another package | `(*land.Service).OpenApproval(ctx, land.ApprovalRequest{Item, Workspace, Change, Version, Requirements, Owner})` and `OnApprovalAnswered(owner, func(ctx, land.Approval) error)`, called after the verdict is recorded |
 | run a command as the session user | `Daemon.Runner()`: from this package on it runs every command through the helper |
 | tell the person | `(*notify.Notifier).Notify(notify.Event{…})`, on `Daemon.Notifier()`; it returns at once |

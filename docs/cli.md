@@ -363,6 +363,18 @@ source: issue #7 https://…
 thread: /api/v1/threads/31
 ```
 
+An item in `landing` that waits for a landing condition carries its name
+as a marker on the `state:` line, in `item show` as in `item list`:
+`workspace red` (the workspace's main branch is broken), `workspace held`
+(its policy lost nightshift's checks, or another package holds it) or
+`origin sync` (a sync from origin did not pass in the last minute; the
+next is tried after it); a paused one
+carries `paused`.
+
+```
+state: landing since 2026-11-28T10:00:00Z [workspace red]
+```
+
 `waiting on: nothing` when the item waits on no decision. A line `waits for:
 <reason>` follows it while the item's next session is held back, with the
 item's `waits_for` (`waits for: package 03 on main`, `waits for: the daily

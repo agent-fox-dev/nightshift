@@ -2,6 +2,7 @@ package impltest
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -35,8 +36,13 @@ type Scheduler struct {
 	opened   []Failure
 	open     func(ctx context.Context, n int64, step string, failures []sched.Failure) (inbox.Decision, error)
 	held     map[int64]bool
-	resumes  []func(ctx context.Context, it item.Item) error
-	asking   func(n int64)
+	// workspaces are the workspaces paused, and workspaceOf names an
+	// item's workspace for them.
+	workspaces  map[string]bool
+	workspaceOf func(n int64) string
+	resumes     []func(ctx context.Context, it item.Item) error
+	pauses      []func(ctx context.Context, it item.Item) error
+	asking      func(n int64)
 }
 
 // Failure is a failure of an item's step a service gave the scheduler:
@@ -80,15 +86,32 @@ func (s *Scheduler) OpenWith(open func(ctx context.Context, n int64, step string
 	s.open = open
 }
 
-// Paused is whether the item n is held.
+// Paused is whether the item n is held, by itself or by its workspace.
 func (s *Scheduler) Paused(n int64) bool {
 	s.mu.Lock()
 	held, asking := s.held[n], s.asking
+	workspaces, workspaceOf := maps.Clone(s.workspaces), s.workspaceOf
 	s.mu.Unlock()
+	if !held && len(workspaces) > 0 {
+		held = workspaces[workspaceOf(n)]
+	}
 	if asking != nil {
 		asking(n)
 	}
 	return held
+}
+
+// PauseWorkspace holds every item of the workspace slug, as the
+// scheduler's pause of a workspace does; workspaceOf names an item's
+// workspace, and must not ask whether an item is paused.
+func (s *Scheduler) PauseWorkspace(slug string, workspaceOf func(n int64) string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.workspaces == nil {
+		s.workspaces = map[string]bool{}
+	}
+	s.workspaces[slug] = true
+	s.workspaceOf = workspaceOf
 }
 
 // OnPaused has fn told of each question whether an item is paused, once
@@ -104,6 +127,13 @@ func (s *Scheduler) OnResume(fn func(ctx context.Context, it item.Item) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.resumes = append(s.resumes, fn)
+}
+
+// OnPause keeps fn to be called at a pause.
+func (s *Scheduler) OnPause(fn func(ctx context.Context, it item.Item) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pauses = append(s.pauses, fn)
 }
 
 // ForgetResumes drops what was to be called at a resume, as a daemon that
@@ -122,6 +152,21 @@ func (s *Scheduler) Pause(n int64) {
 		s.held = map[int64]bool{}
 	}
 	s.held[n] = true
+}
+
+// Suspend holds the item it and calls what was registered for a pause,
+// as the scheduler does once the item's step has ended.
+func (s *Scheduler) Suspend(ctx context.Context, it item.Item) error {
+	s.Pause(it.Number)
+	s.mu.Lock()
+	fns := slices.Clone(s.pauses)
+	s.mu.Unlock()
+	for _, fn := range fns {
+		if err := fn(ctx, it); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Let lets the item n go and calls nothing, as a daemon does that stops

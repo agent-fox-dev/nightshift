@@ -162,6 +162,9 @@ func (h *Hub) getPolicy(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, http.StatusForbidden, "insufficient_scope", "the token lacks changes:read")
 		return
 	}
+	if h.scripted(w, r, RoutePolicy) {
+		return
+	}
 	slug := r.PathValue("slug")
 	h.mu.Lock()
 	st := h.policyOf(slug)
@@ -381,6 +384,10 @@ func cloneRequirement(req Requirement) Requirement {
 // workspace's policy a list of paths would select; SetError scripts it.
 const RouteEvaluatePolicy = "POST /api/v1/workspaces/{slug}/policy/evaluate"
 
+// RoutePolicy is the read of a workspace's policy, which SetError scripts
+// too.
+const RoutePolicy = "GET /api/v1/workspaces/{slug}/policy"
+
 // maxEvaluatedPaths is the most paths one evaluation takes.
 const maxEvaluatedPaths = 2000
 
@@ -460,11 +467,13 @@ func (h *Hub) evaluatePolicy(w http.ResponseWriter, r *http.Request) {
 }
 
 // selected is one requirement a policy selects, with the paths it holds
-// for and the checks its rule requires.
+// for, the checks its rule requires and whether they count only on the
+// version itself.
 type selected struct {
 	Evaluated
 	paths  []string
 	checks []string
+	fresh  bool
 }
 
 // selectRequirements is the requirements policy selects for paths: one for
@@ -489,12 +498,14 @@ func selectRequirements(policy Policy, scripted []Evaluated, paths []string) []s
 			}
 		}
 		if len(held) > 0 {
-			reqs = append(reqs, selected{Evaluated{Rule: rule.Name, Approvals: rule.Require.Approvals, Block: rule.Require.Block}, held, rule.Require.Checks})
+			reqs = append(reqs, selected{Evaluated{Rule: rule.Name, Approvals: rule.Require.Approvals, Block: rule.Require.Block}, held,
+				rule.Require.Checks, rule.Require.FreshChecks})
 		}
 	}
 	// The default holds for the paths no rule selects.
 	if len(rest) > 0 {
-		reqs = append(reqs, selected{Evaluated{Rule: "default", Approvals: policy.Default.Approvals, Block: policy.Default.Block}, rest, policy.Default.Checks})
+		reqs = append(reqs, selected{Evaluated{Rule: "default", Approvals: policy.Default.Approvals, Block: policy.Default.Block}, rest,
+			policy.Default.Checks, policy.Default.FreshChecks})
 	}
 	return reqs
 }

@@ -142,8 +142,11 @@ ends; one the hub could not revoke is named in the error and expires after
 When `[notify] command` is set, the daemon runs it with `sh -c`, as the
 daemon's user, each time a decision opens (`decision_opened`), a decision's
 24-hour reminder is written (`decision_reminder`), and the hub has been
-unreachable for 15 minutes (`hub_unreachable`, once per outage); later
-packages add `workspace_red`, `workspace_held` and `brief`.
+unreachable for 15 minutes (`hub_unreachable`, once per outage), and a
+workspace is held because its landing policy no longer requires
+nightshift's checks (`workspace_held`, with the workspace and its thread,
+once while its `policy` decision is open); later packages add
+`workspace_red` and `brief`.
 
 ```toml
 [notify]

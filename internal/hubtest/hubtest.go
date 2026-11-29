@@ -9,7 +9,10 @@
 // credential and push options, creates task forks whose repositories start
 // as a copy of their parent's, answers a branch's ref, opens changes and
 // abandons them, numbers a change's versions as its source branch moves and
-// answers the change with what its policy asks of it, sets a change open
+// answers the change with what its policy asks of it and the check
+// results that apply to its current version, records the verdicts of
+// approvals, lands a change whose version satisfies its policy, or
+// answers a land as a test scripts it, and answers a land attempt, sets a change open
 // or back to a draft, answers the files and directories of a repository
 // at a revision,
 // holds each workspace's landing policy behind GET and PUT
@@ -92,6 +95,8 @@ type Request struct {
 	// Body is the body of a request under /api/v1 as it was sent; empty for
 	// any other request.
 	Body string
+	// Query is the request's query as sent, without the "?".
+	Query string
 }
 
 // Hub is a running fake hub.
@@ -113,6 +118,7 @@ type Hub struct {
 	workspaces map[string]*Workspace       // by slug
 	issues     map[string]map[int64]*Issue // by workspace slug and number
 	sess       sessionState
+	lands      landState
 	pushes     []Push
 	changes    map[string][]*Change // by the workspace they land in, by number
 	// details holds, for each change, what the change object carries
@@ -206,6 +212,9 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteSetChange, h.setChange)
 	mux.HandleFunc(RouteReportCheck, h.reportCheck)
 	mux.HandleFunc(RouteChangeDiff, h.getChangeDiff)
+	mux.HandleFunc(RouteLand, h.land)
+	mux.HandleFunc(RouteLandAttempt, h.getLandAttempt)
+	mux.HandleFunc(RouteApprovals, h.approve)
 	mux.HandleFunc(RouteFile, h.getFile)
 	mux.HandleFunc(RouteTree, h.getTree)
 	mux.HandleFunc(RouteCreateRef, h.createRef)
@@ -214,7 +223,7 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc("/git/", h.gitEndpoint)
 	mux.HandleFunc("GET /api/v1/workspaces/{slug}", h.getWorkspace)
 	mux.HandleFunc("POST /api/v1/workspaces/{slug}/sync", h.syncWorkspace)
-	mux.HandleFunc("GET /api/v1/workspaces/{slug}/policy", h.getPolicy)
+	mux.HandleFunc(RoutePolicy, h.getPolicy)
 	mux.HandleFunc("PUT /api/v1/workspaces/{slug}/policy", h.putPolicy)
 	mux.HandleFunc(RouteEvaluatePolicy, h.evaluatePolicy)
 	mux.HandleFunc("GET /api/v1/workspaces/{slug}/issues/{number}", h.getIssue)
@@ -372,7 +381,7 @@ func (h *Hub) logged(next http.Handler) http.Handler {
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		h.mu.Lock()
-		h.requests = append(h.requests, Request{Method: r.Method, Path: r.URL.Path, Bearer: bearer, Basic: basic, Body: string(body)})
+		h.requests = append(h.requests, Request{Method: r.Method, Path: r.URL.Path, Bearer: bearer, Basic: basic, Body: string(body), Query: r.URL.RawQuery})
 		idx := len(h.requests) - 1
 		h.mu.Unlock()
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), entryKey{}, idx)))

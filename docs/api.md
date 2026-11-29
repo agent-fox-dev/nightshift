@@ -363,7 +363,10 @@ The item object:
   session`, `the answer to decision <id>`, `the carrying out of decision
   <id>`, or the first line of the error of a start guard that failed.
 - `markers`: names other packages report for the item (`paused`, `taken
-  over`).
+  over`). An item in `landing` that is not paused carries at most one of
+  `workspace red`, `workspace held` and `origin sync`: the first landing
+  condition that does not hold for it, read from the store alone (see
+  *The landing* below).
 
 An item is in one of eleven states, and moves only along these transitions:
 
@@ -738,6 +741,167 @@ implementing: rework: <n> findings (<sources>)` and `<state> ->
 implementing: fork restored`. An open item an implementer's result lists
 becomes a new item of kind `defect` in `new`, linked to the item
 (`linked_item`), which stays `new` until `POST /api/v1/items/{number}/plan`.
+
+### The landing
+
+An item is `landing` once `nightshift-gate` and `nightshift-review` passed
+on the current version of its change. nightshift lands it while these
+conditions hold, evaluated in this order at each step of the item, the
+evaluation stopping at the first that does not:
+
+| Condition | Holds when | Marker |
+|---|---|---|
+| `paused` | neither the item nor its workspace is paused | `paused` (the scheduler's) |
+| a condition another package registers | its function says so | its name |
+| `workspace red`, `workspace held` | the workspace is `green`; `red` too for an item marked as a repair | `workspace red`, `workspace held` |
+| `the hub` | the hub can be used with the worker token, and no read of the item's change or of the policy failed in the last minute | none |
+| `workspace held` | the workspace's policy requires nightshift's three checks with `fresh_checks` in `default` and in every rule that does not block | `workspace held` |
+| `origin sync` | a sync of the workspace from origin leaves its default branch `up_to_date`, `ahead` or `fast_forward`, and no sync of the workspace failed to pass in the last minute | `origin sync` |
+
+The first three are read from the store and cost no request to the hub.
+One item of a workspace at a time is between its sync and the hub's
+answer to its land. A version on which `nightshift-gate` or
+`nightshift-review` has no `passed` result reported on that version itself
+is not landed: the item moves to `implementing` (`version <v> is not gated
+and reviewed`), where it is gated and reviewed again. A change the hub
+reports as `landed` moves the item to `verifying` with no land request.
+
+When every condition holds, nightshift reports the check
+`nightshift-release` as `passed` on the version with the summary
+`conditions hold`, unless it reported that already for the version, and
+asks the hub to land exactly that version (`expected_version`, and the
+change's `session_id` when it has one; never `override` or `stack`). The
+hub's answer decides what follows:
+
+| Answer | What follows |
+|---|---|
+| landed | the item is `verifying` (`landing -> verifying: landed as <sha>`) |
+| pending on an approval | a decision of the kind `approval`; the item stays `landing` |
+| blocked by a rule | the decision of the kind `blocked` of the implementation |
+| conflict | the first in a row goes back to the implementer; the second opens a decision of the kind `conflict` |
+| the version is no longer current | the item is `implementing`, and the new version is gated and reviewed |
+| anything else | the land is asked again 1 minute later, after the conditions; after the sixth failure in a row a `session_failed` decision of the step `land` carries each failure's reason |
+
+While the release check is `passed` on a version that has not landed, a
+condition that stops holding (`paused`, `workspace red`, `workspace held`,
+or a registered condition's name) reports it `failed` with that name as the
+summary, within 5 seconds, and at once for a pause; so a land asked by
+other means than nightshift is refused by the policy. It is reported
+`passed` again before the next land request.
+
+A workspace whose policy lacks the three checks gets a decision of the
+kind `policy` in its thread, and the notification command is run with the
+event `workspace_held`, the workspace and the thread's path. A `green`
+workspace is set `held` and its thread gets the entry `workspace_state`; a
+`red` one stays `red`, with no entry. While that decision is open no second
+one is opened and nobody is notified again.
+
+### The kind `approval`
+
+A land the hub answers as pending on an approval, for a version the person
+has not approved already, opens a decision of the kind `approval` on the
+item's thread, with the question `Approve version <v> of change
+<slug>#<number>, which touches paths of rule <rules>?` (several rules are
+joined with `, `) and `the landing of item <N>` as what it blocks. Its
+options, in this order:
+
+| Option | `does` | Comment |
+|---|---|---|
+| `approve` | `record your approval on the hub and land the change` | |
+| `reject` | `record your rejection and send the change back with your comment` | required |
+| `abandon` | `end the item without landing` | |
+
+`approve` is recommended. Its evidence: one entry `change <slug>#<number>`
+with the change's `url`, then one entry `rule <name>` for each requirement
+that lacks an approval, its `text` the files that selected it, one to a
+line.
+
+`approve` records the verdict `approve` on the hub, on the version the
+decision was opened for, with the approver token, and the item's next step
+lands the change. `reject` records the verdict `reject` with the comment,
+with the approver token, and starts the implementer with the comment as a
+finding it must fix. `abandon` abandons the item with the reason
+`abandoned at the approval decision`. An answer while the approver token
+cannot be used, or that the hub refuses, is carried out again 30 seconds
+later. When the item's fork expired while the decision waited, nothing is
+recorded on the hub, since the change the person was shown is gone;
+`reject` still sends the comment to the implementer. The answer to the
+decision of a paused item is carried out when it is resumed, in the order
+of the answers.
+
+Another package can open an `approval` decision for a change of its own
+(`OpenApproval` with an owner, such as a reverting change). For such a
+decision `approve` and `reject` record the verdict on that change and
+version with the approver token, and every answer, `abandon` included, is
+then handed to that package; nightshift lands nothing, starts no rework and
+abandons no item for it.
+
+### The kind `conflict`
+
+A land the hub answers with a conflict sends the hub's conflict report
+back to the implementer as one finding it must fix: the target head, the
+first commit that did not apply, one line `<path> (<kind>)` per conflicted
+file and one line `#<number> <title>` per landed change that touched them.
+The second conflict in a row of an item (counted since the item was created
+or its last `retry`; answers that replayed nothing do not break the row)
+starts no rework and opens a decision of the kind `conflict` on the item's
+thread, with the question `Change <slug>#<number> conflicted with the main
+branch twice in a row. Try once more?` and `the landing of item <N>` as
+what it blocks. Its options, in this order, none requiring a comment:
+
+| Option | `does` |
+|---|---|
+| `retry` | `start the implementer on the conflict once more` |
+| `abandon` | `end the item without landing` |
+
+`retry` is recommended. Its evidence: one entry `conflict of version <v>`
+with the report as its `text`. `retry` counts the conflicts from zero and
+sends the report to the implementer; `abandon` abandons the item with the
+reason `abandoned at the conflict decision`. As for `approval`, the answer
+to the decision of a paused item is carried out at its resume.
+
+### The kind `policy`
+
+The decision of a workspace held by its policy is on the workspace's
+thread and belongs to no item. Its question is `The policy of <slug> does
+not require nightshift's checks in: <names>. Adopt them?` (`default` first,
+then each rule that does not block, joined with `, `), and it blocks `every
+landing in <slug>`. Its options, in this order, none requiring a comment:
+
+| Option | `does` |
+|---|---|
+| `adopt` | `add nightshift's three checks and fresh_checks to the rules that lack them` |
+| `recheck` | `read the policy again; choose it after you changed the policy yourself` |
+
+`adopt` is recommended. Its evidence: one entry per requirement that lacks
+the checks, labelled with its name, its `text` `checks: <names, or none>;
+fresh_checks: <true or false>`.
+
+`adopt` reads the policy and writes it with the checks added, with
+`If-Match` set to the revision it read; `recheck` reads it again and writes
+nothing. Either way, a policy that then requires the checks makes a `held`
+workspace `green` (a `red` one stays `red`), and one that still lacks them
+keeps it `held` and opens a new `policy` decision with the requirements it
+lacks now, without a notification. A write the hub refuses with `412`
+(the policy changed since it was read), or a hub that cannot be used, is
+carried out again 30 seconds later. The answer is carried out at once,
+also in a paused workspace.
+
+### Entries of the landing
+
+None of these marks the thread unread:
+
+| Kind | Thread | Text | When |
+|---|---|---|---|
+| `check` | the item's | `nightshift-release <status> on version <v>: <summary>` | the hub took a report of the release check, as for the other checks |
+| `land` | the item's | `land of version <v>: landed as <sha>` | the hub landed the version |
+| `land` | the item's | `land of version <v>: the version is no longer current` | the version read is not gated and reviewed, or the hub answered `version_mismatch` |
+| `land` | the item's | `land of version <v>: waits for an approval under rule <rules>` | a land pending on an approval |
+| `land` | the item's | `land of version <v>: blocked by rule <rules>` | a land blocked by a rule |
+| `land` | the item's | `land of version <v>: conflict in <n> files` | a land answered with a conflict |
+| `land` | the item's | `land of version <v> failed: <reason>` | any other answer: `<error_type>: <the attempt's error or the hub's message>`, `policy_blocked: check <name> is <status> under rule <rule>`, `policy_blocked: <counted> of <required> approvals count under rule <rule>`, `policy_blocked: blocked: <the landing's reason>`, or `land attempt <id> is still running` after 10 minutes |
+| `workspace_state` | the workspace's | `green -> held: policy does not require nightshift's checks in: <names>` | the policy hold |
+| `workspace_state` | the workspace's | `held -> green: policy adopted at revision <N>`, or `held -> green: policy requires nightshift's checks` | the answer to a `policy` decision released the workspace |
 
 ### `GET /api/v1/decisions`
 

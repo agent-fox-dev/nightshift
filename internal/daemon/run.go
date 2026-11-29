@@ -28,6 +28,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/review"
@@ -104,6 +105,10 @@ type Env struct {
 	// something else moves it, so that a test walks its items through
 	// their states by hand, with steps of its own.
 	NoImplSteps bool
+	// NoLandSteps starts the daemon without the step that lands an item:
+	// an item in landing stays there until something else moves it, so
+	// that a test that walks an item up to landing finds it there.
+	NoLandSteps bool
 
 	// Stdin is what the session helper reads its command from; nil means
 	// the process's standard input.
@@ -192,6 +197,7 @@ func Run(args []string, env Env) int {
 	d.startHubWatch()
 	d.startImplementation()
 	d.startForkPass()
+	d.startLandPass()
 	d.stopSessionsAtShutdown()
 	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
@@ -332,6 +338,10 @@ func (d *Daemon) open() error {
 		st.Close()
 		return fmt.Errorf("implementation: %w", err)
 	}
+	if err := d.wireLanding(st); err != nil {
+		st.Close()
+		return fmt.Errorf("landing: %w", err)
+	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -406,6 +416,27 @@ func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) error {
 	return nil
 }
 
+// wireLanding builds the service that lands an item's reviewed change,
+// over the services that implement and review it, registers the markers
+// that name what an item in landing waits for, its decisions and its
+// step.
+func (d *Daemon) wireLanding(st *store.Store) error {
+	d.land = land.New(land.Config{
+		Hub: d.hub, Store: st, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Sessions: d.sched,
+		Changes: d.changes, Impl: d.impl, Notifier: d.notifier, Now: d.clock(), Logger: d.stderr,
+	})
+	d.land.RegisterMarkers()
+	// The decisions and their handlers are there with or without the
+	// step: an answer a stopped daemon left is carried out at every start.
+	if err := d.land.RegisterDecisions(); err != nil {
+		return err
+	}
+	if !d.env.NoLandSteps {
+		d.land.RegisterSteps()
+	}
+	return nil
+}
+
 // startImplementation runs the reader of the event log through which the
 // implementation learns that an item's implementer started, until the
 // shutdown step "implementation" stops it, before the store closes. It
@@ -426,6 +457,18 @@ func (d *Daemon) startForkPass() {
 		defer ticker.Stop()
 		d.impl.KeepForks(ctx, ticker.C)
 	})
+}
+
+// startLandPass evaluates the conditions of the items whose release
+// check passed at once and then every pass interval, so that the check is
+// withdrawn on the hub when one stops holding, until the shutdown step
+// "landing" stops it. A daemon that lands no item by itself releases
+// none either.
+func (d *Daemon) startLandPass() {
+	if d.env.NoLandSteps {
+		return
+	}
+	d.runUntilShutdown("landing", d.land.Run)
 }
 
 // startInbox runs the inbox's loop: at once the answers a stopped daemon
@@ -586,6 +629,7 @@ type Daemon struct {
 	plans      *plan.Service
 	impl       *impl.Service
 	review     *review.Service
+	land       *land.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
@@ -649,6 +693,11 @@ func (d *Daemon) Impl() *impl.Service { return d.impl }
 // Review reviews every gated version of an item's change and takes a
 // disagreement to the person.
 func (d *Daemon) Review() *review.Service { return d.review }
+
+// Land lands the items whose change was reviewed, under the hub's
+// landing policy; the packages built after it add their conditions and
+// land changes of their own through it.
+func (d *Daemon) Land() *land.Service { return d.land }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

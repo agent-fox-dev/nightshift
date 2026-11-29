@@ -1,7 +1,10 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +23,7 @@ const (
 const (
 	IncludeVersions = "versions"
 	IncludeOverlaps = "overlaps"
+	IncludeChecks   = "checks"
 )
 
 // Landing is the hub's evaluation of a change's current version against
@@ -48,6 +52,24 @@ type Overlap struct {
 	Paths          []string `json:"paths"`
 	PathsTruncated bool     `json:"paths_truncated"`
 	Count          int      `json:"count"`
+}
+
+// ChangeCheck is a check result that applies to a change's current
+// version: the one reported on that version, else the newest reported on
+// an earlier one, which Version names.
+type ChangeCheck struct {
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+	// Status is pending, passed or failed.
+	Status  string `json:"status"`
+	Summary string `json:"summary"`
+}
+
+// Landed is how a change that landed did.
+type Landed struct {
+	SHA    string `json:"sha"`
+	At     string `json:"at"`
+	LandID string `json:"land_id"`
 }
 
 // changePath is the path of the change number of the workspace slug.
@@ -139,4 +161,172 @@ func (c *Client) ChangeDiff(ctx context.Context, slug string, number int64, vers
 		data, truncated = data[:maxDiff], true
 	}
 	return string(data), truncated, nil
+}
+
+// LandBody is the body of a land request: the version to land and the
+// agent session it comes from, left out when empty. It has no member for
+// the hub's override or stack, so that no land nightshift asks for can
+// carry either: nightshift never lands over the policy, nor a stack.
+type LandBody struct {
+	ExpectedVersion int    `json:"expected_version"`
+	SessionID       string `json:"session_id,omitempty"`
+}
+
+// The statuses of a land attempt.
+const (
+	AttemptRunning  = "running"
+	AttemptLanded   = "landed"
+	AttemptConflict = "conflict"
+	AttemptBlocked  = "blocked"
+	AttemptFailed   = "failed"
+)
+
+// LandAttempt is the part of Parley's land attempt nightshift reads.
+type LandAttempt struct {
+	ID string `json:"id"`
+	// Status is running, landed, conflict, blocked or failed.
+	Status    string `json:"status"`
+	LandedSHA string `json:"landed_sha"`
+	// Noop says that the change's commits were on the target already.
+	Noop     bool            `json:"noop"`
+	Conflict *ConflictReport `json:"conflict"`
+	Blocked  *LandBlocked    `json:"blocked"`
+	// Error is why a failed attempt failed: contention, timeout,
+	// origin_rejected or internal.
+	Error     string `json:"error"`
+	SessionID string `json:"session_id"`
+}
+
+// LandBlocked is what kept a land attempt from landing under the policy.
+type LandBlocked struct {
+	Change int64 `json:"change"`
+	// Status is pending, while a requirement is not met yet, or blocked.
+	Status       string        `json:"status"`
+	Requirements []Requirement `json:"requirements"`
+}
+
+// ConflictReport is the hub's account of a commit of a change that did
+// not apply on the target's head.
+type ConflictReport struct {
+	TargetSHA string `json:"target_sha"`
+	HeadSHA   string `json:"head_sha"`
+	BaseSHA   string `json:"base_sha"`
+	// CommitSHA is the first commit that did not apply.
+	CommitSHA     string         `json:"commit_sha"`
+	Files         []ConflictFile `json:"files"`
+	LandedChanges []LandedChange `json:"landed_changes"`
+	Change        *int64         `json:"change"`
+}
+
+// ConflictFile is one file of a conflict, with the landed changes that
+// touched it.
+type ConflictFile struct {
+	Path string `json:"path"`
+	// Kind is content, add_add, modify_delete, delete_modify, rename,
+	// mode, binary or submodule.
+	Kind     string  `json:"kind"`
+	LandedBy []int64 `json:"landed_by"`
+}
+
+// LandedChange is a change that landed on the target since the
+// conflicting change left it.
+type LandedChange struct {
+	Number    int64  `json:"number"`
+	Title     string `json:"title"`
+	LandedSHA string `json:"landed_sha"`
+	SessionID string `json:"session_id"`
+}
+
+// LandAnswer is the hub's answer to a land request: its status, the
+// attempt, from the body or from the error's details, and for a refusal
+// the error's name and message.
+type LandAnswer struct {
+	Status    int
+	Attempt   LandAttempt
+	ErrorType string
+	Message   string
+}
+
+// Land asks the hub, with the worker credential, to land the change
+// number of the workspace slug as body says, waiting at most wait seconds
+// for the attempt to end. Every answer of the hub, a refusal included, is
+// a LandAnswer; the error is for a request the hub did not answer.
+func (c *Client) Land(ctx context.Context, slug string, number int64, body LandBody, wait int) (LandAnswer, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return LandAnswer{}, err
+	}
+	path := changePath(slug, number) + "/land?wait=" + strconv.Itoa(wait)
+	req, err := c.NewRequest(ctx, http.MethodPost, path, bytes.NewReader(data))
+	if err != nil {
+		return LandAnswer{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(ctx, Worker, req)
+	var he *Error
+	switch {
+	case errors.As(err, &he):
+		answer := LandAnswer{Status: he.Status, ErrorType: he.ErrorType, Message: he.Message}
+		if answer.ErrorType == "" {
+			answer.ErrorType = he.Code
+		}
+		// A refusal that carries no attempt has details of another shape,
+		// or none; it is still the hub's answer.
+		_ = json.Unmarshal(he.Details, &answer.Attempt)
+		return answer, nil
+	case err != nil:
+		return LandAnswer{}, fmt.Errorf("landing the change %d of %s: %w", number, slug, err)
+	}
+	defer resp.Body.Close()
+	answer := LandAnswer{Status: resp.StatusCode}
+	if err := json.NewDecoder(resp.Body).Decode(&answer.Attempt); err != nil {
+		return LandAnswer{}, fmt.Errorf("landing the change %d of %s: decoding the attempt: %w", number, slug, err)
+	}
+	return answer, nil
+}
+
+// LandAttempt reads the land attempt id of the workspace slug with the
+// worker credential. An attempt the hub does not hold answers 404
+// land_not_found.
+func (c *Client) LandAttempt(ctx context.Context, slug, id string) (LandAttempt, error) {
+	var a LandAttempt
+	if err := c.call(ctx, http.MethodGet, workspacePath(slug)+"/lands/"+url.PathEscape(id), &a); err != nil {
+		return LandAttempt{}, fmt.Errorf("reading the land attempt %s of %s: %w", id, slug, err)
+	}
+	return a, nil
+}
+
+// The verdicts of an approval.
+const (
+	VerdictApprove = "approve"
+	VerdictReject  = "reject"
+)
+
+// Verdict records the verdict, VerdictApprove or VerdictReject, on the
+// version of the change number of the workspace slug with the approver
+// credential, and with no other: a verdict counts only from a credential
+// that created no version of the change, which the worker's did. The
+// comment, of at most 16,000 characters, is left out when empty. A second
+// verdict of the credential on the version replaces the first.
+func (c *Client) Verdict(ctx context.Context, slug string, number int64, verdict string, version int, comment string) error {
+	body := struct {
+		Verdict string `json:"verdict"`
+		Comment string `json:"comment,omitempty"`
+		Version int    `json:"version"`
+	}{verdict, comment, version}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := c.NewRequest(ctx, http.MethodPost, changePath(slug, number)+"/approvals", bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(ctx, Approver, req)
+	if err != nil {
+		return fmt.Errorf("recording the verdict %s on version %d of the change %d of %s: %w", verdict, version, number, slug, err)
+	}
+	resp.Body.Close()
+	return nil
 }

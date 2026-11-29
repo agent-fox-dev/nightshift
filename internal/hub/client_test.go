@@ -591,6 +591,134 @@ func TestClient_ReadsAChangeWithItsVersionsAndWhatThePolicyAsks(t *testing.T) {
 	}
 }
 
+func TestClient_LandsAVersionOnceThePolicyIsSatisfiedOnIt(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+	h.SetPolicy("demo", hubtest.Policy{Default: hubtest.Requirement{Checks: []string{"nightshift-gate"}, FreshChecks: true}})
+	if _, err := c.CreateFork(ctx, "demo", "i7", ""); err != nil {
+		t.Fatalf("CreateFork: %v", err)
+	}
+	fork := h.Repository("acme", "demo--i7")
+	fork.AddCommitTo(t, "item-7", map[string]string{"greet.go": "package main // hello\n"}, "Greet")
+	source := hub.ChangeSource{WorkspaceSlug: "demo--i7", Branch: "item-7"}
+	if _, err := c.OpenChange(ctx, "demo", hub.NewChange{Source: source, Title: "Greet", Intent: "Because", Draft: true}); err != nil {
+		t.Fatalf("OpenChange: %v", err)
+	}
+	land := func(version int) hub.LandAnswer {
+		t.Helper()
+		answer, err := c.Land(ctx, "demo", 1, hub.LandBody{ExpectedVersion: version}, 0)
+		if err != nil {
+			t.Fatalf("Land of version %d: %v", version, err)
+		}
+		return answer
+	}
+
+	if got := land(1); got.Status != http.StatusConflict || got.ErrorType != "change_not_open" {
+		t.Errorf("the land of a draft = %+v, want 409 change_not_open", got)
+	}
+	if _, err := c.SetChangeState(ctx, "demo", 1, hub.ChangeOpen); err != nil {
+		t.Fatalf("SetChangeState: %v", err)
+	}
+	if got := land(2); got.Status != http.StatusConflict || got.ErrorType != "version_mismatch" {
+		t.Errorf("the land of a version the change does not have = %+v, want 409 version_mismatch", got)
+	}
+	got := land(1)
+	if got.Status != http.StatusConflict || got.ErrorType != "policy_blocked" || got.Attempt.Status != hub.AttemptBlocked ||
+		got.Attempt.Blocked == nil || got.Attempt.Blocked.Status != "pending" || len(got.Attempt.Blocked.Requirements) != 1 ||
+		!reflect.DeepEqual(got.Attempt.Blocked.Requirements[0].Checks, []hub.RequiredCheck{{Name: "nightshift-gate", Status: "pending"}}) {
+		t.Errorf("the land of a version with no check = %+v, want 409 policy_blocked pending on nightshift-gate", got)
+	}
+
+	// A check passed on an earlier version applies to the current one, but
+	// does not count for a requirement of fresh checks.
+	if err := c.ReportCheck(ctx, "demo", 1, "nightshift-gate", hub.CheckPassed, 1, "gated"); err != nil {
+		t.Fatalf("ReportCheck: %v", err)
+	}
+	head := fork.AddCommitTo(t, "item-7", map[string]string{"greet.go": "package main // hello, world\n"}, "Greet the world")
+	ch, err := c.Change(ctx, "demo", 1, hub.IncludeChecks)
+	if err != nil || ch.Version != 2 || !reflect.DeepEqual(ch.Checks, []hub.ChangeCheck{{Name: "nightshift-gate", Version: 1, Status: "passed", Summary: "gated"}}) {
+		t.Errorf("Change with its checks = %+v, %v; want version 2 with the check passed on version 1", ch, err)
+	}
+	if got := land(2); got.ErrorType != "policy_blocked" || got.Attempt.Blocked == nil || got.Attempt.Blocked.Requirements[0].Satisfied {
+		t.Errorf("the land of a version whose check was passed on an earlier one = %+v, want policy_blocked", got)
+	}
+
+	if err := c.ReportCheck(ctx, "demo", 1, "nightshift-gate", hub.CheckPassed, 2, "gated again"); err != nil {
+		t.Fatalf("ReportCheck: %v", err)
+	}
+	got = land(2)
+	if got.Status != http.StatusOK || got.Attempt.Status != hub.AttemptLanded || got.Attempt.LandedSHA != head || got.Attempt.ID == "" {
+		t.Fatalf("the land of a version that satisfies the policy = %+v, want 200 landed as %s", got, head)
+	}
+	ch, err = c.Change(ctx, "demo", 1)
+	if err != nil || ch.State != "landed" || ch.Landed == nil || ch.Landed.SHA != head || ch.Landed.LandID != got.Attempt.ID {
+		t.Errorf("the change after its land = %+v, %v; want it landed as %s by %s", ch, err, head, got.Attempt.ID)
+	}
+	attempt, err := c.LandAttempt(ctx, "demo", got.Attempt.ID)
+	if err != nil || attempt.Status != hub.AttemptLanded || attempt.LandedSHA != head {
+		t.Errorf("LandAttempt = %+v, %v; want the attempt landed as %s", attempt, err, head)
+	}
+	if got := land(2); got.ErrorType != "change_not_open" {
+		t.Errorf("the land of a landed change = %+v, want change_not_open", got)
+	}
+	var he *hub.Error
+	if _, err := c.LandAttempt(ctx, "demo", "nosuch"); !errors.As(err, &he) || !he.Named("land_not_found") {
+		t.Errorf("LandAttempt of an attempt the hub lacks = %v, want 404 land_not_found", err)
+	}
+}
+
+func TestClient_RecordsAVerdictWithTheApproverToken(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	worker, approver := h.GoodTokens()
+	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	c := hub.New(h.URL(), worker, approver)
+	ctx := context.Background()
+	if _, err := c.CreateFork(ctx, "demo", "i7", ""); err != nil {
+		t.Fatalf("CreateFork: %v", err)
+	}
+	h.Repository("acme", "demo--i7").AddCommitTo(t, "item-7", map[string]string{"greet.go": "package main\n"}, "Greet")
+	source := hub.ChangeSource{WorkspaceSlug: "demo--i7", Branch: "item-7"}
+	if _, err := c.OpenChange(ctx, "demo", hub.NewChange{Source: source, Title: "Greet", Intent: "Because"}); err != nil {
+		t.Fatalf("OpenChange: %v", err)
+	}
+
+	if err := c.Verdict(ctx, "demo", 1, hub.VerdictReject, 1, "Not yet"); err != nil {
+		t.Fatalf("Verdict reject: %v", err)
+	}
+	if err := c.Verdict(ctx, "demo", 1, hub.VerdictApprove, 1, ""); err != nil {
+		t.Fatalf("Verdict approve: %v", err)
+	}
+	sent := h.Sent(http.MethodPost, "/changes/1/approvals")
+	if len(sent) != 2 || sent[0].Status != http.StatusCreated || sent[1].Status != http.StatusOK {
+		t.Fatalf("the verdicts were answered %+v, want 201 for the first and 200 for its replacement", sent)
+	}
+	for _, r := range sent {
+		if r.Bearer != approver {
+			t.Errorf("a verdict was sent with %q, want the approver token", r.Bearer)
+		}
+	}
+	if got := sent[1].JSON(t); !reflect.DeepEqual(got, map[string]any{"verdict": "approve", "version": float64(1)}) {
+		t.Errorf("the body of a verdict without a comment is %v, want verdict and version alone", got)
+	}
+	want := []hubtest.Approval{{Credential: approver, Verdict: "approve", Version: 1}}
+	if got := h.Approvals("demo", 1); !reflect.DeepEqual(got, want) {
+		t.Errorf("the hub holds %+v, want %+v", got, want)
+	}
+
+	var he *hub.Error
+	if err := c.WithTokens(worker, worker).Verdict(ctx, "demo", 1, hub.VerdictApprove, 1, ""); !errors.As(err, &he) || he.Status != http.StatusForbidden {
+		t.Errorf("a verdict with a token without changes:approve = %v, want 403", err)
+	}
+	if err := c.Verdict(ctx, "demo", 1, hub.VerdictApprove, 2, ""); !errors.As(err, &he) || !he.Named("not_found") {
+		t.Errorf("a verdict on a version the change does not have = %v, want 404 not_found", err)
+	}
+}
+
 func TestClient_ReadsFilesAndDirectoriesAtARevision(t *testing.T) {
 	t.Parallel()
 	h := hubtest.New(t)

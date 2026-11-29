@@ -34,12 +34,14 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/policy"
 	"github.com/agent-fox-dev/nightshift/internal/review"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
+	"github.com/agent-fox-dev/nightshift/internal/workspace"
 	"github.com/agent-fox-dev/spec/afspec"
 )
 
@@ -178,6 +180,8 @@ type hubWorkspace struct {
 	hub  *hubtest.Hub
 	repo *hubtest.Repository
 	slug string
+	// approver is the approver token of the daemon's configuration.
+	approver string
 }
 
 // withWorkspace starts a fake hub holding the workspace slug, owned by the
@@ -196,7 +200,7 @@ func withWorkspaceConfig(t *testing.T, slug, extra string) hubWorkspace {
 	h := hubtest.New(t)
 	worker, approver := h.GoodTokens()
 	repo := h.AddWorkspace(t, hubtest.Workspace{Slug: slug})
-	return hubWorkspace{files: writeConfig(t, hubLines(h.URL(), worker, approver)+extra), hub: h, repo: repo, slug: slug}
+	return hubWorkspace{files: writeConfig(t, hubLines(h.URL(), worker, approver)+extra), hub: h, repo: repo, slug: slug, approver: approver}
 }
 
 // cloneDir is the clone of the workspace in the default clones_dir, which
@@ -1233,11 +1237,11 @@ const passInterval = 50 * time.Millisecond
 
 // start starts a daemon on the flow's files whose helper finds the fake
 // claude and the scripted provider, with wire registering the steps the
-// later packages would. It plans and implements no item: the test walks
-// its items through their states.
+// later packages would. It plans, implements and lands no item: the test
+// walks its items through their states.
 func (f sessionFlow) start(t *testing.T, wire func(*daemon.Daemon)) *runningDaemon {
 	t.Helper()
-	return f.startWith(t, daemon.Env{Wire: wire, NoPlanSteps: true, NoImplSteps: true})
+	return f.startWith(t, daemon.Env{Wire: wire, NoPlanSteps: true, NoImplSteps: true, NoLandSteps: true})
 }
 
 // startWith is start with the rest of env as the test sets it.
@@ -2511,8 +2515,10 @@ func (f implFlow) reworks(t *testing.T, script string) {
 // speca, the fake claude and the scripted provider.
 func (f implFlow) implements(t *testing.T) *runningDaemon {
 	t.Helper()
+	// The flow ends where the item is landing: nothing lands it.
 	r := startDaemon(t, f.files, daemon.Env{
 		NoPlanSteps:  true,
+		NoLandSteps:  true,
 		HelperEnv:    append(sessiontest.Env(sessiontest.PathWith(f.speca.Dir(), f.claude.Bin())), f.faux.Env()),
 		SessionGrace: 200 * time.Millisecond,
 		PassInterval: passInterval,
@@ -2867,5 +2873,238 @@ printf '{"skill":"af-impl","mode":"rework","outcome":"reworked","replies":[{"id"
 	}
 	if it, err := r.d.Items().Get(t.Context(), n); err != nil || it.State != item.StateReviewing {
 		t.Errorf("the item is %s (%v), want it to stay reviewing", it.State, err)
+	}
+}
+
+// landsItems starts a daemon on w's files that lands its items and plans
+// and implements none, with demo registered: the test walks its items up
+// to landing.
+func landsItems(t *testing.T, w hubWorkspace) *runningDaemon {
+	t.Helper()
+	r := startDaemon(t, w.files, daemon.Env{NoPlanSteps: true, NoImplSteps: true, PassInterval: passInterval})
+	registerWorkspace(t, r, "demo")
+	return r
+}
+
+// landingItem creates an item of demo through the client and gives it a
+// change recorded as the planning records one: a fork made by
+// EnsureFork, whose branch holds the files of the first of versions, and
+// a draft change opened by OpenDraft with the session session, then
+// opened as the implementation opens it, on the fake hub h. Each further map of versions is
+// one more commit, a version of the change. nightshift-gate and
+// nightshift-review are reported passed on the last version, and the
+// item is walked to landing. It returns the item's number, its thread's
+// id and its change.
+func landingItem(t *testing.T, r *runningDaemon, h *hubtest.Hub, session string, versions ...map[string]string) (int64, string, change.Record) {
+	t.Helper()
+	ctx := t.Context()
+	code, stdout, stderr := r.nightshift("item", "new", "demo", "--text", "Greet the person")
+	if code != 0 {
+		t.Fatalf("item new exit code = %d (stderr %q)", code, stderr)
+	}
+	number, _, _ := strings.Cut(strings.TrimPrefix(stdout, "item "), "\n")
+	n, err := strconv.ParseInt(number, 10, 64)
+	if err != nil {
+		t.Fatalf("item new printed %q, want the item's number", stdout)
+	}
+	_, thread := threadOf(t, stdout, number)
+	rec, err := r.d.Changes().EnsureFork(ctx, n)
+	if err != nil {
+		t.Fatalf("EnsureFork: %v", err)
+	}
+	client := r.d.Hub()
+	repo := h.Repository("acme", rec.Fork)
+	repo.AddCommitTo(t, rec.Branch, versions[0], "Greet")
+	if rec, err = r.d.Changes().OpenDraft(ctx, n, "Greet the person", "Because the person asked", session); err != nil {
+		t.Fatalf("OpenDraft: %v", err)
+	}
+	if _, err := client.SetChangeState(ctx, "demo", rec.Change, hub.ChangeOpen); err != nil {
+		t.Fatalf("opening the change: %v", err)
+	}
+	for _, files := range versions[1:] {
+		repo.AddCommitTo(t, rec.Branch, files, "Greet more")
+	}
+	ch, err := client.Change(ctx, "demo", rec.Change)
+	if err != nil || ch.Version != len(versions) {
+		t.Fatalf("the change is %+v (%v), want it at version %d", ch, err, len(versions))
+	}
+	for _, check := range []string{gate.CheckName, review.CheckName} {
+		if err := client.ReportCheck(ctx, "demo", rec.Change, check, hub.CheckPassed, ch.Version, ""); err != nil {
+			t.Fatalf("reporting %s: %v", check, err)
+		}
+	}
+	for _, state := range []string{item.StateReady, item.StateImplementing, item.StateReviewing, item.StateLanding} {
+		if _, err := r.d.Items().Transition(ctx, n, state, ""); err != nil {
+			t.Fatalf("moving item %d to %s: %v", n, state, err)
+		}
+	}
+	return n, thread, rec
+}
+
+// itemShows waits until `nightshift item show <n>` prints every one of
+// want, and returns what it printed.
+func itemShows(t *testing.T, r *runningDaemon, n int64, want ...string) string {
+	t.Helper()
+	var shown string
+	eventually(t, r, fmt.Sprintf("item show %d to print %q", n, want), func() bool {
+		_, shown, _ = r.nightshift("item", "show", strconv.FormatInt(n, 10))
+		for _, w := range want {
+			if !strings.Contains(shown, w) {
+				return false
+			}
+		}
+		return true
+	})
+	return shown
+}
+
+// landBodies is the body of each land request the hub saw for the change
+// number of demo, in order.
+func landBodies(t *testing.T, h *hubtest.Hub, number int64) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, req := range h.LandRequests("demo", number) {
+		out = append(out, req.JSON(t))
+	}
+	return out
+}
+
+func TestDaemon_LandsAReviewedChangeAndHoldsTheNextInARedWorkspace(t *testing.T) {
+	t.Parallel()
+	w := withWorkspace(t, "demo")
+	r := landsItems(t, w)
+	mark := len(w.hub.Requests())
+	first, thread, rec := landingItem(t, r, w.hub, "s-1",
+		map[string]string{"api/greet.go": "package api\n"}, map[string]string{"api/greet.go": "package api // hello\n"})
+
+	itemShows(t, r, first, "state: "+item.StateVerifying)
+	if got, want := checksOf(w.hub, rec.Change, "nightshift-release"), (map[int]string{2: "passed: conditions hold"}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the hub holds nightshift-release as %v, want %v", got, want)
+	}
+	var order []string
+	for _, req := range w.hub.Requests()[mark:] {
+		switch {
+		case req.Method == http.MethodPost && req.Path == "/api/v1/workspaces/demo/sync":
+			order = append(order, "sync")
+		case req.Method == http.MethodPut && strings.HasSuffix(req.Path, fmt.Sprintf("/changes/%d/checks/nightshift-release", rec.Change)):
+			order = append(order, "check")
+		case req.Method == http.MethodPost && strings.HasSuffix(req.Path, fmt.Sprintf("/changes/%d/land", rec.Change)):
+			order = append(order, "land")
+		}
+	}
+	if !slices.Equal(order, []string{"sync", "check", "land"}) {
+		t.Errorf("the hub saw %v for the item, want sync, check, land", order)
+	}
+	if got, want := landBodies(t, w.hub, rec.Change), []map[string]any{{"expected_version": float64(2), "session_id": "s-1"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the land requests' bodies are %v, want %v", got, want)
+	}
+	landed, _ := w.hub.Change("demo", rec.Change)
+	if want := "land land of version 2: landed as " + landed.HeadSHA; !slices.Contains(threadLines(t, r, thread), want) {
+		t.Errorf("thread show printed\n%s\nwant the entry %q", strings.Join(threadLines(t, r, thread), "\n"), want)
+	}
+
+	if err := r.d.Workspaces().SetState(t.Context(), "demo", workspace.Red); err != nil {
+		t.Fatalf("SetState: %v", err)
+	}
+	second, _, next := landingItem(t, r, w.hub, "s-2", map[string]string{"api/hello.go": "package api\n"})
+	itemShows(t, r, second, "state: "+item.StateLanding, "workspace red")
+	// The step of the item runs at every pass, and lands nothing.
+	time.Sleep(5 * passInterval)
+	if got := w.hub.LandRequests("demo", next.Change); len(got) != 0 {
+		t.Errorf("the hub saw %d land requests for the item of the red workspace, want none", len(got))
+	}
+	itemShows(t, r, second, "state: "+item.StateLanding, "workspace red")
+}
+
+func TestDaemon_LandsAChangeOnASensitivePathOnceThePersonApprovesIt(t *testing.T) {
+	t.Parallel()
+	w := withWorkspace(t, "demo")
+	w.hub.SetPolicy("demo", hubtest.Policy{
+		Default: hubtest.Requirement{Checks: policy.Checks, FreshChecks: true},
+		Rules: []hubtest.Rule{{Name: "nightshift-1", Paths: []string{"deploy/**"},
+			Require: hubtest.Requirement{Approvals: 1, Checks: policy.Checks, FreshChecks: true}}},
+	})
+	r := landsItems(t, w)
+	n, _, rec := landingItem(t, r, w.hub, "",
+		map[string]string{"api/greet.go": "package api\n"}, map[string]string{"deploy/config.yaml": "port: 8080\n"})
+
+	id := waitingOn(t, r, n, land.KindApproval)
+	_, shown, _ := r.nightshift("decision", "show", id)
+	for _, want := range []string{
+		"evidence: rule nightshift-1: deploy/config.yaml\n", "option approve: ", "option reject: ", "(comment required)\n", "option abandon: ",
+	} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("decision show printed\n%s\nwant it to hold %q", shown, want)
+		}
+	}
+	if code, _, stderr := r.nightshift("decide", id, "--option", land.OptionApprove); code != 0 {
+		t.Fatalf("decide exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+
+	itemShows(t, r, n, "state: "+item.StateVerifying, "waiting on: nothing")
+	if got, want := w.hub.Approvals("demo", rec.Change), []hubtest.Approval{{Credential: w.approver, Verdict: "approve", Version: 2}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the hub holds the verdicts %+v, want %+v", got, want)
+	}
+	want := map[string]any{"expected_version": float64(2)}
+	if got := landBodies(t, w.hub, rec.Change); len(got) != 2 || !reflect.DeepEqual(got[0], want) || !reflect.DeepEqual(got[1], want) {
+		t.Errorf("the land requests' bodies are %v, want two of %v", got, want)
+	}
+	// The release check passed on version 2 is not reported again for
+	// the second land of that version.
+	if got := w.hub.Sent(http.MethodPut, "/checks/nightshift-release"); len(got) != 1 {
+		t.Errorf("the hub saw %d reports of nightshift-release, want 1", len(got))
+	}
+}
+
+func TestDaemon_HoldsAWorkspaceWhosePolicyLostTheChecksUntilThePersonAdoptsThem(t *testing.T) {
+	t.Parallel()
+	table, docs := notifyScript(t)
+	w := withWorkspaceConfig(t, "demo", table)
+	r := landsItems(t, w)
+	replaced := w.hub.ReplacePolicy("demo", hubtest.Policy{})
+	n, _, rec := landingItem(t, r, w.hub, "", map[string]string{"api/greet.go": "package api\n"})
+
+	eventually(t, r, "demo to be held", func() bool {
+		_, shown, _ := r.nightshift("workspace", "show", "demo")
+		return strings.HasPrefix(shown, "demo: held\n")
+	})
+	itemShows(t, r, n, "state: "+item.StateLanding, "workspace held")
+	var held []map[string]any
+	eventually(t, r, "the notify command to be told workspace_held", func() bool {
+		held = nil
+		for _, doc := range notified(t, docs) {
+			if doc["event"] == land.EventWorkspaceHeld {
+				held = append(held, doc)
+			}
+		}
+		return len(held) > 0
+	})
+	if len(held) != 1 || held[0]["workspace"] != "demo" {
+		t.Errorf("the notify command was told %v, want one workspace_held of demo", held)
+	}
+	var id string
+	for _, d := range openDecisions(t, r) {
+		if d.Kind == land.KindPolicy && d.Item == 0 {
+			id = strconv.FormatInt(d.ID, 10)
+		}
+	}
+	if _, stdout, _ := r.nightshift("inbox", "--action"); id == "" || !strings.Contains(stdout, "\n"+id+" policy demo The policy of demo ") {
+		t.Fatalf("inbox --action printed\n%s\nwant the policy decision of demo", stdout)
+	}
+	if got := w.hub.LandRequests("demo", rec.Change); len(got) != 0 {
+		t.Errorf("the hub saw %d land requests before the policy was written, want none", len(got))
+	}
+
+	if code, _, stderr := r.nightshift("decide", id, "--option", land.OptionAdopt); code != 0 {
+		t.Fatalf("decide exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+	itemShows(t, r, n, "state: "+item.StateVerifying)
+	p := w.hub.Policy("demo")
+	doc := policy.Document{Revision: p.Revision, Default: policy.Requirement{Checks: p.Default.Checks, FreshChecks: p.Default.FreshChecks}}
+	if p.Revision != replaced+1 || len(policy.Missing(doc)) != 0 {
+		t.Errorf("the hub's policy is at revision %d with default %+v, want revision %d requiring the three checks", p.Revision, p.Default, replaced+1)
+	}
+	if _, shown, _ := r.nightshift("workspace", "show", "demo"); !strings.HasPrefix(shown, "demo: green\n") {
+		t.Errorf("workspace show printed %q, want demo: green", shown)
 	}
 }
