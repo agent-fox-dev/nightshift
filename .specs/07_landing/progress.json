@@ -3,7 +3,7 @@
   "spec_id": "07",
   "spec_name": "landing",
   "schema_version": 3,
-  "updated_at": "2026-11-29T09:30:54Z",
+  "updated_at": "2026-11-29T09:33:14Z",
   "tasks": [
     {
       "id": 1,
@@ -689,7 +689,48 @@
     },
     {
       "id": 7,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "a path's smoke test, written with task 6 after the components it runs were landed; it runs the path end to end and need not fail first",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_LandsAReviewedChangeAndHoldsTheNextInARedWorkspace",
+              "passed": {
+                "at": "2026-11-29T09:33:11Z",
+                "tree": "d04043cc754e6d6d20f7e1f65694258dac3cb417"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "a path's smoke test, written with task 6 after the components it runs were landed; it runs the path end to end and need not fail first",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_LandsAChangeOnASensitivePathOnceThePersonApprovesIt",
+              "passed": {
+                "at": "2026-11-29T09:33:11Z",
+                "tree": "d04043cc754e6d6d20f7e1f65694258dac3cb417"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "no_red": "a path's smoke test, written with task 6 after the components it runs were landed; it runs the path end to end and need not fail first",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_HoldsAWorkspaceWhosePolicyLostTheChecksUntilThePersonAdoptsThem",
+              "passed": {
+                "at": "2026-11-29T09:33:11Z",
+                "tree": "d04043cc754e6d6d20f7e1f65694258dac3cb417"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
