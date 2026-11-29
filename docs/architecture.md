@@ -41,9 +41,11 @@ exit code. That is how the tests run both programs in-process.
 | `internal/land` | the landing: the step of `landing`, the landing conditions and the markers `workspace red`, `workspace held` and `origin sync`, the sync from origin before a landing, the check `nightshift-release`, the land request and its answers, the hold of a workspace for its policy, the decision kinds `approval`, `conflict` and `policy`; it takes the scheduler, the change service, the implementation and the workspaces as interfaces |
 | `internal/health` | the health command after a landing: the step of `verifying`, the incident of a failed run with its repair item, its reverts and the decision kind `main_red`, the start guard `repair`, the health command on a tip a sync brought in; it takes the workspaces, the change, plan, implementation and landing services and the hub client as interfaces |
 | `internal/publish` | the push to origin: the step of `publishing`, the result of every sync from origin, the tries of a failed push or sync, the decision kind `origin`; it takes the health and landing services, the workspaces and the hub client as interfaces |
+| `internal/note` | notes to a running item: their table, the route and its hand-over of each note to the planner (`AddFinding`, `ReviseWith`) or the implementer (`Rework`), the withdrawal of a landing for a note (`land.Service.Withdraw`), and the reader of the event log that marks a note delivered; it takes the planning, implementation and landing services as interfaces |
+| `internal/takeover` | taking an item over: its table, the route, the hold through the scheduler's pause flag, the marker and the landing condition `taken over`, the option `take_over` of five decision kinds, and the give back at the resume; it takes the change service, the implementation, the scheduler and the landing as interfaces |
 | `internal/session` | the agent sessions: the start checks `roles` and `sessions`, the helper mode and `UserRunner` that run every command as the session user, `Service` (a session's hub record and token, its clone, `claude -p` or the review, its stream, its bounds, its end reports), recovery at start, the log route and the `sessions` status source |
 | `internal/session/sessiontest` | test helper: the helper re-executed from a test binary, a fake `claude`, a scripted reviewer's provider (`Faux`) |
-| `internal/sched` | the scheduler: the items' steps, the queue of sessions in their start order under the limits, the failures in a row, the decisions `session_failed` and `session_limit`, the daily count, pausing and its routes |
+| `internal/sched` | the scheduler: the items' steps, the queue of sessions in their start order under the limits, the failures in a row, the decisions `session_failed` and `session_limit`, the daily count, pausing and its routes, and `HoldItem`, the pause of an item as a function |
 | `internal/notify` | runs the `[notify] command` for an event, with its JSON on standard input, in a process group of its own, with a timeout |
 | `internal/buildinfo` | the version, set at link time by `make build` |
 
@@ -69,7 +71,15 @@ exit code. That is how the tests run both programs in-process.
    service, the notifier) and the item service (store, inbox, event log,
    the workspace service, the hub client, the checkout of a spec import),
    which registers its removal guard, removal hook and decorator with the
-   workspace service; the inbox and item routes are mounted.
+   workspace service; the inbox and item routes are mounted. After the
+   planning, implementation, landing, health and publishing services, the
+   note service and the take-over service are built, with their routes,
+   whatever steps a test leaves out; the take-over registers its marker
+   after the landing's, its landing condition, its function for a resume,
+   and the option `take_over` on the five kinds that declared it. A kind
+   that is not declared prints `takeover: take_over: decision kind
+   "<kind>" is not declared` and returns 1; any failure after the listen
+   closes the listener and the store before it returns.
    `Env.Wire`, when a test sets it, runs here, once everything is wired.
 4. Prune the event log and the streams of old sessions, and remove the
    clones (directories holding `.git`) of no registered workspace
@@ -78,11 +88,14 @@ exit code. That is how the tests run both programs in-process.
    (`session.Service.Recover`; a failure prints `sessions: <error>` and the
    daemon goes on). Run the health command on every tip a sync brought in
    that a stopped daemon left awaiting it (`health.Service.Recover`; a
-   failure prints `health: <error>` and the daemon goes on). Start the inbox's loop, whose first pass carries out
+   failure prints `health: <error>` and the daemon goes on). Hold the item of every take-over a stopped daemon
+   left before its hold (`takeover.Service.Recover`; a failure prints
+   `takeover: <error>` and the daemon goes on). Start the inbox's loop, whose first pass carries out
    the answers a stopped daemon left and writes the reminders that fell
    due, and the hub watch, under the shutdown steps `inbox` and
    `hub watch`. Start the implementation's reader of the event log
-   (shutdown step `implementation`) and the pass that keeps the items'
+   (shutdown step `implementation`), the notes' reader (shutdown step
+   `notes`) and the pass that keeps the items'
    forks alive (shutdown step `forks`), the landing's pass (shutdown step
    `landing`), and the tries of the syncs a stopped daemon left counted
    (`publish.Service.ResumeSyncs`; a failure prints `publishing: <error>`),
@@ -279,6 +292,52 @@ The hub watch asks the monitor every 30 seconds: once the hub has been
 unreachable for 15 minutes it writes `hub unreachable since <time>` to
 every workspace's thread and notifies `hub_unreachable`, once per outage;
 each newly refused token is written the same way, without a notification.
+
+## Notes and taking over
+
+A note (`internal/note`, ADR 11) is stored and handed, as a finding of the
+person, to the package whose session is next, which keeps it for that
+session across failed sessions and restarts: `plan.Service.AddFinding` for
+an item in `new` or `planning`, `plan.Service.ReviseWith` (Revise with the
+reason `superseded by a note` for the decisions it closes) for one in
+`awaiting_approval`, `impl.Service.Rework` with the finding `note-<id>`
+for one in `ready`, `implementing`, `reviewing` or `landing`, after
+`land.Service.Withdraw` for one in `landing`. A note of a `spec` item
+before it is ready waits, handed to nobody, until the item becomes `ready`
+(an `OnChange` hook). The planning does not end while a finding of the
+person waits, and runs one more revision for it; the first implementation
+is given the waiting findings of the person in its input `notes` (the
+prompt line `Findings of the person, each of which must be followed:
+{input:notes}`), and its accept moves them to the history with the reply
+`given with the first implementation`. A hand-over that fails removes the
+note. `ReviseWith` and the part of the `awaiting_approval` step that asks
+again run under a lock of the item in the planning service, so that a
+plan being sent back is not asked about in between; the note service's
+lock of the item is taken before it, never after, and an approval's move
+to `ready`, which runs the note's hook, happens outside it.
+
+A note is delivered when a completed session was given it, which the
+note service's reader of the event log finds out: at a completed
+implementer `session.ended`, the notes whose `note-<id>` is in
+`impl.Service.History`; for the planner, whose findings are settled only
+after its `session.ended` is logged, each completed planner session is
+recorded as the carrier of the item's pending planner notes, and they are
+marked delivered to it at the first `session.ended` or `item.updated` of
+the item at which `plan.Service.PendingFindings` answers 0.
+
+A take-over (`internal/takeover`, ADR 11) is a row of `takeovers` with the
+version read from the hub, and the item's own pause flag, set with
+`Scheduler.HoldItem` also while the workspace's flag holds the item: the
+pause ends the session, starts none and keeps the item from landing, and
+`item resume` is the one command that gives it back. The marker and the
+landing condition `taken over` read the table alone. The give back is a
+function registered with `Scheduler.OnResume`; it starts nothing, since
+the implementation's step gates a current version with no gate verdict and
+the review's and the landing's steps move the item to `implementing` for
+one. The option `take_over` is registered with the inbox's plain
+`OnAnswer`, so it takes effect at once for a paused item; the scheduler
+settles an answer to its own kinds that another package's handler carried
+out.
 
 ## Planning
 
@@ -989,7 +1048,10 @@ health command), `health_waited` (the items that waited while their
 workspace was red) and `health_answers`. Publishing keeps
 `publish_workspaces` (per workspace: the failed pushes and syncs in a row
 with the time of the next try, the open `origin` decision) and
-`publish_answers`. The inbox's `decisions` carry `urgent`, and
+`publish_answers`. The note service keeps `notes(id, item, text, time,
+handed_to, carrier, delivered_session, delivered_time)`, the take-over
+service `takeovers(id, item, version, via, started, ended, end_version)`
+with at most one row per item whose `ended` is null. The inbox's `decisions` carry `urgent`, and
 `impl_items` the package directory taken from another item
 (`used_package`). Streams are files beside
 the store, under `streams/`. Thread ids, decision ids and item numbers come from
@@ -1029,7 +1091,7 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | an item's plan | `Daemon.Plans()`: `Get` (the `plan.Plan`), `NeedsApproval`, `Number`, `Kept` (the `plan.Package` kept last: `Number`, `Dir`, `Head`, `Files`) |
 | act before an approval or a revision is carried out | `(*plan.Service).RegisterPrepare(name, func(ctx, item) error)`; while it returns an error the answer waits |
 | have a plan accepted at the head of a branch restored from the kept text | `(*plan.Service).TakeRestored(ctx, item)`: nothing for a branch at the accepted head or with another text |
-| a finding of the person, or a plan sent back | `(*plan.Service).AddFinding(ctx, item, text)`, `Revise(ctx, item, comment)` |
+| a finding of the person, or a plan sent back | `(*plan.Service).AddFinding(ctx, item, text)`, `Revise(ctx, item, comment)`, `ReviseWith(ctx, item, comment, reason)` (the reason of the decisions it closes); `PendingFindings(ctx, item)` counts the person's findings no revision was given |
 | ask for the plan's approval again | `(*plan.Service).Reopen(ctx, item, reason, []plan.Evidence{…})` |
 | a token for one git fetch or push | `(*hub.Client).WithFetchToken(ctx, slug, fn)`, `WithPushToken(ctx, slug, fn)`: minted for the call and revoked when it returns |
 | act on an item's creation or move | `(*item.Service).OnCreated(func(ctx, item.Item) error)`, `OnChange(func(ctx, before, after item.Item) error)` |
@@ -1040,7 +1102,9 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | ask for a session and wait for its end | `(*sched.Scheduler).RunSession(ctx, sched.Request{Spec: session.Spec{Item, Role, Step, Fork, Branch, Commit, Prompt, Inputs, Accept}, Class})` gives a `session.RunResult` (`Outcome` `completed`, `failed` or `interrupted`); `sched.ErrNotStarted` at the limit per item and for an item that is done, abandoned or being abandoned; `sched.ErrStopped` for a request asked, or still waiting, once the scheduler was stopped; `sched.ClassRepair` for a repair |
 | hold an item's sessions | `(*sched.Scheduler).RegisterGuard(name, guard)`; `Waiting(item)` gives what an item waits for |
 | a failure that was not a session's, or the decision opened directly | `(*sched.Scheduler).RecordFailure(ctx, item, step, reason, streamPath)`, `OpenSessionFailed(ctx, item, step, failures)` |
-| pausing | `(*sched.Scheduler).Paused(item)`, `OnPause(fn)`, `OnResume(fn)` |
+| pausing | `(*sched.Scheduler).Paused(item)`, `OnPause(fn)`, `OnResume(fn)`; `HoldItem(ctx, item)` sets the item's own flag with every effect of a pause, nil for an item whose flag is set |
+| the notes of an item | `Daemon.Notes()`: `Add(ctx, item, text)`, `Pending(ctx, item)`, `MarkDelivered(ctx, item, through, session)`, `Source()` |
+| take an item over | `Daemon.TakeOver()`: `TakeOver(ctx, item, via)`, `Lasting(ctx, item)` |
 | send work back to an item's implementer | `(*impl.Service).Rework(ctx, item, []impl.Finding{{ID, Source, Text, File, Line, Criterion, Output, Binding}})`, on `Daemon.Impl()`; `impl.ErrInvalid`, `impl.ErrState`; `Waiting` and `History` read the findings |
 | the class of an item's later sessions | `(*impl.Service).SetClass(ctx, item, sched.ClassRepair)`; `Class` reads it |
 | report a check on the current version of an item's change | `(*impl.Service).ReportCheck(ctx, item, name, status, summary)`, or `ReportCheckOn(ctx, item, change, version, name, status, summary)` for the version a verdict was reached on (`impl.ErrStale` when it is not the current one any more); `OnReported(name, follower)` for what follows once the hub took it, `SendReports(ctx, item)` at the start of a state's step |
