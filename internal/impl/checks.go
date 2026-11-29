@@ -146,8 +146,7 @@ func (s *Service) SendReports(ctx context.Context, n int64) (int, error) {
 // forgotten: its fork was replaced, and the verdicts of the new change are
 // its own.
 func (s *Service) reporting(ctx context.Context, n int64) error {
-	s.sending.Lock()
-	defer s.sending.Unlock()
+	defer s.sending.lock(n)()
 	pending, err := s.reports(ctx, n)
 	if err != nil || len(pending) == 0 {
 		return err

@@ -1078,3 +1078,23 @@ func TestReport_TheHubRefusesIsTakenToThePersonOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestReportCheck_IsNotDelayedByAReportOfAnotherItemTheHubDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	slow, _ := f.working(t, true)
+	it, rec := f.working(t, true)
+	f.holding(t, hubtest.RouteReportCheck, http.MethodPut, "/checks/nightshift-review", func(ctx context.Context) {
+		f.svc.ReportCheck(ctx, slow.Number, "nightshift-review", "passed", "reviewer agrees")
+	})
+
+	answers(t, "ReportCheck", func() {
+		if err := f.svc.ReportCheck(context.Background(), it.Number, "nightshift-review", "failed", "reviewer disagrees"); err != nil {
+			t.Errorf("ReportCheck: %v", err)
+		}
+	})
+
+	if got, want := f.check(t, rec, "nightshift-review"), (hubtest.Check{Name: "nightshift-review", Status: "failed", Version: 2, Summary: "reviewer disagrees"}); got != want {
+		t.Errorf("the hub holds the check %+v, want %+v", got, want)
+	}
+}

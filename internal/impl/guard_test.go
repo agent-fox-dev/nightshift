@@ -2,9 +2,12 @@ package impl_test
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 )
@@ -154,4 +157,24 @@ func TestDependencyGuard_ReadsTheDefaultBranchOnceInThirtySeconds(t *testing.T) 
 	if got := len(f.hub.Requests()) - seen; got != 1 {
 		t.Errorf("for a default branch that did not move the guard sent the hub %d requests, want 1", got)
 	}
+}
+
+func TestDependencyGuard_IsNotDelayedByAReadForAnotherItemTheHubDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.repo.AddCommit(t, tree(t, beta), "Add the package 03")
+	slow := f.planned(t)
+	held := f.drafted(t, slow.Number, greeting.needing("03").files(t))
+	it := f.planned(t)
+	f.drafted(t, it.Number, greeting.needing("03").files(t))
+	f.holding(t, hubtest.RouteChange, http.MethodGet, fmt.Sprintf("/changes/%d", held.Change), func(ctx context.Context) {
+		f.svc.DependencyGuard(ctx, slow)
+	})
+
+	answers(t, "DependencyGuard", func() {
+		allowed, reason, err := f.svc.DependencyGuard(context.Background(), it)
+		if err != nil || allowed || reason != "package 03 on main" {
+			t.Errorf("the guard answered (%v, %q, %v), want (false, %q) and no error", allowed, reason, err, "package 03 on main")
+		}
+	})
 }

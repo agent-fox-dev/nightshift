@@ -900,3 +900,44 @@ func eventually(t *testing.T, what string, ok func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// holding starts call while the hub never answers the route, waits until
+// the hub holds its request, the one of method for a path that ends in
+// suffix, and lets the hub answer the route again: that one request stays
+// held, and call with it, until the test ends.
+func (f *fixture) holding(t *testing.T, route, method, suffix string, call func(ctx context.Context)) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	f.hub.SetError(route, &hubtest.ErrorAnswer{Status: hubtest.Hang})
+	go func() {
+		defer close(done)
+		call(ctx)
+	}()
+	for deadline := time.Now().Add(10 * time.Second); len(f.hub.Sent(method, suffix)) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the hub saw no %s of %s to hold", method, suffix)
+		}
+	}
+	f.hub.SetError(route, nil)
+}
+
+// answers runs call and fails the test when it has not returned after
+// five seconds: it waits for something another item holds.
+func answers(t *testing.T, what string, call func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		call()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not return in 5s while the hub holds a request of another item", what)
+	}
+}

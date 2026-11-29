@@ -134,9 +134,10 @@ type Service struct {
 	followers  map[string]Follower
 	carries    map[int64]*sync.Mutex
 
-	// sending makes the check reports be sent one at a time, and blocking
-	// the blocked decisions be opened one at a time.
-	sending  sync.Mutex
+	// sending makes the check reports of an item be sent one at a time,
+	// and blocking the blocked decisions be opened one at a time. The
+	// reports of one item never wait for the hub's answer to another's.
+	sending  keyed[int64]
 	blocking sync.Mutex
 
 	// restoring guards restores, the lock of each item's restore of its
@@ -144,10 +145,39 @@ type Service struct {
 	restoring sync.Mutex
 	restores  map[int64]*sync.Mutex
 
-	// guard makes the dependency guard's reads of the hub run one at a
-	// time and guards branches.
+	// guarding makes the dependency guard read an item's dependencies
+	// once, and reading makes it read a workspace's default branch one
+	// caller at a time: the lock of a workspace guards its entry of
+	// branches and what the entry holds, and guard the map itself. The
+	// guard of one item never waits for the hub's answer to a read for
+	// another item or workspace.
+	guarding keyed[int64]
+	reading  keyed[string]
 	guard    sync.Mutex
 	branches map[string]*branchState
+}
+
+// keyed is a lock for each key, an item or a workspace, so that work on
+// one never waits for a call to the hub made for another.
+type keyed[K comparable] struct {
+	mu    sync.Mutex
+	locks map[K]*sync.Mutex
+}
+
+// lock takes the lock of key and returns its release.
+func (k *keyed[K]) lock(key K) func() {
+	k.mu.Lock()
+	l := k.locks[key]
+	if l == nil {
+		if k.locks == nil {
+			k.locks = map[K]*sync.Mutex{}
+		}
+		l = &sync.Mutex{}
+		k.locks[key] = l
+	}
+	k.mu.Unlock()
+	l.Lock()
+	return l.Unlock
 }
 
 // New returns the service kept in c.Store.
