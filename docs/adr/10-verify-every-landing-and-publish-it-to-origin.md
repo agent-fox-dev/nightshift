@@ -46,6 +46,49 @@ drift from the package.
   `Impl.UsePackageOf` and `Hub.Revert` are added by the changes that add
   them to `internal/impl` and to the hub client, so that the daemon passes
   its real services from the start (`internal/health/health.go`).
+- **A repair item is moved to `ready` before it gets its finding, and a
+  start guard holds its sessions until it has it.** `impl.Rework` refuses
+  an item in `new`, as its tests require, so the repair is asked in the
+  order `CreateLinked`, `UsePackageOf`, `SetClass`, `SetRepair`, the move
+  from `new` to `ready`, `Rework`, each recorded with the incident when it
+  succeeded (`repair_done`). The guard `repair`
+  (`health.Service.RepairGuard`, registered in `internal/daemon/run.go`)
+  refuses a session of the repair item of an open incident until `Rework`
+  is recorded, so that no implementer starts on a repair without its
+  finding (`internal/health/repair.go`,
+  `TestVerifyStep_StartsOneRepairItemForTheFailedLanding`).
+- **A repair item a stop left without its record is found again**: before
+  creating one, the step takes a linked defect of the item whose text is
+  the incident's, so that a stop between `CreateLinked` and the store
+  makes no second repair item (`internal/health/repair.go`).
+- **`UsePackageOf` stores the directory it resolves for the other item**
+  (`impl_items.used_package`), which `packageDir` takes before the item's
+  own source and plan. **An item that uses another item's package and has
+  no change is given its waiting findings as a rework**, and the accept of
+  that rework opens its change from the branch it pushed: the package is
+  implemented already, so a session asked to implement it would find
+  nothing to do (`internal/impl/step.go`, `internal/impl/rework.go`,
+  `TestStep_ReworksTheParentsPackageForALinkedItemThatUsesIt`).
+- **A repair that ends stores its reason first**, as the incident's
+  `reason`, then closes the decisions its item waits on (an `approval`
+  excepted) and abandons the item, and only then moves the incident to
+  `reverting`: a stop in between ends the repair with the same reason
+  (`TestVerifyStep_EndsARepairThatWaitsOnADecisionOrIsAbandoned`). The
+  output of the failed health command stays in the incident's runs.
+- **A health command that fails on the commit the repair landed as moves
+  the incident to `reverting`** with the reason `health command exited
+  <N>` or `health command timed out`, in the store of the run itself, as a
+  repair that ended does: the revert reads the phase and the reason, and
+  the run is not asked again. The run on that commit is recorded once, and
+  a step called again after a pass goes on from it rather than running the
+  command a second time
+  (`TestVerifyStep_VerifiesTheCommitTheRepairLandedAs`).
+- **The lock per workspace is the lock per incident**: a workspace has
+  one open incident at most, so the steps of the item and of its repair
+  item never advance it at once (`internal/health/verify.go`).
+- **The repair item's text is cut to what an item takes**
+  (`item.MaxText`) by leaving out the oldest lines of the output; the
+  finding carries the whole tail of 200 lines.
 
 ## Consequences
 
@@ -60,5 +103,11 @@ drift from the package.
   `TestVerifyStep_DecidesNothingWhenTheHealthCommandCannotRun` and
   `TestVerifyStep_WaitsWhileTheWorkspaceIsRedAndThenRunsOnTheHead`
   (`internal/health/verify_test.go`);
+  `TestVerifyStep_StartsOneRepairItemForTheFailedLanding`,
+  `TestVerifyStep_VerifiesTheCommitTheRepairLandedAs` and
+  `TestVerifyStep_EndsARepairThatWaitsOnADecisionOrIsAbandoned`
+  (`internal/health/repair_test.go`);
+  `TestStep_ReworksTheParentsPackageForALinkedItemThatUsesIt`
+  (`internal/impl/start_test.go`);
   `TestDaemon_RunsTheHealthCommandOnTheLandedCommitOfAVerifyingItem`
   (`internal/daemon/e2e_test.go`).

@@ -131,6 +131,9 @@ func init() {
 		// The result document of an item's session that was accepted, kept
 		// until what follows the accept was done; NULL for none.
 		`ALTER TABLE impl_items ADD COLUMN accepted_result TEXT`,
+		// The directory of the package of another item that the item is
+		// implemented with, empty for one that has its own.
+		`ALTER TABLE impl_items ADD COLUMN used_package TEXT NOT NULL DEFAULT ''`,
 	)
 }
 

@@ -158,6 +158,61 @@ func TestStep_AsksForNoSessionOfAnItemWithoutAPackage(t *testing.T) {
 	}
 }
 
+func TestStep_ReworksTheParentsPackageForALinkedItemThatUsesIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	parent := f.planned(t)
+	// The parent landed: the default branch, of which the linked item's
+	// fork is a copy, holds its package finished.
+	f.repo.AddCommit(t, implemented(t, greeting.Finished()), "Land the greeting")
+	linked, err := f.items.CreateLinked(ctx, parent.Number, item.KindDefect, "Repair main after change demo#1")
+	if err != nil {
+		t.Fatalf("CreateLinked: %v", err)
+	}
+	linked = f.move(t, linked.Number, item.StateReady)
+	if err := f.svc.UsePackageOf(ctx, linked.Number, parent.Number); err != nil {
+		t.Fatalf("UsePackageOf: %v", err)
+	}
+	f.rework(t, linked.Number, impl.Finding{ID: "health-1", Source: impl.SourceHealth, Text: "health command failed", Output: "FAIL greet"})
+	seen := f.evaluations()
+	fixed := implemented(t, greeting.Finished())
+	fixed["greet.go"] = "package greet\n\n// Greet greets the person.\nfunc Greet() string { return \"hello again\" }\n"
+	f.sessions.Then(f.pushing(t, fixed, `{"outcome": "reworked", "replies": [{"id": "health-1", "action": "fixed", "text": "fixed"}]}`))
+
+	f.step(t, linked.Number)
+
+	asked := f.sessions.Asked()
+	if len(asked) != 1 {
+		t.Fatalf("the step asked for %d sessions, want 1: %+v", len(asked), asked)
+	}
+	rec, err := f.changes.Get(ctx, linked.Number)
+	if err != nil {
+		t.Fatalf("the linked item's fork: %v", err)
+	}
+	req, prompt := asked[0], "/af-impl .specs/12_greeting --unattended --rework {input:findings} --result {result}"
+	if req.Item != linked.Number || req.Role != session.RoleImplementer || req.Fork != rec.Fork || req.Branch != rec.Branch || req.Prompt != prompt {
+		t.Errorf("the step asked for %+v, want an implementer session of item %d on %s at %s with the prompt %q",
+			req.Spec, linked.Number, rec.Fork, rec.Branch, prompt)
+	}
+	want := []map[string]any{{"id": "health-1", "source": "health", "text": "health command failed", "output": "FAIL greet"}}
+	if got := findingsOf(t, req); !reflect.DeepEqual(got, want) {
+		t.Errorf("the session's findings are %v, want %v", got, want)
+	}
+	if answers := f.sessions.Accepted(); len(answers) != 1 || answers[0] != nil {
+		t.Fatalf("the accept function answered %v, want nil once", answers)
+	}
+	if rec.Change == 0 {
+		t.Fatal("the linked item has no change after its session pushed its branch")
+	}
+	if got := ids(f.waiting(t, linked.Number)); len(got) != 0 {
+		t.Errorf("the findings %q still wait, want none", got)
+	}
+	if got, want := seen(), []evaluated{{item: linked.Number, change: rec.Change, version: 1}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the evaluation was asked for %+v, want %+v", got, want)
+	}
+}
+
 func TestFollower_MovesAReadyItemWhenItsImplementerStarts(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

@@ -146,17 +146,49 @@ func (c *fakeChanges) Get(_ context.Context, n int64) (change.Record, error) {
 }
 
 // recorder stands in for the plan, implementation and landing services:
-// it records the name and the item of every call, and asks nothing of
-// them.
+// it records every call with the item and the arguments that say what
+// was asked, keeps the findings of each Rework, and asks nothing of them.
+// A call the test made fail fails before it is recorded as done; the
+// hook before, when set, is called first with the call's name.
 type recorder struct {
-	mu    sync.Mutex
-	calls []string
+	mu       sync.Mutex
+	calls    []string
+	findings [][]impl.Finding
+	fails    map[string]int
+	before   func(fn string)
 }
 
-func (r *recorder) record(fn string, n int64) {
+// failNext makes the next count calls of fn fail.
+func (r *recorder) failNext(fn string, count int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, fmt.Sprintf("%s %d", fn, n))
+	if r.fails == nil {
+		r.fails = map[string]int{}
+	}
+	r.fails[fn] = count
+}
+
+// record records the call of fn with args, and returns the error of a
+// call the test made fail.
+func (r *recorder) record(fn string, args ...any) error {
+	r.mu.Lock()
+	before := r.before
+	r.mu.Unlock()
+	if before != nil {
+		before(fn)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	call := fn
+	for _, a := range args {
+		call += fmt.Sprintf(" %v", a)
+	}
+	r.calls = append(r.calls, call)
+	if r.fails[fn] > 0 {
+		r.fails[fn]--
+		return fmt.Errorf("%s: scripted failure", fn)
+	}
+	return nil
 }
 
 // called is every call recorded, in order.
@@ -166,38 +198,46 @@ func (r *recorder) called() []string {
 	return slices.Clone(r.calls)
 }
 
+// reworked is the findings of every Rework, in order.
+func (r *recorder) reworked() [][]impl.Finding {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.findings)
+}
+
 func (r *recorder) Reopen(_ context.Context, n int64, _ string, _ []plan.Evidence) error {
-	r.record("Reopen", n)
-	return nil
+	return r.record("Reopen", n)
 }
 
-func (r *recorder) Rework(_ context.Context, n int64, _ []impl.Finding) error {
-	r.record("Rework", n)
-	return nil
+func (r *recorder) UsePackageOf(_ context.Context, n, of int64) error {
+	return r.record("UsePackageOf", n, of)
 }
 
-func (r *recorder) SetClass(_ context.Context, n int64, _ sched.Class) error {
-	r.record("SetClass", n)
-	return nil
+func (r *recorder) Rework(_ context.Context, n int64, findings []impl.Finding) error {
+	r.mu.Lock()
+	r.findings = append(r.findings, slices.Clone(findings))
+	r.mu.Unlock()
+	return r.record("Rework", n)
 }
 
-func (r *recorder) SetRepair(_ context.Context, n int64, _ bool) error {
-	r.record("SetRepair", n)
-	return nil
+func (r *recorder) SetClass(_ context.Context, n int64, class sched.Class) error {
+	return r.record("SetClass", n, class)
+}
+
+func (r *recorder) SetRepair(_ context.Context, n int64, on bool) error {
+	return r.record("SetRepair", n, on)
 }
 
 func (r *recorder) LandChange(_ context.Context, req land.Request) (land.Outcome, error) {
-	r.record("LandChange", req.Change)
-	return land.Outcome{}, nil
+	return land.Outcome{}, r.record("LandChange", req.Change)
 }
 
 func (r *recorder) OpenApproval(_ context.Context, req land.ApprovalRequest) (inbox.Decision, error) {
-	r.record("OpenApproval", req.Item)
-	return inbox.Decision{}, nil
+	return inbox.Decision{}, r.record("OpenApproval", req.Item)
 }
 
 func (r *recorder) OnApprovalAnswered(string, func(context.Context, land.Approval) error) {
-	r.record("OnApprovalAnswered", 0)
+	_ = r.record("OnApprovalAnswered", 0)
 }
 
 // fakeNotifier records the events it is given.
@@ -279,19 +319,35 @@ func (f *fixture) openItem(t *testing.T) (item.Item, int64) {
 	if err != nil {
 		t.Fatalf("creating an item: %v", err)
 	}
-	for _, to := range []string{item.StateReady, item.StateImplementing, item.StateReviewing, item.StateLanding, item.StateVerifying} {
-		if it, err = f.items.Transition(ctx, it.Number, to, ""); err != nil {
-			t.Fatalf("moving item %d to %s: %v", it.Number, to, err)
+	it = f.walk(t, it.Number, item.StateReady, item.StateImplementing, item.StateReviewing, item.StateLanding, item.StateVerifying)
+	return it, f.openChange(t, it.Number)
+}
+
+// walk moves the item n through the states to, in order, and returns it.
+func (f *fixture) walk(t *testing.T, n int64, to ...string) item.Item {
+	t.Helper()
+	it := f.get(t, n)
+	for _, st := range to {
+		var err error
+		if it, err = f.items.Transition(context.Background(), n, st, ""); err != nil {
+			t.Fatalf("moving item %d to %s: %v", n, st, err)
 		}
 	}
-	branch := fmt.Sprintf("item-%d", it.Number)
-	f.repo.AddCommitTo(t, branch, map[string]string{fmt.Sprintf("greet%d.go", it.Number): "package main\n"}, "Greet")
-	ch, err := f.client.OpenChange(ctx, "demo", hub.NewChange{Source: hub.ChangeSource{Branch: branch}, Title: "Greet", Intent: "Because"})
+	return it
+}
+
+// openChange gives the item n an open change of demo from a branch of its
+// own, which has not landed, and returns the change's number.
+func (f *fixture) openChange(t *testing.T, n int64) int64 {
+	t.Helper()
+	branch := fmt.Sprintf("item-%d", n)
+	f.repo.AddCommitTo(t, branch, map[string]string{fmt.Sprintf("greet%d.go", n): "package main\n"}, "Greet")
+	ch, err := f.client.OpenChange(context.Background(), "demo", hub.NewChange{Source: hub.ChangeSource{Branch: branch}, Title: "Greet", Intent: "Because"})
 	if err != nil {
 		t.Fatalf("OpenChange: %v", err)
 	}
-	f.changes.set(change.Record{Item: it.Number, Workspace: "demo", Branch: branch, Change: ch.Number, ChangeRef: ch.Ref})
-	return it, ch.Number
+	f.changes.set(change.Record{Item: n, Workspace: "demo", Branch: branch, Change: ch.Number, ChangeRef: ch.Ref})
+	return ch.Number
 }
 
 // verifyingItem is openItem with the change landed on demo's main; it
@@ -316,14 +372,25 @@ func (f *fixture) get(t *testing.T, n int64) item.Item {
 // item n, in order.
 func (f *fixture) entries(t *testing.T, n int64, kind string) []string {
 	t.Helper()
+	var out []string
+	for _, e := range f.entriesOf(t, n, kind) {
+		out = append(out, e.Text)
+	}
+	return out
+}
+
+// entriesOf is the entries of kind kind of the thread of the item n, in
+// order.
+func (f *fixture) entriesOf(t *testing.T, n int64, kind string) []inbox.Entry {
+	t.Helper()
 	all, err := f.inbox.Entries(context.Background(), f.get(t, n).Thread)
 	if err != nil {
 		t.Fatalf("the entries of item %d: %v", n, err)
 	}
-	var out []string
+	var out []inbox.Entry
 	for _, e := range all {
 		if e.Kind == kind {
-			out = append(out, e.Text)
+			out = append(out, e)
 		}
 	}
 	return out

@@ -29,10 +29,14 @@ const (
 // item waited while the workspace was red, since its own commit holds
 // without the repair what made the workspace red. A pass moves the item to
 // publishing; a failure turns the workspace red and opens an incident of
-// the item, which stays verifying. While the workspace is red, or another
-// item's incident is open, the item waits; in a held workspace it is left
-// as it is. A health command that could not be run decides nothing: the
-// error is returned, and the scheduler calls the step again.
+// the item, which stays verifying, and starts its repair. While the
+// workspace is red, or another item's incident is open, the item waits;
+// in a held workspace it is left as it is. The step of the item of an
+// incident carries its repair on, and the step of its repair item
+// verifies what the repair landed. A health command that could not be run
+// decides nothing: the error is returned, and the scheduler calls the
+// step again. The steps of one workspace run one at a time, so that the
+// item's step and its repair item's never advance an incident at once.
 func (s *Service) VerifyStep(ctx context.Context, it item.Item) error {
 	unlock, err := s.lock(ctx, it.Workspace)
 	if err != nil {
@@ -43,8 +47,14 @@ func (s *Service) VerifyStep(ctx context.Context, it item.Item) error {
 	if err != nil {
 		return err
 	}
-	if open && (inc.Item == it.Number || inc.RepairItem == it.Number) {
-		return s.announce(ctx, inc, it)
+	switch {
+	case open && inc.Item == it.Number:
+		if err := s.announce(ctx, inc, it); err != nil {
+			return err
+		}
+		return s.repair(ctx, inc, it)
+	case open && inc.RepairItem == it.Number:
+		return s.verifyRepair(ctx, inc, it)
 	}
 	ws, err := s.cfg.Workspaces.Get(ctx, it.Workspace)
 	if err != nil {
@@ -89,16 +99,22 @@ func (s *Service) commitOf(ctx context.Context, it item.Item) (string, error) {
 		}
 		return w.HeadSHA, nil
 	}
-	rec, err := s.cfg.Changes.Get(ctx, it.Number)
+	return s.landedCommit(ctx, it.Number)
+}
+
+// landedCommit is the commit the change of the item n landed as. A change
+// that cannot be read or has not landed is an error.
+func (s *Service) landedCommit(ctx context.Context, n int64) (string, error) {
+	rec, err := s.cfg.Changes.Get(ctx, n)
 	if err != nil {
-		return "", fmt.Errorf("item %d: the change: %w", it.Number, err)
+		return "", fmt.Errorf("item %d: the change: %w", n, err)
 	}
 	ch, err := s.cfg.Hub.Change(ctx, rec.Workspace, rec.Change)
 	if err != nil {
-		return "", fmt.Errorf("item %d: %w", it.Number, err)
+		return "", fmt.Errorf("item %d: %w", n, err)
 	}
 	if ch.State != "landed" || ch.Landed == nil || ch.Landed.SHA == "" {
-		return "", fmt.Errorf("item %d: the change %s#%d is %s, not landed", it.Number, rec.Workspace, rec.Change, ch.State)
+		return "", fmt.Errorf("item %d: the change %s#%d is %s, not landed", n, rec.Workspace, rec.Change, ch.State)
 	}
 	return ch.Landed.SHA, nil
 }
@@ -119,18 +135,15 @@ func (s *Service) pass(ctx context.Context, it item.Item, commit string) error {
 }
 
 // fail opens the incident of the item's failed health command on commit,
-// with the entry that says so in the same transaction, and announces it.
+// with the entry that says so in the same transaction, announces it and
+// starts its repair.
 // The incident comes before the workspace's state: a stop between the two
 // leaves an open incident, which the item's next step announces, rather
 // than a red workspace no incident would ever make green again.
 func (s *Service) fail(ctx context.Context, it item.Item, commit string, res command.Result) error {
-	output := res.Tail[max(0, len(res.Tail)-TailLines):]
-	result := "exited " + strconv.Itoa(res.ExitCode)
-	if res.TimedOut {
-		result = "timed out"
-	}
-	reason := "health command " + result + " on " + commit
-	runs, err := json.Marshal([]Run{{Commit: commit, Result: result, Output: output}})
+	run := runOf(commit, res)
+	reason := "health command " + run.Result + " on " + commit
+	runs, err := json.Marshal([]Run{run})
 	if err != nil {
 		return err
 	}
@@ -151,7 +164,26 @@ func (s *Service) fail(ctx context.Context, it item.Item, commit string, res com
 	if err != nil {
 		return fmt.Errorf("item %d: storing the incident: %w", it.Number, err)
 	}
-	return s.announce(ctx, Incident{ID: id, Workspace: it.Workspace, Item: it.Number}, it)
+	if err := s.announce(ctx, Incident{ID: id, Workspace: it.Workspace, Item: it.Number}, it); err != nil {
+		return err
+	}
+	inc, _, err := s.Incident(ctx, it.Workspace)
+	if err != nil {
+		return err
+	}
+	return s.repair(ctx, inc, it)
+}
+
+// runOf is the run of the health command on commit that ended with res,
+// with the last lines of the output of one that failed.
+func runOf(commit string, res command.Result) Run {
+	switch {
+	case res.TimedOut:
+		return Run{Commit: commit, Result: "timed out", Output: res.Tail[max(0, len(res.Tail)-TailLines):]}
+	case res.ExitCode != 0:
+		return Run{Commit: commit, Result: "exited " + strconv.Itoa(res.ExitCode), Output: res.Tail[max(0, len(res.Tail)-TailLines):]}
+	}
+	return Run{Commit: commit, Result: resultPassed}
 }
 
 // announce makes the workspace of the incident inc of the item it red,

@@ -107,8 +107,9 @@ type Plans interface {
 }
 
 // Impl is what the service asks of the implementation for a repair: its
-// finding and its class.
+// package, its finding and its class.
 type Impl interface {
+	UsePackageOf(ctx context.Context, n, of int64) error
 	Rework(ctx context.Context, n int64, findings []impl.Finding) error
 	SetClass(ctx context.Context, n int64, class sched.Class) error
 }

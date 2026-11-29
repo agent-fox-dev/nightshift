@@ -446,12 +446,15 @@ func (d *Daemon) wireLanding(st *store.Store) error {
 
 // wireHealth builds the service that runs the health command on every
 // landed commit, over the services that plan, implement and land an
-// item, and registers its step.
+// item, and registers its step and the start guard of the repair items.
 func (d *Daemon) wireHealth(st *store.Store, log *event.Log) {
 	d.health = health.New(health.Config{
 		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Changes: d.changes,
 		Plans: d.plans, Impl: d.impl, Land: d.land, Hub: d.hub, Notifier: d.notifier, Now: d.clock(),
 	})
+	// A repair item is ready before it has its finding (ADR 10); the guard
+	// holds its sessions until then, with or without the steps.
+	d.sched.RegisterGuard(health.GuardName, d.health.RepairGuard)
 	if !d.env.NoPublishSteps {
 		d.sched.RegisterStep(item.StateVerifying, d.health.VerifyStep)
 	}
