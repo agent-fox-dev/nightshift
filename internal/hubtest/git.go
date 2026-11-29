@@ -455,8 +455,13 @@ func buildFixture() ([]fixtureFile, error) {
 		return nil, err
 	}
 	// Pushes are taken without a REMOTE_USER, and with their push options,
-	// as Parley takes them.
-	for _, kv := range [][2]string{{"http.receivepack", "true"}, {"receive.advertisePushOptions", "true"}} {
+	// as Parley takes them. No git run in a repository starts its automatic
+	// maintenance, which goes on in the background after the command and
+	// writes in the repository while the hub copies it for a fork.
+	for _, kv := range [][2]string{
+		{"http.receivepack", "true"}, {"receive.advertisePushOptions", "true"},
+		{"maintenance.auto", "false"}, {"gc.auto", "0"},
+	} {
 		if _, err := runGit(dir, nil, "", "config", kv[0], kv[1]); err != nil {
 			return nil, err
 		}
