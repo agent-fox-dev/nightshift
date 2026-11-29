@@ -87,7 +87,7 @@ func (c *Client) Change(ctx context.Context, slug string, number int64, include 
 		path += "?include=" + url.QueryEscape(strings.Join(include, ","))
 	}
 	var ch Change
-	if err := c.call(ctx, http.MethodGet, path, &ch); err != nil {
+	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &ch); err != nil {
 		return Change{}, fmt.Errorf("reading the change %d of %s: %w", number, slug, err)
 	}
 	return ch, nil
@@ -115,7 +115,7 @@ func (c *Client) SetChangeState(ctx context.Context, slug string, number int64, 
 // reverted_by.
 func (c *Client) Revert(ctx context.Context, slug string, number int64) (Change, error) {
 	var ch Change
-	if err := c.call(ctx, http.MethodPost, changePath(slug, number)+"/revert", &ch); err != nil {
+	if err := c.sendJSON(ctx, http.MethodPost, changePath(slug, number)+"/revert", nil, &ch); err != nil {
 		return Change{}, fmt.Errorf("reverting the change %d of %s: %w", number, slug, err)
 	}
 	return ch, nil
@@ -303,7 +303,7 @@ func (c *Client) Land(ctx context.Context, slug string, number int64, body LandB
 // land_not_found.
 func (c *Client) LandAttempt(ctx context.Context, slug, id string) (LandAttempt, error) {
 	var a LandAttempt
-	if err := c.call(ctx, http.MethodGet, workspacePath(slug)+"/lands/"+url.PathEscape(id), &a); err != nil {
+	if err := c.sendJSON(ctx, http.MethodGet, workspacePath(slug)+"/lands/"+url.PathEscape(id), nil, &a); err != nil {
 		return LandAttempt{}, fmt.Errorf("reading the land attempt %s of %s: %w", id, slug, err)
 	}
 	return a, nil

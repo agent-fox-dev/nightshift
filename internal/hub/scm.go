@@ -68,7 +68,7 @@ func (c *Client) Tree(ctx context.Context, slug, ref, path string) ([]TreeEntry,
 			Items      []TreeEntry `json:"items"`
 			NextCursor *string     `json:"next_cursor"`
 		}
-		if err := c.call(ctx, http.MethodGet, workspacePath(slug)+"/scm/tree?"+query.Encode(), &page); err != nil {
+		if err := c.sendJSON(ctx, http.MethodGet, workspacePath(slug)+"/scm/tree?"+query.Encode(), nil, &page); err != nil {
 			return nil, fmt.Errorf("listing %s of %s at %s: %w", path, slug, ref, err)
 		}
 		entries = append(entries, page.Items...)
@@ -156,7 +156,7 @@ type Diff struct {
 func (c *Client) Diff(ctx context.Context, slug, base, head string) (Diff, error) {
 	query := url.Values{"base": {base}, "head": {head}, "mode": {"merge_base"}}
 	var d Diff
-	if err := c.call(ctx, http.MethodGet, workspacePath(slug)+"/scm/diff?"+query.Encode(), &d); err != nil {
+	if err := c.sendJSON(ctx, http.MethodGet, workspacePath(slug)+"/scm/diff?"+query.Encode(), nil, &d); err != nil {
 		return Diff{}, fmt.Errorf("reading the diff of %s against %s of %s: %w", head, base, slug, err)
 	}
 	return d, nil

@@ -97,11 +97,10 @@ func (s *Service) prepare(ctx context.Context, r *Rule) error {
 	if r.Fork == "" {
 		slug := r.Workspace + "--" + r.key()
 		f, err := s.c.Hub.CreateFork(ctx, r.Workspace, r.key(), fmt.Sprintf("Rule for decision %d", r.Decision))
-		var he *hub.Error
 		switch {
 		case err == nil && f.Workspace.Slug != "":
 			slug = f.Workspace.Slug
-		case errors.As(err, &he) && he.Status == http.StatusConflict && he.Named("conflict"):
+		case hub.Answered(err, http.StatusConflict, "conflict"):
 			// The fork was created before a stop.
 		case err != nil:
 			return err

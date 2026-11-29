@@ -146,7 +146,7 @@ func (s *Service) EnsureFork(ctx context.Context, n int64) (Record, error) {
 	switch {
 	case err == nil:
 		rec.Fork, remote = fork.Workspace.Slug, fork.Remote
-	case answered(err, http.StatusConflict, "conflict"):
+	case hub.Answered(err, http.StatusConflict, "conflict"):
 		ws, err := s.hub.Workspace(ctx, it.Workspace+"--"+name)
 		if err != nil {
 			return Record{}, err
@@ -201,7 +201,7 @@ func (s *Service) Head(ctx context.Context, n int64) (string, error) {
 		return "", ErrHubUnavailable
 	}
 	ref, err := s.hub.Ref(ctx, rec.Fork, rec.Branch)
-	if answered(err, http.StatusNotFound, "ref_not_found") {
+	if hub.Answered(err, http.StatusNotFound, "ref_not_found") {
 		return "", fmt.Errorf("item %d: the branch %s of %s: %w", n, rec.Branch, rec.Fork, ErrNoBranch)
 	}
 	if err != nil {
@@ -255,7 +255,7 @@ func (s *Service) OpenDraft(ctx context.Context, n int64, title, intent, session
 	switch {
 	case err == nil:
 		rec.Change, rec.ChangeRef = opened.Number, opened.Ref
-	case answered(err, http.StatusConflict, "change_exists"):
+	case hub.Answered(err, http.StatusConflict, "change_exists"):
 		// The details name the change the branch has.
 		var he *hub.Error
 		var existing struct {
@@ -321,7 +321,7 @@ func (s *Service) Abandon(ctx context.Context, n int64, reason string) error {
 		return err
 	}
 	_, err = s.hub.AbandonChange(ctx, rec.Workspace, rec.Change, reason)
-	if answered(err, http.StatusConflict, "change_closed") {
+	if hub.Answered(err, http.StatusConflict, "change_closed") {
 		return nil
 	}
 	if err != nil {
@@ -353,12 +353,6 @@ func (s *Service) read(ctx context.Context, n int64) (Record, error) {
 // change object carries no URL of a page.
 func (s *Service) changeURL(workspace string, number int64) string {
 	return s.hub.Endpoint() + "/api/v1/workspaces/" + workspace + "/changes/" + strconv.FormatInt(number, 10)
-}
-
-// answered reports whether err holds the hub's answer status named name.
-func answered(err error, status int, name string) bool {
-	var he *hub.Error
-	return errors.As(err, &he) && he.Status == status && he.Named(name)
 }
 
 // cut is s cut to its first n characters.

@@ -83,8 +83,7 @@ func (s *Service) LoadPackage(ctx context.Context, slug, ref, dir string) (*afsp
 // notThere reports whether err is the hub's answer that a path or a
 // revision does not exist.
 func notThere(err error) bool {
-	var he *hub.Error
-	return errors.As(err, &he) && he.Status == http.StatusNotFound && (he.Named("path_not_found") || he.Named("ref_not_found"))
+	return hub.Answered(err, http.StatusNotFound, "path_not_found") || hub.Answered(err, http.StatusNotFound, "ref_not_found")
 }
 
 // packageDir is the directory of the package the item it implements: the

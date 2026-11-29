@@ -264,17 +264,11 @@ func (s *Service) restore(ctx context.Context, n int64, r restore) error {
 
 // absent reports whether err is the hub's answer for a ref the workspace
 // does not have.
-func absent(err error) bool {
-	var he *hub.Error
-	return errors.As(err, &he) && he.Status == http.StatusNotFound && he.Named("ref_not_found")
-}
+func absent(err error) bool { return hub.Answered(err, http.StatusNotFound, "ref_not_found") }
 
 // exists reports whether err is the hub's answer for a branch that is
 // there already.
-func exists(err error) bool {
-	var he *hub.Error
-	return errors.As(err, &he) && he.Status == http.StatusConflict && he.Named("ref_exists")
-}
+func exists(err error) bool { return hub.Answered(err, http.StatusConflict, "ref_exists") }
 
 // commitPlan commits the package text kept for the item n to the item's
 // branch on its new fork, which rec names, on top of the fork's default

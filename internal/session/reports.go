@@ -299,7 +299,4 @@ func retry(err error) bool {
 
 // notActive reports whether the hub answered that the session has ended,
 // which ends the tries of its usage report.
-func notActive(err error) bool {
-	var he *hub.Error
-	return errors.As(err, &he) && he.Status == http.StatusConflict && he.Named("session_not_active")
-}
+func notActive(err error) bool { return hub.Answered(err, http.StatusConflict, "session_not_active") }
