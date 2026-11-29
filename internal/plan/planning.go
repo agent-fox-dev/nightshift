@@ -89,7 +89,22 @@ const (
 //
 // A daemon that died between the push of the activation and the item's
 // move finds the package active at its next call and only moves the item.
+//
+// A finding of the person that came after the last round, during its
+// revision or since, is followed first: planning does not end while one
+// waits (ADR 11). The plan goes back to a revision for the person's
+// findings alone, which is reviewed as any other: the verdict that ended
+// the rounds is not the revision's.
 func (s *Service) ended(ctx context.Context, it item.Item, p Plan) error {
+	if len(p.Pending) > 0 {
+		_, err := s.update(ctx, it, func(_ *event.Tx, p *Plan) error {
+			if p.Phase == PhaseEnded && len(p.Pending) > 0 {
+				p.Findings, p.Verdict, p.Phase = nil, "", PhaseRevise
+			}
+			return nil
+		})
+		return err
+	}
 	if (it.PlanApproval && !p.NoPlanApproval) || p.Verdict != session.VerdictAgree {
 		_, err := s.items.Transition(ctx, it.Number, item.StateAwaitingApproval, reasonForApproval)
 		return err

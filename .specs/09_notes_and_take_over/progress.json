@@ -3,31 +3,714 @@
   "spec_id": "09",
   "spec_name": "notes_and_take_over",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-29T15:47:49Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_HandsTheNoteToThePackageThatRunsTheItemsNextSession",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/note:TestNoteRoute_KeepsTheNoteOfASpecItemForItsImplementation",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/note:TestNoteRoute_KeepsNothingOfANoteWhoseHandOverFailed",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemNote_PrintsTheNoteOrTheRefusal/the_note",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemNote_PrintsTheNoteOrTheRefusal/the_note_with_--json",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_RefusesWhatItCannotTake",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemNote_RefusesAWrongCommandLine",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_RefusesANoteToAnItemThatHasLanded",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemNote_PrintsTheNoteOrTheRefusal/a_note_to_an_item_that_has_landed",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/note:TestPending_AnswersTheUndeliveredNotesOfTheItemInTheirOrder",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/note:TestDelivery_MarksTheNotesACompletedImplementerSessionWasGiven",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/note:TestDelivery_MarksThePlannersNotesOnceNoneOfItsFindingsWaits",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            },
+            {
+              "test": "./internal/plan:TestPendingFindings_CountsThePersonsFindingsNoRevisionWasGivenYet",
+              "failed": {
+                "at": "2026-11-29T14:35:33Z",
+                "tree": "1e1e00deb9eeffd4668d224b1c524208c8e7677e"
+              },
+              "passed": {
+                "at": "2026-11-29T14:40:28Z",
+                "tree": "0b3171bae208b3251d15b5dbc5bf7e11fb7d9249"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_ReworksANoteGivenWhileTheImplementerRunsAndOneThatWithdrawsALanding",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            },
+            {
+              "test": "./internal/impl:TestStep_StartsAReworkWithTheFindingsWaiting/a_package_with_a_task_to_do_and_a_finding_of_the_person",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            },
+            {
+              "test": "./internal/impl:TestStep_TakesThePersonsFindingsGivenWithTheFirstImplementationOutOfTheWaitingOnes",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_SendsBackThePlanOfAnItemAwaitingApprovalWithTheNote",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            },
+            {
+              "test": "./internal/plan:TestReviseWith_ClosesThePlanDecisionWithTheReasonGiven",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_GivesThePlannerTheNotesOfARunningPlanAndOfOneBeforeThePerson",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            },
+            {
+              "test": "./internal/plan:TestStepPlanning_RevisesForAFindingOfThePersonBeforePlanningEnds",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_WithdrawsTheLandingBeforeTheNoteStartsARework",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_ReworksANoteGivenWhileTheImplementerRunsAndOneThatWithdrawsALanding",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.6",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_RefusesANoteToALandingItemWhoseChangeLanded",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.7",
+          "tests": [
+            {
+              "test": "./internal/note:TestNoteRoute_KeepsNothingOfANoteWhoseHandOverFailed",
+              "failed": {
+                "at": "2026-11-29T14:51:07Z",
+                "tree": "61f21830c99a2719c4b46af7d7c41530d8416557"
+              },
+              "passed": {
+                "at": "2026-11-29T14:56:15Z",
+                "tree": "18af017ad346fe3e018b7198b86cce8d63f7663c"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-3.1",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOverRoute_HoldsTheItemAndTellsWhereToPush",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemTakeOver_PrintsWhereToPushOrTheRefusal",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.2",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOver_HoldsTheItemUntilItIsGivenBack",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.3",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOverRoute_RefusesWhatCannotBeTakenOver",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemTakeOver_PrintsWhereToPushOrTheRefusal",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            },
+            {
+              "test": "./internal/cli:TestItemTakeOver_RefusesAWrongCommandLine",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.4",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOverRoute_RefusesWhileTheVersionCannotBeRead",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-3.5",
+          "tests": [
+            {
+              "test": "./internal/sched:TestHoldItem_HoldsTheItemAsAPauseDoes",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            },
+            {
+              "test": "./internal/sched:TestHoldItem_RefusesAnUnknownOrEndedItem",
+              "failed": {
+                "at": "2026-11-29T15:05:05Z",
+                "tree": "22d82fd073f9e92b8547f02b424850469122d75a"
+              },
+              "passed": {
+                "at": "2026-11-29T15:12:43Z",
+                "tree": "25f1c3f444a5729adbd215b6a5122627bebb3364"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-4.1",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestRegisterOption_AddsTheTakeOverAfterTheOptionsOfEachKind",
+              "failed": {
+                "at": "2026-11-29T15:18:42Z",
+                "tree": "308aa44d6d64ca3e523b773a7604b26af986b99d"
+              },
+              "passed": {
+                "at": "2026-11-29T15:22:47Z",
+                "tree": "5eeb0ad7d77873cb3af15ade22fba2e9fd8f8d0c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.2",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestRegisterOption_RefusesTheFirstKindNotDeclared",
+              "failed": {
+                "at": "2026-11-29T15:18:42Z",
+                "tree": "308aa44d6d64ca3e523b773a7604b26af986b99d"
+              },
+              "passed": {
+                "at": "2026-11-29T15:22:47Z",
+                "tree": "5eeb0ad7d77873cb3af15ade22fba2e9fd8f8d0c"
+              }
+            },
+            {
+              "test": "./internal/daemon:TestRun_AKindOfTheTakeOverThatIsNotDeclaredEndsTheStart",
+              "failed": {
+                "at": "2026-11-29T15:18:42Z",
+                "tree": "308aa44d6d64ca3e523b773a7604b26af986b99d"
+              },
+              "passed": {
+                "at": "2026-11-29T15:22:47Z",
+                "tree": "5eeb0ad7d77873cb3af15ade22fba2e9fd8f8d0c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.3",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOverOption_TakesTheItemOverAndLeavesItsOtherDecisionsOpen",
+              "failed": {
+                "at": "2026-11-29T15:18:42Z",
+                "tree": "308aa44d6d64ca3e523b773a7604b26af986b99d"
+              },
+              "passed": {
+                "at": "2026-11-29T15:22:47Z",
+                "tree": "5eeb0ad7d77873cb3af15ade22fba2e9fd8f8d0c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.4",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOverOption_OpensTheDecisionAgainForAnItemWithNoChange",
+              "failed": {
+                "at": "2026-11-29T15:18:42Z",
+                "tree": "308aa44d6d64ca3e523b773a7604b26af986b99d"
+              },
+              "passed": {
+                "at": "2026-11-29T15:22:47Z",
+                "tree": "5eeb0ad7d77873cb3af15ade22fba2e9fd8f8d0c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-4.5",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestTakeOverOption_TriesAgainWhileTheVersionCannotBeRead",
+              "failed": {
+                "at": "2026-11-29T15:18:42Z",
+                "tree": "308aa44d6d64ca3e523b773a7604b26af986b99d"
+              },
+              "passed": {
+                "at": "2026-11-29T15:22:47Z",
+                "tree": "5eeb0ad7d77873cb3af15ade22fba2e9fd8f8d0c"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 5,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-5.1",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestGiveBack_ClosesTheDecisionsOfAnItemWithANewerVersionForItsStep",
+              "failed": {
+                "at": "2026-11-29T15:30:01Z",
+                "tree": "9c8cf2cf8592fa9248ecd6c56261c4b07c53aad8"
+              },
+              "passed": {
+                "at": "2026-11-29T15:38:36Z",
+                "tree": "39b72fea58c4466a9d8a1f1109445ef38e1a6005"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.2",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestGiveBack_LetsTheItemGoOnWithTheStepOfItsState",
+              "failed": {
+                "at": "2026-11-29T15:30:01Z",
+                "tree": "9c8cf2cf8592fa9248ecd6c56261c4b07c53aad8"
+              },
+              "passed": {
+                "at": "2026-11-29T15:38:36Z",
+                "tree": "39b72fea58c4466a9d8a1f1109445ef38e1a6005"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.3",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestGiveBack_EndsTheTakeOverAllTheSameWhenTheVersionCannotBeRead",
+              "failed": {
+                "at": "2026-11-29T15:30:01Z",
+                "tree": "9c8cf2cf8592fa9248ecd6c56261c4b07c53aad8"
+              },
+              "passed": {
+                "at": "2026-11-29T15:38:36Z",
+                "tree": "39b72fea58c4466a9d8a1f1109445ef38e1a6005"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.4",
+          "tests": [
+            {
+              "test": "./internal/takeover:TestGiveBack_ChangesNothingAtTheResumeOfAnItemNotTakenOver",
+              "failed": {
+                "at": "2026-11-29T15:30:01Z",
+                "tree": "9c8cf2cf8592fa9248ecd6c56261c4b07c53aad8"
+              },
+              "passed": {
+                "at": "2026-11-29T15:38:36Z",
+                "tree": "39b72fea58c4466a9d8a1f1109445ef38e1a6005"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-5.5",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_LandsTheVersionThePersonPushedToAnItemTheyTookOver",
+              "failed": {
+                "at": "2026-11-29T15:30:01Z",
+                "tree": "9c8cf2cf8592fa9248ecd6c56261c4b07c53aad8"
+              },
+              "passed": {
+                "at": "2026-11-29T15:38:36Z",
+                "tree": "39b72fea58c4466a9d8a1f1109445ef38e1a6005"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the smoke test was written test-first in task 2 (e3d78bc), where speca recorded it failing; the integration task runs it on the finished branch",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_ReworksANoteGivenWhileTheImplementerRunsAndOneThatWithdrawsALanding",
+              "passed": {
+                "at": "2026-11-29T15:47:43Z",
+                "tree": "c2644ceb543dd7ae7f8c310cd687d739797686b6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "the smoke test was written test-first in task 2 (e3d78bc), where speca recorded it failing; PATH-2 starts where PATH-1 ends, in the same test",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_ReworksANoteGivenWhileTheImplementerRunsAndOneThatWithdrawsALanding",
+              "passed": {
+                "at": "2026-11-29T15:47:43Z",
+                "tree": "c2644ceb543dd7ae7f8c310cd687d739797686b6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "no_red": "the smoke test was written test-first in task 2 (e3d78bc), where speca recorded it failing",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_GivesThePlannerTheNotesOfARunningPlanAndOfOneBeforeThePerson",
+              "passed": {
+                "at": "2026-11-29T15:47:43Z",
+                "tree": "c2644ceb543dd7ae7f8c310cd687d739797686b6"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-4",
+          "no_red": "the smoke test was written test-first in task 5 (173a47d), where speca recorded it failing",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_LandsTheVersionThePersonPushedToAnItemTheyTookOver",
+              "passed": {
+                "at": "2026-11-29T15:47:43Z",
+                "tree": "c2644ceb543dd7ae7f8c310cd687d739797686b6"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

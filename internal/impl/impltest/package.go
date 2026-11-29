@@ -40,6 +40,11 @@ func (r Registered) List(context.Context) ([]workspace.Workspace, error) {
 	return out, nil
 }
 
+// Object is the workspace's object as the API answers it: its slug.
+func (r Registered) Object(w workspace.Workspace) map[string]any {
+	return map[string]any{"slug": w.Slug}
+}
+
 // Package is a fixture package, built through afspec: a full package that
 // validates, with one task, active unless sealed. Its fields are strings
 // so that a Package is the key its files are kept under.

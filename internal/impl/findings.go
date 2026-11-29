@@ -21,6 +21,9 @@ var (
 	// ErrState is the error for a finding for an item in a state in which
 	// nothing is implemented any more, or not yet.
 	ErrState = errors.New("the item's state takes no finding")
+	// ErrLanding is the error of ReworkUnlessLanding for an item that is
+	// landing: its landing has to be withdrawn before it is reworked.
+	ErrLanding = errors.New("the item is landing")
 )
 
 // The sources of a finding: who found what the implementer is to fix or
@@ -32,6 +35,10 @@ const (
 	SourceHealth   = "health"
 	SourceConflict = "conflict"
 )
+
+// givenFirst is the reply a finding of the person holds that was given
+// to the first implementation, which answers no finding.
+const givenFirst = "given with the first implementation"
 
 // sources are the sources a finding may have.
 var sources = []string{SourceGate, SourceReview, SourcePerson, SourceHealth, SourceConflict}
@@ -88,6 +95,22 @@ type Answered struct {
 // source are ErrInvalid, an item in another state is ErrState and an
 // unknown item the item service's ErrNotFound; each stores nothing.
 func (s *Service) Rework(ctx context.Context, n int64, findings []Finding) error {
+	return s.sendBack(ctx, n, findings, false)
+}
+
+// ReworkUnlessLanding is Rework for a caller that has to withdraw a
+// landing before it reworks the item: an item that is landing, when it is
+// read or when it is moved, is ErrLanding, and the findings the call
+// stored are removed again. The move of an item read as reviewing is made
+// from reviewing only, so that an item the review let land meanwhile is
+// not reworked under its landing; one that moved on to implementing
+// meanwhile keeps the findings for its rework.
+func (s *Service) ReworkUnlessLanding(ctx context.Context, n int64, findings []Finding) error {
+	return s.sendBack(ctx, n, findings, true)
+}
+
+// sendBack is Rework, and ReworkUnlessLanding for an unlanding one.
+func (s *Service) sendBack(ctx context.Context, n int64, findings []Finding, unlanding bool) error {
 	if len(findings) == 0 {
 		return fmt.Errorf("item %d: %w: no finding", n, ErrInvalid)
 	}
@@ -111,7 +134,10 @@ func (s *Service) Rework(ctx context.Context, n int64, findings []Finding) error
 	if !slices.Contains(reworkable, it.State) {
 		return fmt.Errorf("item %d: %w: it is %s", n, ErrState, it.State)
 	}
-	pending, err := s.storeFindings(ctx, n, findings)
+	if unlanding && it.State == item.StateLanding {
+		return fmt.Errorf("item %d: %w", n, ErrLanding)
+	}
+	stored, pending, err := s.storeFindings(ctx, n, findings)
 	if err != nil {
 		return err
 	}
@@ -120,9 +146,16 @@ func (s *Service) Rework(ctx context.Context, n int64, findings []Finding) error
 		// rework was given each: the item was sent back for them already.
 		return nil
 	}
+	if unlanding && s.stored != nil {
+		s.stored(n)
+	}
 	if it.State == item.StateReviewing || it.State == item.StateLanding {
 		reason := fmt.Sprintf("rework: %d findings (%s)", len(findings), strings.Join(from, ", "))
-		if _, err := s.items.Transition(ctx, n, item.StateImplementing, reason); err != nil {
+		if !unlanding {
+			if _, err := s.items.Transition(ctx, n, item.StateImplementing, reason); err != nil {
+				return err
+			}
+		} else if err := s.moveFrom(ctx, n, it.State, reason, stored); err != nil {
 			return err
 		}
 	}
@@ -130,16 +163,50 @@ func (s *Service) Rework(ctx context.Context, n int64, findings []Finding) error
 	return nil
 }
 
+// moveFrom moves the item n from the state from to implementing for a
+// rework that stored the findings stored. An item that left from for
+// landing meanwhile has those findings removed again and is ErrLanding;
+// one that went on to implementing is where the rework runs already.
+func (s *Service) moveFrom(ctx context.Context, n int64, from, reason string, stored []string) error {
+	_, err := s.items.TransitionFrom(ctx, n, from, item.StateImplementing, reason)
+	if !errors.Is(err, item.ErrTransition) {
+		return err
+	}
+	it, getErr := s.items.Get(ctx, n)
+	switch {
+	case getErr != nil:
+		return errors.Join(err, getErr)
+	case it.State == item.StateImplementing:
+		return nil
+	case it.State != item.StateLanding:
+		return err
+	}
+	if len(stored) > 0 {
+		marks := strings.TrimSuffix(strings.Repeat("?, ", len(stored)), ", ")
+		args := []any{n}
+		for _, id := range stored {
+			args = append(args, id)
+		}
+		if _, err := s.db.ExecContext(context.WithoutCancel(ctx),
+			`DELETE FROM impl_findings WHERE item = ? AND history = 0 AND id IN (`+marks+`)`, args...); err != nil {
+			return fmt.Errorf("item %d: removing the findings of a rework refused for its landing: %w", n, err)
+		}
+	}
+	return fmt.Errorf("item %d: %w", n, ErrLanding)
+}
+
 // storeFindings appends findings to those of the item n, in one
 // transaction: each gets the next place in the item's order, one without
 // an id the next f<n> the item has not used, and one of a person is
 // binding. A finding whose id the item has is left out. It returns how
 // many of findings wait for the item after it: those it stored, and those
-// left out that no accepted rework was given yet.
-func (s *Service) storeFindings(ctx context.Context, n int64, findings []Finding) (int, error) {
+// left out that no accepted rework was given yet, and the ids of those it
+// stored.
+func (s *Service) storeFindings(ctx context.Context, n int64, findings []Finding) ([]string, int, error) {
 	pending := 0
+	var stored []string
 	err := s.log.Tx(ctx, func(tx *event.Tx) error {
-		pending = 0
+		pending, stored = 0, nil
 		var last, seq int
 		err := tx.QueryRowContext(ctx, `SELECT last_finding FROM impl_items WHERE item = ?`, n).Scan(&last)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -186,6 +253,7 @@ func (s *Service) storeFindings(ctx context.Context, n int64, findings []Finding
 			}
 			seq++
 			pending++
+			stored = append(stored, f.ID)
 			if _, err := tx.ExecContext(ctx, `INSERT INTO impl_findings (item, id, seq, source, text, file, line, criterion, output, binding)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, n, f.ID, seq, f.Source, f.Text, f.File, f.Line, f.Criterion, f.Output,
 				f.Binding || f.Source == SourcePerson); err != nil {
@@ -196,7 +264,7 @@ func (s *Service) storeFindings(ctx context.Context, n int64, findings []Finding
 			ON CONFLICT (item) DO UPDATE SET last_finding = excluded.last_finding`, n, last)
 		return err
 	})
-	return pending, err
+	return stored, pending, err
 }
 
 // findings is the findings of the item n in the order they were stored,

@@ -30,6 +30,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/land"
+	"github.com/agent-fox-dev/nightshift/internal/note"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/publish"
@@ -37,6 +38,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
+	"github.com/agent-fox-dev/nightshift/internal/takeover"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
@@ -116,6 +118,10 @@ type Env struct {
 	// until something else moves it, so that a test that walks an item up
 	// to verifying finds it there.
 	NoPublishSteps bool
+	// TakeOverOptions, when set, is given the decision kinds to which the
+	// option take_over is added at each start, and returns those it is
+	// added to, so that a test hides a kind the take-over needs.
+	TakeOverOptions func(takeover.Options) takeover.Options
 
 	// Stdin is what the session helper reads its command from; nil means
 	// the process's standard input.
@@ -201,9 +207,12 @@ func Run(args []string, env Env) int {
 	d.removeStrayClones(context.Background())
 	d.recoverSessions(context.Background())
 	d.recoverTips(context.Background())
+	d.recoverTakeOvers(context.Background())
+	d.recoverNotes(context.Background())
 	d.startInbox()
 	d.startHubWatch()
 	d.startImplementation()
+	d.startNotes()
 	d.startForkPass()
 	d.startLandPass()
 	d.startSyncTries(context.Background())
@@ -269,7 +278,7 @@ func runMode(args []string, env Env) (code int, ran bool) {
 // order, then builds the API with the routes of the packages built on the
 // store. Its error is the line Run prints, named after the step that
 // failed; on an error nothing stays open.
-func (d *Daemon) open() error {
+func (d *Daemon) open() (err error) {
 	st, err := store.Open(d.cfg.Store.Path)
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
@@ -290,6 +299,14 @@ func (d *Daemon) open() error {
 		return fmt.Errorf("listen: %w", err)
 	}
 	d.store, d.log, d.ln = st, log, ln
+	// A step that fails from here on leaves neither the store nor the
+	// listen address open.
+	defer func() {
+		if err != nil {
+			ln.Close()
+			st.Close()
+		}
+	}()
 	d.api = api.New(token, api.HubReporterFunc(d.hubState), api.WithErrorLog(d.stderr))
 	// One runner for every command the daemon runs, so that every one of
 	// them runs through the helper as the session user.
@@ -330,7 +347,6 @@ func (d *Daemon) open() error {
 		Flush: d.sessions.FlushReports, Clock: d.clock(), Logger: d.stderr,
 	})
 	if err != nil {
-		st.Close()
 		return fmt.Errorf("scheduler: %w", err)
 	}
 	// The scheduler's hooks come before the session service's: when an
@@ -339,25 +355,8 @@ func (d *Daemon) open() error {
 	// sessions are ended and its directory is removed.
 	d.sched.RegisterWith(d.items)
 	d.sessions.RegisterWith(d.items)
-	if err := d.wirePlanning(st, log); err != nil {
-		st.Close()
-		return fmt.Errorf("plans: %w", err)
-	}
-	if err := d.wireImplementation(st, log); err != nil {
-		st.Close()
-		return fmt.Errorf("implementation: %w", err)
-	}
-	if err := d.wireLanding(st); err != nil {
-		st.Close()
-		return fmt.Errorf("landing: %w", err)
-	}
-	if err := d.wireHealth(st, log); err != nil {
-		st.Close()
-		return fmt.Errorf("health: %w", err)
-	}
-	if err := d.wirePublishing(st, log); err != nil {
-		st.Close()
-		return fmt.Errorf("publishing: %w", err)
+	if err := d.wireWork(st, log); err != nil {
+		return err
 	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
@@ -365,6 +364,32 @@ func (d *Daemon) open() error {
 	d.workspaces.Decorate(d.sched.DecorateWorkspace)
 	d.sessions.ObserveUsage(d.sched.ObserveUsage)
 	d.workspaces.SetTokensUsed(d.sched.TokensToday)
+	return nil
+}
+
+// wireWork builds, in order, the services that carry an item from its
+// plan to its end over the scheduler, and those of a person's notes and
+// take-over over them. Its error is named after the step that failed.
+func (d *Daemon) wireWork(st *store.Store, log *event.Log) error {
+	if err := d.wirePlanning(st, log); err != nil {
+		return fmt.Errorf("plans: %w", err)
+	}
+	if err := d.wireImplementation(st, log); err != nil {
+		return fmt.Errorf("implementation: %w", err)
+	}
+	if err := d.wireLanding(st); err != nil {
+		return fmt.Errorf("landing: %w", err)
+	}
+	if err := d.wireHealth(st, log); err != nil {
+		return fmt.Errorf("health: %w", err)
+	}
+	if err := d.wirePublishing(st, log); err != nil {
+		return fmt.Errorf("publishing: %w", err)
+	}
+	d.wireNotes(st, log)
+	if err := d.wireTakeOver(st, log); err != nil {
+		return fmt.Errorf("takeover: %w", err)
+	}
 	return nil
 }
 
@@ -505,6 +530,53 @@ func (d *Daemon) wirePublishing(st *store.Store, log *event.Log) error {
 	return nil
 }
 
+// wireNotes builds the service that keeps the notes a person gives an
+// item and hands each to the planner or the implementer, over the
+// services that plan, implement and land an item, and registers its
+// route. It is there with or without the steps: a note is kept and
+// handed over whatever runs the item's next session.
+func (d *Daemon) wireNotes(st *store.Store, log *event.Log) {
+	d.notes = note.New(note.Config{
+		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Hub: d.hub,
+		Planner: d.plans, Implementer: d.impl, Lander: d.land, Clock: d.clock(), Logger: d.stderr,
+	})
+	d.notes.Mount(d.api)
+}
+
+// wireTakeOver builds the service that hands an item to the person, over
+// the scheduler, whose pause flag holds a taken-over item, and the
+// services that plan, implement and land an item, and registers its
+// route, the marker of a taken-over item, after the landing's, the
+// landing condition that keeps it from landing, and the function that
+// gives the item back at its resume. It is there with or
+// without the steps: a take-over holds the item whatever runs its steps.
+func (d *Daemon) wireTakeOver(st *store.Store, log *event.Log) error {
+	d.takeover = takeover.New(takeover.Config{
+		Store: st, Log: log, Items: d.items, Inbox: d.inbox, Changes: d.changes, Versions: d.impl, Hub: d.hub,
+		Holder: d.sched, Clock: d.clock(), Logger: d.stderr,
+	})
+	d.takeover.RegisterMarker()
+	if err := d.takeover.RegisterCondition(d.land); err != nil {
+		return err
+	}
+	d.takeover.Mount(d.api)
+	// The resume of a taken-over item gives it back.
+	d.sched.OnResume(d.takeover.GiveBack)
+	// The option take_over goes to kinds the scheduler, the implementation,
+	// the review and the landing declared, with or without their steps.
+	var opts takeover.Options = d.inbox
+	if d.env.TakeOverOptions != nil {
+		opts = d.env.TakeOverOptions(opts)
+	}
+	return d.takeover.RegisterOption(opts)
+}
+
+// startNotes runs the reader of the event log through which the notes
+// learn which session they reached, until the shutdown step "notes" stops
+// it, before the store closes. It reads from the newest event of the
+// daemon's start.
+func (d *Daemon) startNotes() { d.runUntilShutdown("notes", d.notes.Follow) }
+
 // startImplementation runs the reader of the event log through which the
 // implementation learns that an item's implementer started, until the
 // shutdown step "implementation" stops it, before the store closes. It
@@ -552,6 +624,25 @@ func (d *Daemon) startInbox() { d.runUntilShutdown("inbox", d.inbox.Run) }
 func (d *Daemon) recoverSessions(ctx context.Context) {
 	if err := d.sessions.Recover(ctx); err != nil {
 		fmt.Fprintf(d.stderr, "sessions: %v\n", err)
+	}
+}
+
+// recoverTakeOvers holds, before the scheduler starts, the item of every
+// take-over a daemon that stopped before its hold left; a failure is
+// reported and the daemon goes on, since the next start tries again.
+func (d *Daemon) recoverTakeOvers(ctx context.Context) {
+	if err := d.takeover.Recover(ctx); err != nil {
+		fmt.Fprintf(d.stderr, "takeover: %v\n", err)
+	}
+}
+
+// recoverNotes hands to their implementer, before the scheduler starts,
+// the notes a daemon that stopped, or a hand-over that failed, left with
+// no session to carry them; a failure is reported and the daemon goes on,
+// since the item's next update and the next start try again.
+func (d *Daemon) recoverNotes(ctx context.Context) {
+	if err := d.notes.Recover(ctx); err != nil {
+		fmt.Fprintf(d.stderr, "notes: %v\n", err)
 	}
 }
 
@@ -720,6 +811,8 @@ type Daemon struct {
 	impl       *impl.Service
 	review     *review.Service
 	land       *land.Service
+	notes      *note.Service
+	takeover   *takeover.Service
 	health     *health.Service
 	publish    *publish.Service
 	notifier   *notify.Notifier
@@ -790,6 +883,9 @@ func (d *Daemon) Review() *review.Service { return d.review }
 // landing policy; the packages built after it add their conditions and
 // land changes of their own through it.
 func (d *Daemon) Land() *land.Service { return d.land }
+
+// Notes is the service that keeps the notes a person gives an item.
+func (d *Daemon) Notes() *note.Service { return d.notes }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

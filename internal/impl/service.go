@@ -123,6 +123,10 @@ type Service struct {
 	// does what follows the verdict of each it took; a test replaces it
 	// likewise.
 	report func(ctx context.Context, n int64) error
+	// stored is called by ReworkUnlessLanding once the findings of the
+	// item are stored and before the item is moved; nil but in a test,
+	// which moves the item in between.
+	stored func(n int64)
 
 	// registered guards handlers, followers and carries: the handlers of
 	// the answers registered through OnAnswer, by kind and option, what

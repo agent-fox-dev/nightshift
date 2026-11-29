@@ -313,6 +313,39 @@ func TestAddFinding_HasAnAgreedPlanRevisedWithThePersonsFindingsAndReviewedAgain
 	}
 }
 
+func TestStepPlanning_RevisesForAFindingOfThePersonBeforePlanningEnds(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, func(c *plan.Config) { c.Rounds = 1 })
+	it, _ := f.reviewing(t, item.KindChangeRequest)
+	f.thenReview(session.VerdictObject, session.Finding{Text: "a"})
+	f.thenRevision(t, it.Number, nil, reply("r1.1", "changed", "fixed"))
+	f.steps(t, it.Number, 2)
+	if p := f.stored(t, it.Number); p.Phase != plan.PhaseEnded {
+		t.Fatalf("the plan is %+v after its last round, want it ended", p)
+	}
+	// The person's finding comes after the last round, before the item
+	// moved on.
+	if err := f.svc.AddFinding(context.Background(), it.Number, "Keep the old log line"); err != nil {
+		t.Fatalf("AddFinding = %v, want nil", err)
+	}
+	f.thenRevision(t, it.Number, nil, reply("p1", "changed", "kept"))
+	f.thenReview(session.VerdictAgree)
+
+	f.steps(t, it.Number, 3)
+
+	if got := f.get(t, it.Number); got.State != item.StatePlanning {
+		t.Fatalf("the item is %s, want it still planning: planning ends only once no finding of the person waits", got.State)
+	}
+	revisions := by(f.sessions.asked(), session.RolePlanner)
+	want := []map[string]any{{"id": "p1", "source": "person", "text": "Keep the old log line"}}
+	if got := findingsOf(t, revisions[len(revisions)-1]); len(revisions) != 3 || !reflect.DeepEqual(got, want) {
+		t.Errorf("the planner was asked %d times, the last with the findings %v, want a third time with the person's alone: %v", len(revisions), got, want)
+	}
+	if p := f.stored(t, it.Number); p.Phase != plan.PhaseEnded || p.Verdict != session.VerdictAgree || len(p.Pending) != 0 {
+		t.Errorf("the plan is %+v, want it ended as agreed with nothing pending", p)
+	}
+}
+
 func TestAddFinding_TakesAFindingForAPlanThatIsDueAtWorkOrBeforeThePerson(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -369,6 +402,43 @@ func TestAddFinding_TakesAFindingForAPlanThatIsDueAtWorkOrBeforeThePerson(t *tes
 				t.Errorf("AddFinding asked for the sessions %+v, want none", asked)
 			}
 		})
+	}
+}
+
+func TestPendingFindings_CountsThePersonsFindingsNoRevisionWasGivenYet(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	it, _ := f.reviewing(t, item.KindDefect)
+	pending := func(n int64) int {
+		t.Helper()
+		count, err := f.svc.PendingFindings(ctx, n)
+		if err != nil {
+			t.Fatalf("PendingFindings(%d): %v", n, err)
+		}
+		return count
+	}
+	if got := pending(it.Number); got != 0 {
+		t.Errorf("before a finding of the person PendingFindings = %d, want 0", got)
+	}
+	for _, text := range []string{"n1", "n2"} {
+		if err := f.svc.AddFinding(ctx, it.Number, text); err != nil {
+			t.Fatalf("AddFinding(%q) = %v", text, err)
+		}
+	}
+	if got := pending(it.Number); got != 2 {
+		t.Errorf("after two findings of the person PendingFindings = %d, want 2", got)
+	}
+	f.thenReview(session.VerdictAgree)
+	f.thenRevision(t, it.Number, nil, reply("p1", "changed", "done"), reply("p2", "changed", "done"))
+
+	f.steps(t, it.Number, 2)
+
+	if got := pending(it.Number); got != 0 {
+		t.Errorf("after the revision that was given them PendingFindings = %d, want 0", got)
+	}
+	if got := pending(999); got != 0 {
+		t.Errorf("for an item with no plan PendingFindings = %d, want 0", got)
 	}
 }
 

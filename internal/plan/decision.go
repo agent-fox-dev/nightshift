@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
@@ -156,6 +157,21 @@ func (s *Service) StepAwaiting(ctx context.Context, it item.Item) error {
 	if it.State != item.StateAwaitingApproval || !s.hub.Available(hub.Worker) {
 		return nil
 	}
+	// Under the item's lock a plan being sent back is not asked about
+	// again between the close of its decision and its move to planning.
+	// The answer is carried out after it, since an approval moves the item
+	// on and the hooks of that move may send a note back to the plan.
+	unlock := s.lockAwaiting(it.Number)
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
+	it, err := s.items.Get(ctx, it.Number)
+	if err != nil || it.State != item.StateAwaitingApproval {
+		return err
+	}
 	p, err := s.Get(ctx, it.Number)
 	if err != nil {
 		return err
@@ -192,9 +208,25 @@ func (s *Service) StepAwaiting(ctx context.Context, it item.Item) error {
 		}
 	}
 	if p.Answer != nil {
+		locked = false
+		unlock()
 		return s.carryOut(ctx, it, p)
 	}
 	return s.ask(ctx, it, p)
+}
+
+// lockAwaiting takes the lock of the item n under which its plan is sent
+// back and returns its release.
+func (s *Service) lockAwaiting(n int64) func() {
+	s.mu.Lock()
+	l := s.awaiting[n]
+	if l == nil {
+		l = &sync.Mutex{}
+		s.awaiting[n] = l
+	}
+	s.mu.Unlock()
+	l.Lock()
+	return l.Unlock
 }
 
 // ask opens the plan decision of it, with what the plan p holds as its
@@ -458,11 +490,20 @@ func (s *Service) settled(ctx context.Context, it item.Item, change func(p *Plan
 // answer nothing takes. An item in another state is ErrNotAwaiting, a
 // blank comment ErrInvalid, an unknown number the item service's error,
 // and a plan whose decision the person has answered, the answer not
-// carried out yet, ErrAnswered; each changes nothing.
+// carried out yet, ErrAnswered; each changes nothing. The decisions are
+// closed as "plan sent back".
 func (s *Service) Revise(ctx context.Context, n int64, comment string) error {
+	return s.ReviseWith(ctx, n, comment, reasonSentBack)
+}
+
+// ReviseWith is Revise with reason as what the close of each open plan
+// decision says: another part of nightshift that sends the plan back says
+// why, as a note does (ADR 11).
+func (s *Service) ReviseWith(ctx context.Context, n int64, comment, reason string) error {
 	if strings.TrimSpace(comment) == "" {
 		return &failure{is: ErrInvalid, message: "a plan is sent back with a comment"}
 	}
+	defer s.lockAwaiting(n)()
 	it, err := s.items.Get(ctx, n)
 	if err != nil {
 		return err
@@ -498,7 +539,7 @@ func (s *Service) Revise(ctx context.Context, n int64, comment string) error {
 			continue
 		}
 		// The plan the decision asks about is the plan no longer.
-		_, err := s.inbox.Close(ctx, d.ID, reasonSentBack)
+		_, err := s.inbox.Close(ctx, d.ID, reason)
 		switch {
 		case errors.Is(err, inbox.ErrNotOpen):
 			// The person answered it in between.
@@ -506,6 +547,9 @@ func (s *Service) Revise(ctx context.Context, n int64, comment string) error {
 		case err != nil && !errors.Is(err, inbox.ErrNotFound):
 			return err
 		}
+	}
+	if s.sentBack != nil {
+		s.sentBack(n)
 	}
 	return s.sendBack(ctx, it, comment, false)
 }

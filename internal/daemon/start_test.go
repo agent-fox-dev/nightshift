@@ -22,8 +22,11 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/daemon"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
+	"github.com/agent-fox-dev/nightshift/internal/takeover"
 	"github.com/agent-fox-dev/spec/afspec"
 )
 
@@ -337,6 +340,53 @@ func TestRun_FailuresAfterTheChecksServeNothing(t *testing.T) {
 				t.Errorf("stderr = %q, want one line starting %q", stderr, tt.wantPrefix)
 			}
 		})
+	}
+}
+
+// hiding is the decision kinds of the daemon's inbox without one of them.
+type hiding struct {
+	takeover.Options
+	kind string
+}
+
+func (h hiding) Kind(name string) (inbox.Kind, bool) {
+	if name == h.kind {
+		return inbox.Kind{}, false
+	}
+	return h.Options.Kind(name)
+}
+
+func TestRun_AKindOfTheTakeOverThatIsNotDeclaredEndsTheStart(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	f := writeConfig(t, "")
+	// A free address of the test's own, named in the configuration, so
+	// that the test can ask whether it is still listened on.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	if err := os.WriteFile(f.config, []byte(configWith(t, h, addr, f.token, f.store)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stderr := run(t, f, daemon.Env{TakeOverOptions: func(o takeover.Options) takeover.Options {
+		return hiding{Options: o, kind: land.KindConflict}
+	}})
+	stderr = strings.TrimPrefix(stderr, unisolatedWarning)
+
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	want := `take_over: decision kind "conflict" is not declared` + "\n"
+	if strings.Count(stderr, "\n") != 1 || !strings.HasSuffix(stderr, want) {
+		t.Errorf("stderr = %q, want one line ending %q", stderr, want)
+	}
+	if conn, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
+		conn.Close()
+		t.Errorf("%s accepted a connection, want it refused", addr)
 	}
 }
 

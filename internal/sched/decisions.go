@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
@@ -73,8 +74,8 @@ func (s *Scheduler) settle(ctx context.Context, id int64) error {
 // pendingAnswers gives, for the item n or with 0 for every item, the
 // first decision of the item whose answer is not carried out yet: one
 // whose answer is held for a paused item, one the scheduler opened that
-// is answered and not settled, or one of any other kind whose handler the
-// inbox has not run to its end. Such an item is held: neither its step
+// is answered with one of its options and not settled, or one of any
+// other kind or option whose handler the inbox has not run to its end. Such an item is held: neither its step
 // nor a session of it starts on what the answer is about to change.
 func (s *Scheduler) pendingAnswers(ctx context.Context, n int64) (map[int64]int64, error) {
 	pending := map[int64]int64{}
@@ -124,6 +125,22 @@ func (s *Scheduler) pendingAnswers(ctx context.Context, n int64) (map[int64]int6
 			}
 		case err != nil:
 			return nil, err
+		case d.Answer != nil && s.answers[answerKey{d.Kind, d.Answer.Option}] == nil:
+			// An option another package added to the kind, such as
+			// take_over, is carried out by that package's handler, which
+			// settles nothing here: the item is held while the inbox has
+			// not carried the answer out, as for a decision of any kind.
+			left, err := s.c.Inbox.NotCarriedOut(ctx, number)
+			if err != nil {
+				return nil, err
+			}
+			if slices.ContainsFunc(left, func(o inbox.Decision) bool { return o.ID == id }) {
+				if _, ok := pending[number]; !ok {
+					pending[number] = id
+				}
+			} else if err := s.settle(ctx, id); err != nil {
+				return nil, err
+			}
 		case d.Answer != nil:
 			if _, ok := pending[number]; !ok {
 				pending[number] = id

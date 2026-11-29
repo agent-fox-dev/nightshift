@@ -63,11 +63,27 @@ func refused(number int64, from, to string) error {
 // not one of the eleven included, is ErrTransition. Either changes
 // nothing.
 func (s *Service) Transition(ctx context.Context, number int64, to, reason string) (Item, error) {
+	return s.transition(ctx, number, "", to, reason)
+}
+
+// TransitionFrom is Transition for an item that is in the state from: an
+// item in another state is ErrTransition and changes nothing, so that a
+// caller that read the item moves it only from the state it read.
+func (s *Service) TransitionFrom(ctx context.Context, number int64, from, to, reason string) (Item, error) {
+	return s.transition(ctx, number, from, to, reason)
+}
+
+// transition is Transition from the state from, from any state for an
+// empty one.
+func (s *Service) transition(ctx context.Context, number int64, from, to, reason string) (Item, error) {
 	var before, after Item
 	err := s.log.Tx(ctx, func(tx *event.Tx) error {
 		var err error
 		if before, err = readItem(ctx, tx, number); err != nil {
 			return err
+		}
+		if from != "" && before.State != from {
+			return &failure{is: ErrTransition, message: fmt.Sprintf("item %d is %s, not %s", number, before.State, from)}
 		}
 		if !slices.Contains(transitions[before.State], to) {
 			return refused(number, before.State, to)

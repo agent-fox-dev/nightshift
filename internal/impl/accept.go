@@ -62,8 +62,9 @@ func unloadable(err error) error {
 // says of itself in its result is not read. An item that had no change
 // gets one first, opened from the branch the session pushed. A session
 // that is refused is told why by the error; the result of one that counts
-// is kept for the step, which links its open items.
-func (s *Service) accept(ctx context.Context, n int64, res session.RunResult) error {
+// is kept for the step, which links its open items, and the findings ids
+// of the person it was given are the item's history.
+func (s *Service) accept(ctx context.Context, n int64, res session.RunResult, ids []string) error {
 	st, err := s.read(ctx, n)
 	if err != nil {
 		return err
@@ -119,8 +120,19 @@ func (s *Service) accept(ctx context.Context, n int64, res session.RunResult) er
 	}
 	// The session is recorded as completed once this returns: its result is
 	// kept first, so that a daemon that stops then still links its open
-	// items.
-	return s.log.Tx(ctx, func(tx *event.Tx) error { return keepResult(ctx, tx, n, res.ResultFile) })
+	// items, and the findings it was given are settled with it.
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		if err := keepResult(ctx, tx, n, res.ResultFile); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if _, err := tx.ExecContext(ctx, `UPDATE impl_findings SET history = 1, session = ?, reply_text = ? WHERE item = ? AND id = ?`,
+				res.ID, givenFirst, n, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // openChange opens the change of an item that has none, whose fork and

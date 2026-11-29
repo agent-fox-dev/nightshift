@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
@@ -350,6 +351,58 @@ func TestRevise_SendsBackAPlanThatIsBeforeThePersonAlone(t *testing.T) {
 	}
 	if !slices.Equal(prepared, []int64{it.Number}) {
 		t.Errorf("the prepare function was called for %v, want once for the item", prepared)
+	}
+}
+
+func TestReviseWith_ClosesThePlanDecisionWithTheReasonGiven(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	it, _ := f.awaiting(t, pkgGreeting)
+	d := f.asked(t, it.Number)
+
+	if err := f.svc.ReviseWith(ctx, it.Number, "Use the existing router", "superseded by a note"); err != nil {
+		t.Fatalf("ReviseWith = %v, want nil", err)
+	}
+
+	if got, err := f.inbox.Decision(ctx, d.ID); err != nil || got.State != inbox.StateClosed || got.ClosedReason != "superseded by a note" {
+		t.Errorf("the decision is %s closed as %q (%v), want it closed as superseded by a note", got.State, got.ClosedReason, err)
+	}
+	if got := f.get(t, it.Number); got.State != item.StatePlanning || got.WaitingOn != nil {
+		t.Errorf("the item is %s and waits on %+v, want planning with no decision left open", got.State, got.WaitingOn)
+	}
+	want := []plan.Finding{{ID: "p1", Source: plan.SourcePerson, Text: "Use the existing router"}}
+	if p := f.stored(t, it.Number); p.Phase != plan.PhaseRevise || !reflect.DeepEqual(p.Pending, want) {
+		t.Errorf("the plan is %+v, want it in revise with the comment pending", p)
+	}
+}
+
+func TestReviseWith_LeavesNoPlanDecisionOpenForAStepThatRunsMeanwhile(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	it, _ := f.awaiting(t, pkgGreeting)
+	f.asked(t, it.Number)
+	stepped := make(chan error, 1)
+	plan.OnSentBack(f.svc, func(int64) {
+		// The step of a pass that read the item before it was sent back.
+		go func() { stepped <- f.svc.StepAwaiting(ctx, it) }()
+		select {
+		case err := <-stepped:
+			stepped <- err
+		case <-time.After(200 * time.Millisecond):
+		}
+	})
+
+	if err := f.svc.ReviseWith(ctx, it.Number, "Use the existing router", "superseded by a note"); err != nil {
+		t.Fatalf("ReviseWith = %v, want nil", err)
+	}
+
+	if err := <-stepped; err != nil {
+		t.Errorf("StepAwaiting = %v, want nil", err)
+	}
+	if got := f.get(t, it.Number); got.State != item.StatePlanning || got.WaitingOn != nil {
+		t.Errorf("the item is %s and waits on %+v, want planning with no plan decision opened meanwhile", got.State, got.WaitingOn)
 	}
 }
 

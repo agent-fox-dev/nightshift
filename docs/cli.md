@@ -289,8 +289,11 @@ than 20,000 Unicode code points, a `--kind` other than `defect` and
 `--issue` that is not a positive integer, a `--spec` that is not two or more
 digits, or `--no-plan-approval` beside `--spec`; `list` with a `--state`
 that is not one of the eleven states, or with two slugs; `plan`, `show`,
-`abandon`, `pause` and `resume` without a number, with one that is not a
-positive integer, or with a further argument.
+`take-over`, `abandon`, `pause` and `resume` without a number, with one
+that is not a positive integer, or with a further argument; `note` without
+a number or a text, with a number that is not a positive integer, with a
+further argument, or with a text that is empty or longer than 20,000
+Unicode code points.
 
 #### `item new`
 
@@ -383,6 +386,47 @@ limit`). The source line is
 <spec_id>_<spec_name>` or `source: item <n>`; `parent: item <n>` and
 `children: item <n>, …` follow it where there are any.
 
+#### `item note`
+
+```
+nightshift item note <N> <text>
+```
+
+Tells a running item something its next session must follow, interrupting
+no session, and prints `note <id> added to item <N>`. The note reaches the
+planner's next revision, the first implementer session or the next rework,
+depending on the item's state; one given to an item in `awaiting_approval`
+sends its plan back, and one given to an item in `landing` withdraws the
+landing and starts a rework ([api.md](api.md#work-items)). The thread shows
+the note and the session it reached. Refusals, exit code 1: `item <N> has
+landed; create a new item`, and the daemon's message when the hub could not
+be asked.
+
+#### `item take-over`
+
+```
+nightshift item take-over <N>
+```
+
+Ends the item's running session, recorded as interrupted, and holds the
+item so that you push to its branch yourself, with a credential of your
+own; no session starts for it and it is not landed, and `item show` and
+`item list` mark it `taken over`. It prints where to push:
+
+```text
+item 21 taken over
+git https://hub.example/git/acme/demo--i21.git
+branch item-21
+```
+
+`item resume <N>` gives the item back: a version you pushed is gated and
+reviewed as any other. A decision of the kind `session_failed`,
+`session_limit`, `review_disagreement`, `blocked` or `conflict` offers the
+same as its option `take_over`. Refusals, exit code 1: `item <N> has no
+change yet`, `item <N> is <state>` (`verifying`, `publishing`, `done`,
+`abandoned`), `item <N> is already taken over`, and `hub unavailable` or
+the hub's error while the change's version cannot be read.
+
 #### `item abandon`
 
 ```
@@ -405,8 +449,11 @@ holds the item: its state is kept, no session starts for it and it is not
 landed or published; `item show` and `item list` mark it `paused`. It
 prints `paused item <N>` once the item's step has returned and its
 session's end is recorded. `resume` continues it with the step it was at and
-prints `resumed item <N>`. A decision of a paused item can still be
-answered; the answer takes effect at the resume. Refusals, exit code 1:
+prints `resumed item <N>`; for a taken-over item it also gives the item
+back, and the thread's entry `given_back` says how it continues, or, while
+the item's workspace is paused, the workspace's resume gives it back. A
+decision of a paused item can still be answered; the answer takes effect
+at the resume, except `take_over`, which takes effect at once. Refusals, exit code 1:
 `item <N> is done`, `item <N> is abandoned`, `item <N> is already paused`
 (also for an item whose workspace is paused), `item <N> is not paused`,
 `item <N> is paused with its workspace <slug>`.

@@ -493,6 +493,115 @@ refusal is `409 conflict`: `item <N> is done`, `item <N> is abandoned`,
 unknown item is `404 not_found`, a number that is not a positive integer
 `400 invalid_request`.
 
+A resume of a taken-over item also gives it back (see *Giving back*
+below).
+
+### `POST /api/v1/items/{number}/notes`
+
+Tells a running item something its next session must follow, with
+`{"text"}`: 1 to 20,000 Unicode code points, kept as given. A note never
+interrupts a session: it is stored, handed as a finding of the person to
+the package whose session comes next, and written to the item's thread as
+the entry `note` (its text), which does not mark the thread unread. `201`
+answers the note:
+
+```json
+{"id": 4, "item": 21, "text": "Keep the old log line",
+ "time": "2026-11-28T10:00:00Z", "delivered": null}
+```
+
+`id` comes from a counter and is never given twice. `delivered` is
+`{"session", "time"}` once a completed session was given the note, and the
+entry `note_delivered` (`note <id>[, <id>…] given to session <session>`,
+not marking the thread unread) says so. Several notes given before the
+next session reach it together, in the order given. What a note starts
+depends on the item's state:
+
+| State | What the note does |
+|---|---|
+| `new`, `planning` | it is a finding for the planner's next revision; when the reviewer agrees while one waits, one more revision runs for it, and planning does not end while one waits. An item of kind `spec` takes no finding of the planner: its note waits and is handed to the implementer when the item becomes `ready`. A note the planner took as the planning ended, which no revision was given, is handed to the implementer once the item is `ready`, as a finding of the first implementation |
+| `awaiting_approval` | the plan is sent back to the planner with the note, the open `plan` decision is closed as `superseded by a note`, and a new one opens when planning ends |
+| `ready` | the first implementer session is given it beside the package |
+| `implementing`, `reviewing` | it is the finding `note-<id>` of the next rework, which starts once the running session has ended, also when the gate and the reviewer had nothing to send back; a `reviewing` item is `implementing` at once. A `reviewing` item that the reviewer let move to `landing` meanwhile is treated as `landing` (below) |
+| `landing` | the landing is withdrawn first: `nightshift-release` is reported `failed` with the summary `note from the owner`; then the item is reworked with the note (`landing -> implementing`) and every open decision of it is closed as `superseded by a note` |
+
+A note to a paused or taken-over item is accepted and waits for its next
+session. A note whose hand-over to the implementer did not complete, or
+that no planner revision will carry, is handed to the implementer at the
+item's next change while it is `ready`, `implementing` or `reviewing`, and
+at the daemon's start.
+
+| Status | `error_type` | When |
+|---|---|---|
+| `400` | `invalid_request` | a number that is not a positive integer; a body that is not a JSON object (`the body must be a JSON object`), holds another member (`a note has no member x; it has [text]`), has no `text` (`a note needs a text`) or one that is not a string (`text must be a string`); a text of 0 or more than 20,000 code points (`text must be 1 to 20,000 characters`) |
+| `404` | `not_found` | no item has the number |
+| `409` | `conflict` | `item <N> has landed; create a new item` for an item that is `verifying`, `publishing`, `done` or `abandoned`, or `landing` with a change that landed; for an item in `awaiting_approval` whose plan decision is answered and the answer not carried out yet, `item <N>: its plan decision is answered, and the answer is not carried out yet` |
+| `503` | `hub_unavailable` | the hand-over failed while the hub is unavailable |
+| `502` | `hub_error` | the hub did not withdraw the landing: the first line of its error |
+| `500` | `internal` | the hand-over failed otherwise |
+
+A refused note is not kept and writes no `note` entry; the same request
+sent again once the cause is gone is accepted. What the hand-over did
+before it failed stays: for a `landing` item whose rework fails, the
+landing stays withdrawn (`nightshift-release` reported `failed`) and its
+decisions stay open; for an item in `awaiting_approval` whose send-back
+fails after the planning closed its `plan` decision, that decision stays
+closed and the planning asks again. Any other refusal changes nothing.
+
+### `POST /api/v1/items/{number}/take-over`
+
+Hands the item's branch to the person. No body. The take-over is stored
+with the current version of the item's change, read from the hub; the
+item is held by its pause flag, as by a pause: its running session is
+ended, recorded as interrupted, no step runs and no session starts for it,
+and a resume of its workspace leaves it held. It does not land either: the
+landing condition `taken over` does not hold for it. The open decisions of
+the kinds `session_failed`, `session_limit`, `review_disagreement`,
+`blocked` and `conflict` are closed as `taken over`, the others stay open;
+the entry `taken_over` (`taken over at version <n>; push to branch
+<branch> of <git URL>, then run nightshift item resume <N>`, not marking the
+thread unread) is written and `item.updated` appended. `200`:
+
+```json
+{"item": {"number": 21, "state": "implementing",
+          "markers": ["paused", "taken over"], …},
+ "git_url": "https://hub.example/git/acme/demo--i21.git",
+ "branch": "item-21", "version": 3}
+```
+
+`item` is the whole item object, its state unchanged; its `markers` hold
+`paused` and `taken over` until the item is given back, and `taken over`
+is gone once it is abandoned. The person pushes to the branch with a
+credential of their own: every push is a version of the item's change,
+and nightshift starts nothing for it. A take-over a stopped daemon left
+before its hold holds the item at the next start.
+
+| Status | `error_type` | When |
+|---|---|---|
+| `400` | `invalid_request` | a number that is not a positive integer |
+| `404` | `not_found` | no item has the number |
+| `409` | `conflict` | `item <N> is <state>` (`verifying`, `publishing`, `done`, `abandoned`), `item <N> has no change yet`, `item <N> is already taken over` |
+| `503` | `hub_unavailable` | `hub unavailable`: the version cannot be read |
+| `502` | `hub_error` | the first line of the hub's error to the read of the version |
+
+A refused take-over changes nothing.
+
+**Giving back.** `POST /api/v1/items/{number}/resume` clears the flag of a
+taken-over item as of any paused one, and ends the take-over; while the
+item's workspace is paused, the take-over ends instead at the
+workspace's resume, which lets the item go: the current
+version is read from the hub, the take-over is kept with its end, the
+entry `given_back` (not marking the thread unread) is written and
+`item.updated` appended. Nothing is started for it; the item's step
+continues:
+
+| Case | Entry `given_back` |
+|---|---|
+| a version newer than at the take-over, the item `implementing`, `reviewing` or `landing`: every open decision of the item is closed as `superseded by version <n>`, and the steps gate and review the person's version as any other, with no implementer session before the gate | `given back with version <n> (taken over at version <m>); it is gated and reviewed` |
+| a newer version, the item `planning`, `awaiting_approval` or `ready`: nothing is closed | `given back with version <n>; continuing with <state>` |
+| no newer version | `given back; continuing with <state>` |
+| the version cannot be read: nothing is closed | `given back; the hub could not be asked for the version; continuing with <state>` |
+
 ### The workspace's items
 
 The workspace object carries `items`, the counts of the workspace's items
@@ -661,6 +770,9 @@ branch is still at the commit the plan was accepted at, and moves the item
 to `ready`; `revise` moves it back to `planning` with the comment
 as a finding the planner must follow; `abandon` abandons the item, which
 abandons its change on the hub.
+A note to the item sends the plan back the same way and closes the
+decision as `superseded by a note` (see `POST
+/api/v1/items/{number}/notes`).
 
 ### The kind `blocked`
 
@@ -716,7 +828,8 @@ side_with_implementer`, and the item is `landing`. `abandon` abandons the
 item with the reason `review disagreement: abandoned by the person`.
 
 The answer to a decision of either kind is carried out at once, and for a
-paused item when it is resumed, in the order of the answers. nightshift
+paused item when it is resumed, in the order of the answers, except
+`take_over`, which takes effect at once (see *The option `take_over`*). nightshift
 never records an approval on the hub for a reviewer's verdict or for one of
 these answers: a review is a check, and an approval a policy rule requires
 stays a person's.
@@ -859,7 +972,8 @@ what it blocks. Its options, in this order, none requiring a comment:
 with the report as its `text`. `retry` counts the conflicts from zero and
 sends the report to the implementer; `abandon` abandons the item with the
 reason `abandoned at the conflict decision`. As for `approval`, the answer
-to the decision of a paused item is carried out at its resume.
+to the decision of a paused item is carried out at its resume, except
+`take_over`, which takes effect at once.
 
 ### The kind `policy`
 
@@ -1060,6 +1174,30 @@ or `health command timed out`; the tokens are the input, cache-creation and
 output tokens of every session of the item and of the repair items of its
 incidents. `push` and `published` are written before the item moves to
 `done`.
+
+### The option `take_over`
+
+The kinds `session_failed`, `session_limit`, `review_disagreement`,
+`blocked` and `conflict` carry one more option after their own:
+
+| Option | `does` | Comment |
+|---|---|---|
+| `take_over` | `hands the item's branch to you; nothing runs for it until you resume it` | |
+
+It is recommended only where the opener names it. Its answer takes the item
+over as `POST /api/v1/items/{number}/take-over` does, at once, also for a
+paused item, and closes no other decision. For an item that is taken over
+already it does nothing. For an item with no change yet it writes the entry
+`take_over_refused` (`take-over refused: item <N> has no change yet`,
+marking the thread unread) and, unless a decision of that kind is open for
+the item, opens the decision again with its question, evidence,
+recommended option and what it blocks; a decision of that kind opened
+after the answered one is the one it opened again, and the answer carried
+out a second time writes nothing then; for an item that is `verifying`,
+`publishing`, `done` or `abandoned` it writes `take-over refused: item <N>
+is <state>`. While the version cannot be read the answer fails (`hub
+unavailable`, or the first line of the hub's error) and is tried again
+every 30 seconds.
 
 ### `GET /api/v1/decisions`
 

@@ -92,3 +92,8 @@ func Follow(ctx context.Context, s *Service, n int64, r Report) error {
 	}
 	return nil
 }
+
+// OnStored makes s call fn in ReworkUnlessLanding once the findings of
+// the item n are stored and before the item is moved, so that a test can
+// move the item in between.
+func OnStored(s *Service, fn func(n int64)) { s.stored = fn }

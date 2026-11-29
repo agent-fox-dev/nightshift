@@ -156,6 +156,28 @@ func ended(it item.Item) bool { return it.State == item.StateDone || it.State ==
 // pause goes on to its hooks though ctx ends, which PauseItem then
 // returns the error of.
 func (s *Scheduler) PauseItem(ctx context.Context, n int64) (item.Item, error) {
+	if err := s.pauseItem(ctx, n, false); err != nil {
+		return item.Item{}, err
+	}
+	return s.c.Items.Get(ctx, n)
+}
+
+// HoldItem is the pause of the item n for a part of the daemon that must
+// hold it whatever holds it already, such as a take-over (ADR 11): it sets
+// the item's own pause flag with every effect PauseItem has, also while
+// its workspace's flag holds it, so that the workspace's resume does not
+// let it go; where the item's own flag is set already it changes nothing
+// and returns nil. An unknown item is an error wrapping item.ErrNotFound,
+// one that is done or abandoned ErrConflict, and nothing changes.
+func (s *Scheduler) HoldItem(ctx context.Context, n int64) error {
+	return s.pauseItem(ctx, n, true)
+}
+
+// pauseItem sets the item n's own pause flag and holds the item, as
+// PauseItem does; hold is whether an item a flag holds already is held
+// all the same, and one its own flag holds left as it is, rather than
+// refused.
+func (s *Scheduler) pauseItem(ctx context.Context, n int64, hold bool) error {
 	s.pausing.Lock()
 	locked := true
 	defer func() {
@@ -165,13 +187,18 @@ func (s *Scheduler) PauseItem(ctx context.Context, n int64) (item.Item, error) {
 	}()
 	it, err := s.c.Items.Get(ctx, n)
 	if err != nil {
-		return item.Item{}, err
+		return err
 	}
+	s.mu.Lock()
+	own := s.pausedItems[n]
+	s.mu.Unlock()
 	switch {
 	case ended(it):
-		return item.Item{}, conflict("item %d is %s", n, it.State)
-	case s.held(it):
-		return item.Item{}, conflict("item %d is already paused", n)
+		return conflict("item %d is %s", n, it.State)
+	case hold && own:
+		return nil
+	case !hold && s.held(it):
+		return conflict("item %d is already paused", n)
 	}
 	err = s.c.Log.Tx(ctx, func(tx *event.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO sched_paused_items (item) VALUES (?)`, n); err != nil {
@@ -180,16 +207,13 @@ func (s *Scheduler) PauseItem(ctx context.Context, n int64) (item.Item, error) {
 		return item.AppendUpdated(tx, it)
 	})
 	if err != nil {
-		return item.Item{}, err
+		return err
 	}
 	s.mu.Lock()
 	s.pausedItems[n] = true
 	s.mu.Unlock()
 	locked = false
-	if err := s.holdAndUnlock(ctx, func(context.Context) []item.Item { return []item.Item{it} }); err != nil {
-		return item.Item{}, err
-	}
-	return s.c.Items.Get(ctx, n)
+	return s.holdAndUnlock(ctx, func(context.Context) []item.Item { return []item.Item{it} })
 }
 
 // ResumeItem clears the item n's pause flag and appends item.updated;
