@@ -203,11 +203,5 @@ func (s *Scheduler) answerContinue(context.Context, inbox.Decision) error { retu
 // abandon hooks end the item's sessions. An item already abandoned is
 // done with.
 func (s *Scheduler) answerAbandon(ctx context.Context, d inbox.Decision) error {
-	_, err := s.c.Items.Abandon(ctx, d.Item, fmt.Sprintf("decision %d answered abandon", d.ID))
-	if errors.Is(err, item.ErrTransition) {
-		if it, gerr := s.c.Items.Get(ctx, d.Item); gerr == nil && it.State == item.StateAbandoned {
-			return nil
-		}
-	}
-	return err
+	return item.AbandonOnce(ctx, s.c.Items, d.Item, fmt.Sprintf("decision %d answered abandon", d.ID))
 }

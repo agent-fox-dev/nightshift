@@ -168,13 +168,7 @@ func (s *Service) revise(ctx context.Context, d inbox.Decision) error {
 // item is ended. An item that is abandoned already was ended by an
 // earlier call.
 func (s *Service) abandon(ctx context.Context, d inbox.Decision) error {
-	_, err := s.items.Abandon(ctx, d.Item, abandonedReason)
-	if errors.Is(err, item.ErrTransition) {
-		if it, got := s.items.Get(ctx, d.Item); got == nil && it.State == item.StateAbandoned {
-			return nil
-		}
-	}
-	return err
+	return item.AbandonOnce(ctx, s.items, d.Item, abandonedReason)
 }
 
 // OpenBlocked opens the decision of the kind blocked for the current

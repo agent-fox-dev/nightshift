@@ -385,13 +385,7 @@ func (s *Service) abandon(ctx context.Context, d inbox.Decision) error {
 			return s.answerForOwner(ctx, d, a, OptionAbandon)
 		}
 	}
-	_, err := s.cfg.Items.Abandon(ctx, d.Item, fmt.Sprintf("abandoned at the %s decision", d.Kind))
-	if errors.Is(err, item.ErrTransition) {
-		if it, got := s.cfg.Items.Get(ctx, d.Item); got == nil && it.State == item.StateAbandoned {
-			return nil
-		}
-	}
-	return err
+	return item.AbandonOnce(ctx, s.cfg.Items, d.Item, fmt.Sprintf("abandoned at the %s decision", d.Kind))
 }
 
 // answerForOwner carries out the answer option of the approval decision
