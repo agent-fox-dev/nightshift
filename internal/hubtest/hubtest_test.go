@@ -262,3 +262,118 @@ func TestHub_PolicyPutChecksTheRevisionAndTheFormat(t *testing.T) {
 		})
 	}
 }
+
+// apiRequest sends body, as JSON, to the path of the hub's API with the
+// token pat and decodes the answer's JSON.
+func apiRequest(t *testing.T, h *hubtest.Hub, method, path, pat string, body any) (int, map[string]any) {
+	t.Helper()
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(method, h.URL()+path, strings.NewReader(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+pat)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	var answer map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+		t.Fatalf("%s %s: decoding the answer: %v", method, path, err)
+	}
+	return resp.StatusCode, answer
+}
+
+func TestHub_CommitTakesTheBranchAtItsHeadAndRefusesOneThatChangesNothing(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// branch is the branch committed to, work holding a.txt with "a";
+		// expected is its expected_head_sha, "head" for its head.
+		branch, expected, content string
+		allowEmpty                bool
+		status                    int
+		errType                   string
+	}{
+		{name: "a new branch", branch: "fresh", content: "b", status: http.StatusCreated},
+		{name: "a new branch that changes nothing", branch: "fresh", content: "a", status: http.StatusBadRequest, errType: "empty_commit"},
+		{name: "a branch at its head", branch: "work", expected: "head", content: "b", status: http.StatusCreated},
+		{name: "a branch without its head", branch: "work", content: "b", status: http.StatusConflict, errType: "ref_moved"},
+		{name: "a branch at a stale head", branch: "work", expected: strings.Repeat("0", 40), content: "b", status: http.StatusConflict, errType: "ref_moved"},
+		{name: "a commit that changes nothing", branch: "work", expected: "head", content: "a", status: http.StatusBadRequest, errType: "empty_commit"},
+		{name: "an empty commit allowed", branch: "work", expected: "head", content: "a", allowEmpty: true, status: http.StatusCreated},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := hubtest.New(t)
+			repo := h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+			worker, _ := h.GoodTokens()
+			head := repo.AddCommitTo(t, "work", map[string]string{"a.txt": "a"}, "a")
+			if tc.branch == "fresh" {
+				// The new branch starts at main, which holds a.txt too.
+				repo.AddCommitTo(t, "main", map[string]string{"a.txt": "a"}, "a")
+			}
+			expected := tc.expected
+			if expected == "head" {
+				expected = head
+			}
+			body := map[string]any{"branch": tc.branch, "expected_head_sha": expected, "base_ref": "main", "message": "m",
+				"allow_empty": tc.allowEmpty, "operations": []map[string]any{{"op": "put", "path": "a.txt", "content": tc.content}}}
+			before := repo.BranchHead(t, tc.branch)
+			status, answer := apiRequest(t, h, http.MethodPost, "/api/v1/workspaces/demo/scm/commits", worker, body)
+			envelope, _ := answer["error"].(map[string]any)
+			errType, _ := envelope["error_type"].(string)
+			if status != tc.status || errType != tc.errType {
+				t.Fatalf("the commit answered %d %q, want %d %q: %v", status, errType, tc.status, tc.errType, answer)
+			}
+			if moved := repo.BranchHead(t, tc.branch) != before; moved != (tc.status == http.StatusCreated) {
+				t.Errorf("the branch %s moved: %v, want it to move only when the commit is made", tc.branch, moved)
+			}
+		})
+	}
+}
+
+func TestHub_RecordsAVersionForEveryHeadOfAChangesSourceBranch(t *testing.T) {
+	t.Parallel()
+	h := hubtest.New(t)
+	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
+	fork := h.AddWorkspace(t, hubtest.Workspace{Slug: "demo--f", Kind: "fork"})
+	worker, _ := h.GoodTokens()
+	first := fork.AddCommitTo(t, "work", map[string]string{"a.txt": "1"}, "one")
+	status, answer := apiRequest(t, h, http.MethodPost, "/api/v1/workspaces/demo/changes", worker,
+		map[string]any{"source": map[string]any{"workspace_slug": "demo--f", "branch": "work"}, "draft": true})
+	if status != http.StatusCreated {
+		t.Fatalf("opening the change answered %d: %v", status, answer)
+	}
+
+	// Two pushes and a commit of the API, with no read of the change
+	// between them.
+	second := fork.AddCommitTo(t, "work", map[string]string{"a.txt": "2"}, "two")
+	third := fork.AddCommitTo(t, "work", map[string]string{"a.txt": "3"}, "three")
+	status, answer = apiRequest(t, h, http.MethodPost, "/api/v1/workspaces/demo--f/scm/commits", worker, map[string]any{
+		"branch": "work", "expected_head_sha": third, "message": "four",
+		"operations": []map[string]any{{"op": "put", "path": "a.txt", "content": "4"}}})
+	if status != http.StatusCreated {
+		t.Fatalf("the commit answered %d: %v", status, answer)
+	}
+	fourth := fork.BranchHead(t, "work")
+
+	var got []string
+	versions := h.Versions("demo", 1)
+	for _, v := range versions {
+		got = append(got, fmt.Sprintf("%d %s", v.Number, v.HeadSHA))
+	}
+	want := []string{"1 " + first, "2 " + second, "3 " + third, "4 " + fourth}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the change's versions are %q, want %q", got, want)
+	}
+	if kind := versions[3].Kind; kind != "commit" {
+		t.Errorf("the version of the API's commit is of the kind %q, want commit", kind)
+	}
+}

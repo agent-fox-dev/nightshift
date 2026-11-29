@@ -202,17 +202,23 @@ func (h *Hub) createRef(w http.ResponseWriter, r *http.Request) {
 
 // createCommit makes one commit of the files its operations put on a
 // branch of the workspace's repository, which is created at base_ref when
-// it does not exist.
+// it does not exist, as Parley does: a branch that exists is committed to
+// only at the expected_head_sha the request names (409 ref_moved), and a
+// commit that changes nothing is refused (400 empty_commit) unless
+// allow_empty is true. The commit is the next version of a change whose
+// source is the branch.
 func (h *Hub) createCommit(w http.ResponseWriter, r *http.Request) {
 	_, ws, ok := h.workspaceAs(w, r, "git:write")
 	if !ok || h.scripted(w, r, RouteCommit) {
 		return
 	}
 	var body struct {
-		Branch     string `json:"branch"`
-		BaseRef    string `json:"base_ref"`
-		Message    string `json:"message"`
-		Operations []struct {
+		Branch       string `json:"branch"`
+		ExpectedHead string `json:"expected_head_sha"`
+		BaseRef      string `json:"base_ref"`
+		Message      string `json:"message"`
+		AllowEmpty   bool   `json:"allow_empty"`
+		Operations   []struct {
 			Op            string  `json:"op"`
 			Path          string  `json:"path"`
 			Content       *string `json:"content"`
@@ -247,20 +253,29 @@ func (h *Hub) createCommit(w http.ResponseWriter, r *http.Request) {
 		files[op.Path] = content
 	}
 	ref := "refs/heads/" + body.Branch
-	if h.Ref(ws.Slug, body.Branch) == "" {
-		if body.BaseRef == "" {
-			h.fail(w, r, http.StatusBadRequest, "invalid_request", "base_ref is required for a branch that does not exist")
-			return
-		}
-		base := ""
+	head := h.Ref(ws.Slug, body.Branch)
+	switch {
+	case head != "" && body.ExpectedHead != head:
+		h.fail(w, r, http.StatusConflict, "ref_moved", "the branch "+body.Branch+" is at "+head)
+		return
+	case head == "" && body.BaseRef == "":
+		h.fail(w, r, http.StatusBadRequest, "invalid_request", "base_ref is required for a branch that does not exist")
+		return
+	case head == "":
 		if branchName(body.BaseRef) {
-			base = h.Ref(ws.Slug, body.BaseRef)
+			head = h.Ref(ws.Slug, body.BaseRef)
 		}
-		if base == "" {
+		if head == "" {
 			h.fail(w, r, http.StatusNotFound, "ref_not_found", "no such ref: "+body.BaseRef)
 			return
 		}
-		if _, err := runGit(repo.Dir(), nil, "", "update-ref", ref, base); err != nil {
+	}
+	if !body.AllowEmpty && unchanged(repo.Dir(), head, files) {
+		h.fail(w, r, http.StatusBadRequest, "empty_commit", "the operations change nothing")
+		return
+	}
+	if h.Ref(ws.Slug, body.Branch) == "" {
+		if _, err := runGit(repo.Dir(), nil, "", "update-ref", ref, head); err != nil {
 			h.fail(w, r, http.StatusInternalServerError, "internal", "creating the branch: "+err.Error())
 			return
 		}
@@ -270,5 +285,19 @@ func (h *Hub) createCommit(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, http.StatusInternalServerError, "internal", "committing: "+err.Error())
 		return
 	}
+	h.moved(ws.Slug, "commit")
 	h.answer(w, r, http.StatusCreated, "", map[string]any{"sha": sha, "branch": body.Branch})
+}
+
+// unchanged reports whether every file of files, path to content, is
+// already in the commit sha of the repository in gitDir with that
+// content.
+func unchanged(gitDir, sha string, files map[string]string) bool {
+	for name, content := range files {
+		held, err := gitBytes(gitDir, "cat-file", "blob", sha+":"+name)
+		if err != nil || string(held) != content {
+			return false
+		}
+	}
+	return true
 }

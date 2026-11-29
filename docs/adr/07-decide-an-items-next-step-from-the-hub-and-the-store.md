@@ -136,10 +136,24 @@ the code is not read as drift from the package.
 - **`RestoreFork` leaves a `done` or `abandoned` item as it is**, and sets
   a restored change open only for `implementing`, `reviewing` and
   `landing`; a `ready` item's is opened by its step.
-- **Two things of the hub are assumed, not read**: a removed fork answers
-  `GET /api/v1/workspaces/{slug}` with `404`, and `GET …/scm/tree` answers
-  `{"items": […], "next_cursor": …}` with the entries' `name` and `type`.
-  The fake hub was built to both.
+- **What the code takes from the hub is read in Parley's API
+  reference**, and the fake hub follows it: a removed fork answers
+  `GET /api/v1/workspaces/{slug}` with `404`; `GET …/scm/tree` is a list
+  `{"items": […], "next_cursor": …}` whose entries carry `path`, `name`
+  and `type`; `POST …/scm/commits` refuses a commit that changes nothing
+  (`400 empty_commit`) and a commit to a branch that exists without its
+  `expected_head_sha` (`409 ref_moved`); and every head of a change's
+  source branch is a version, recorded in the write that moves it.
+- **A fork's `404` is taken for its removal only while the worker can
+  read the fork's parent.** The hub answers a workspace the caller may
+  not read as one that does not exist, on purpose. A fork never opens
+  more than its parent, and the worker owns the forks it created, so a
+  fork it cannot read while it can read the parent is gone;
+  `RestoreFork` returns the parent's error otherwise, and keeps the fork
+  it has.
+- **The plan's commit of a restore is not made twice**: the item's branch
+  is on the new fork only through it, so a restore that finds the branch
+  there goes on as if its commit had been answered.
 
 ## Consequences
 
@@ -182,7 +196,8 @@ the code is not read as drift from the package.
   (`internal/impl/rework_test.go`);
   `TestDependencyGuard_HoldsAReadyItemUntilItsDependenciesAreFinished`
   (`internal/impl/guard_test.go`);
-  `TestRestoreFork_ReplacesAnExpiredForkAndContinuesItsChange`
+  `TestRestoreFork_ReplacesAnExpiredForkAndContinuesItsChange` and
+  `TestRestoreFork_GoesOnWhereARestoreTheHubRefusedStopped`
   (`internal/impl/forks_test.go`);
   `TestStep_AsksForAReviewerOfTheGatedVersion`,
   `TestAccept_RefusesAnObjectionWhoseFindingNamesNoPlace`,

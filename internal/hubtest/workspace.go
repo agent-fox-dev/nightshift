@@ -125,6 +125,29 @@ func cloneWorkspace(w Workspace) Workspace {
 	return w
 }
 
+// accessOf is the level the user has on ws as Parley gives it: owner for
+// its owner, and on a task fork for the owner of its parent too, else
+// what Access names, empty for none. A fork never opens more than its
+// parent: a user with no level on the parent the hub holds has none on
+// the fork, even the user who created it. The caller holds h.mu.
+func (h *Hub) accessOf(ws Workspace, user string) string {
+	access := ws.Access[user]
+	if user == ws.Owner {
+		access = "owner"
+	}
+	parent, ok := h.workspaces[ws.Parent]
+	if ws.Kind != "fork" || !ok {
+		return access
+	}
+	switch h.accessOf(*parent, user) {
+	case "":
+		return ""
+	case "owner":
+		return "owner"
+	}
+	return access
+}
+
 // ownerOf is the owner of the workspace slug, Owner for one the hub does
 // not hold. The caller holds h.mu.
 func (h *Hub) ownerOf(slug string) string {
@@ -149,14 +172,11 @@ func (h *Hub) readableWorkspace(w http.ResponseWriter, r *http.Request, scopes .
 	h.mu.Lock()
 	ws, known := h.workspaces[r.PathValue("slug")]
 	var copied Workspace
+	access := ""
 	if known {
-		copied = cloneWorkspace(*ws)
+		copied, access = cloneWorkspace(*ws), h.accessOf(*ws, caller.UserID)
 	}
 	h.mu.Unlock()
-	access := "owner"
-	if known && caller.UserID != copied.Owner {
-		access = copied.Access[caller.UserID]
-	}
 	if !known || access == "" {
 		h.fail(w, r, http.StatusNotFound, "not_found", "no such workspace")
 		return Workspace{}, "", false

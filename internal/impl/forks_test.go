@@ -32,7 +32,6 @@ func (f *fixture) forked(t *testing.T, state string, versions int) (item.Item, c
 	rec := f.drafted(t, it.Number, greeting.Files(t))
 	for v := 2; v <= versions; v++ {
 		f.push(t, rec, fmt.Sprintf("hello %d", v))
-		// The fake hub counts a version when the change is read.
 		if got := f.version(t, rec); got != v {
 			t.Fatalf("the change is at version %d after a push, want %d", got, v)
 		}
@@ -199,14 +198,21 @@ func TestRestoreFork_ReplacesAnExpiredForkAndContinuesItsChange(t *testing.T) {
 		name string
 		// state is the item's state, and versions how many its change has;
 		// imported is a ready item of an imported package with a fork and
-		// no change; kept leaves the fork on the hub.
-		state    string
-		versions int
-		imported bool
-		kept     bool
+		// no change; kept leaves the fork on the hub, and unreadable leaves
+		// it there and takes the worker's level on its parent away, so that
+		// the hub answers 404 for a fork it still has.
+		state      string
+		versions   int
+		imported   bool
+		kept       bool
+		unreadable bool
 		// by is what starts the restore: the event of an answer with this
 		// option, "call" for RestoreFork and "step" for the item's step.
 		by string
+
+		// refused is the status of the hub's error the restore returns, 0
+		// for none.
+		refused int
 
 		// restored is whether the item gets a new fork; state is the state
 		// of the new change, empty for none, and want the item's state
@@ -227,6 +233,10 @@ func TestRestoreFork_ReplacesAnExpiredForkAndContinuesItsChange(t *testing.T) {
 		{name: "a ready item with a fork and no change", imported: true, by: "call", restored: true, want: item.StateReady},
 		{name: "an answer that abandons the item", state: item.StateReviewing, versions: 2, by: "abandon", want: item.StateReviewing},
 		{name: "a fork the hub still has", state: item.StateReviewing, versions: 2, kept: true, by: "call", want: item.StateReviewing},
+		{name: "a fork the worker may no longer read", state: item.StateReviewing, versions: 2, unreadable: true, by: "call",
+			refused: http.StatusNotFound, want: item.StateReviewing},
+		{name: "a fork without a change the worker may no longer read", imported: true, unreadable: true, by: "call",
+			refused: http.StatusNotFound, want: item.StateReady},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,15 +258,23 @@ func TestRestoreFork_ReplacesAnExpiredForkAndContinuesItsChange(t *testing.T) {
 				old = f.held(t, rec.Change)
 			}
 			n := it.Number
-			if !tc.kept {
+			switch {
+			case tc.unreadable:
+				f.hub.UpdateWorkspace("demo", func(w *hubtest.Workspace) { w.Owner = "u_someone_else" })
+			case !tc.kept:
 				f.hub.ExpireFork(t, rec.Fork)
 			}
 			entries, requests := len(f.all(t, n)), len(f.hub.Requests())
 
 			switch tc.by {
 			case "call":
-				if err := f.svc.RestoreFork(ctx, n); err != nil {
+				err := f.svc.RestoreFork(ctx, n)
+				var he *hub.Error
+				switch {
+				case tc.refused == 0 && err != nil:
 					t.Fatalf("RestoreFork: %v", err)
+				case tc.refused != 0 && (!errors.As(err, &he) || he.Status != tc.refused):
+					t.Fatalf("RestoreFork returned %v, want the hub's %d", err, tc.refused)
 				}
 			case "step":
 				f.step(t, n)
@@ -481,8 +499,11 @@ func TestRestoreFork_GoesOnWhereARestoreTheHubRefusedStopped(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
-		// route is the call the hub refuses once.
+		// route is the call the hub refuses once; taken has the hub make
+		// the call though its answer did not arrive, as for a daemon that
+		// stopped before it recorded the call.
 		route string
+		taken bool
 		// state is the item's state; step starts the restore with the
 		// item's step, not with RestoreFork.
 		state string
@@ -495,6 +516,7 @@ func TestRestoreFork_GoesOnWhereARestoreTheHubRefusedStopped(t *testing.T) {
 		{name: "the change's setting open", route: hubtest.RouteSetChange, state: item.StateReviewing},
 		{name: "the fork's creation, in the step", route: hubtest.RouteCreateFork, state: item.StateImplementing, step: true},
 		{name: "the plan's commit", route: hubtest.RouteCommit, state: item.StateAwaitingApproval},
+		{name: "the plan's commit, made though its answer did not arrive", route: hubtest.RouteCommit, taken: true, state: item.StateAwaitingApproval},
 		{name: "the opening of a plan's change", route: hubtest.RouteOpenChange, state: item.StateAwaitingApproval},
 	}
 	for _, tc := range cases {
@@ -529,6 +551,16 @@ func TestRestoreFork_GoesOnWhereARestoreTheHubRefusedStopped(t *testing.T) {
 					state, len(f.entries(t, n, "fork_restored")), tc.state)
 			}
 			f.hub.SetError(tc.route, nil)
+			if tc.taken {
+				lost := f.record(t, n)
+				files := map[string][]byte{}
+				for name, content := range logLine {
+					files[logLineDir+"/"+name] = content
+				}
+				if err := f.client.Commit(ctx, lost.Fork, lost.Branch, "main", fmt.Sprintf("plan for item %d", n), files); err != nil {
+					t.Fatalf("committing the plan as the call whose answer was lost: %v", err)
+				}
+			}
 			if err := restore(); err != nil {
 				t.Fatalf("the restore after the hub answered again: %v", err)
 			}
