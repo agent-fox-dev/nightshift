@@ -103,37 +103,26 @@ func (s *Service) start(ctx context.Context, it item.Item) error {
 	return s.implemented(ctx, it.Number, res)
 }
 
-// accept is the accept function of an implementer session of the item n:
-// what decides, from the hub's change and the package at its head,
-// whether the session res counts. It takes every session until the
-// acceptance reads the hub.
-func (s *Service) accept(ctx context.Context, n int64, res session.RunResult) error {
-	return nil
-}
-
-// implemented is what follows an implementer session of the item n that
-// completed, and so was accepted: the open items of its result and the
-// evaluation of the version it pushed. Nothing follows yet.
-func (s *Service) implemented(ctx context.Context, n int64, res session.RunResult) error {
-	return nil
-}
-
 // Follow reads the event log from where it stood when the service was
 // made until ctx ends, and does what an event asks of this package: an
 // item whose implementer session started moves to implementing. A reader
 // the log dropped reads on from the last event it saw.
 func (s *Service) Follow(ctx context.Context) {
 	last := s.cursor
+	sub := s.sub
 	for ctx.Err() == nil {
-		sub, err := s.log.Subscribe(ctx, last)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
+		if sub == nil {
+			var err error
+			sub, err = s.log.Subscribe(ctx, last)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				// The events after the cursor are no longer kept: what
+				// they asked for is not made up for, and the reader goes
+				// on from now.
+				sub = s.log.SubscribeNow()
 			}
-			// The events after the cursor are no longer kept: what they
-			// asked for is not made up for, and the reader goes on from
-			// now.
-			sub = s.log.SubscribeNow()
 		}
 		for _, ev := range sub.Replay {
 			s.handle(ctx, ev)
@@ -154,6 +143,7 @@ func (s *Service) Follow(ctx context.Context) {
 				}
 			}
 		}()
+		sub = nil
 	}
 }
 

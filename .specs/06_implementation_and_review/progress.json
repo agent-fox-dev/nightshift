@@ -3,7 +3,7 @@
   "spec_id": "06",
   "spec_name": "implementation_and_review",
   "schema_version": 3,
-  "updated_at": "2026-11-29T01:40:30Z",
+  "updated_at": "2026-11-29T01:47:45Z",
   "tasks": [
     {
       "id": 1,
@@ -72,7 +72,57 @@
     },
     {
       "id": 2,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.4",
+          "tests": [
+            {
+              "test": "./internal/impl:TestAccept_TakesASessionThatPushedAFinishedPackage",
+              "failed": {
+                "at": "2026-11-29T01:43:32Z",
+                "tree": "3a196789abc952854a2d9e337b41409e06232714"
+              },
+              "passed": {
+                "at": "2026-11-29T01:47:43Z",
+                "tree": "adecb64b9c4895e53be0903d9369e323590bf987"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.5",
+          "tests": [
+            {
+              "test": "./internal/impl:TestAccept_RefusesASessionTheHubDoesNotConfirm",
+              "failed": {
+                "at": "2026-11-29T01:43:32Z",
+                "tree": "3a196789abc952854a2d9e337b41409e06232714"
+              },
+              "passed": {
+                "at": "2026-11-29T01:47:43Z",
+                "tree": "adecb64b9c4895e53be0903d9369e323590bf987"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.6",
+          "tests": [
+            {
+              "test": "./internal/impl:TestHandleResult_MakesALinkedDefectOfEachOpenItem",
+              "failed": {
+                "at": "2026-11-29T01:43:32Z",
+                "tree": "3a196789abc952854a2d9e337b41409e06232714"
+              },
+              "passed": {
+                "at": "2026-11-29T01:47:43Z",
+                "tree": "adecb64b9c4895e53be0903d9369e323590bf987"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 3,

@@ -73,9 +73,18 @@ type Service struct {
 	// reads the log from there, so that nothing appended before it runs
 	// is missed.
 	cursor int64
+	// sub is the follower's first subscription, made with the service so
+	// that the daemon's readers of the log are all subscribed once it
+	// serves.
+	sub *event.Subscription
 	// moves is whether the follower moves an item whose implementer
 	// started; it is set with the steps.
 	moves atomic.Bool
+
+	// evaluate evaluates the current version of an item's change. It is
+	// the service's evaluation; a test replaces it to see what is
+	// evaluated.
+	evaluate func(ctx context.Context, n int64, ch hub.Change) error
 
 	// guard makes the dependency guard's reads of the hub run one at a
 	// time and guards branches.
@@ -90,6 +99,8 @@ func New(c Config) *Service {
 		plans: c.Plans, sessions: c.Sessions, clock: c.Clock, logger: c.Logger,
 		cursor: c.Log.Newest(), branches: map[string]*branchState{},
 	}
+	s.sub = c.Log.SubscribeNow()
+	s.evaluate = s.evaluation
 	if s.clock == nil {
 		s.clock = time.Now
 	}

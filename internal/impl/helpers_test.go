@@ -53,9 +53,9 @@ type pkg struct {
 	id, name string
 	// deps are the packages its tasks.json names as dependencies, in order.
 	deps string
-	// done has every task done; sealed seals the package with its task
-	// open.
-	done, sealed bool
+	// done has every task done; claimed has its task in progress; sealed
+	// seals the package with its task open.
+	done, claimed, sealed bool
 }
 
 // The packages of the fixtures: the one an item implements, and the ones
@@ -80,6 +80,12 @@ func (p pkg) needing(ids ...string) pkg {
 // finished is the package with every task done.
 func (p pkg) finished() pkg {
 	p.done = true
+	return p
+}
+
+// begun is the package with its task in progress.
+func (p pkg) begun() pkg {
+	p.claimed = true
 	return p
 }
 
@@ -153,6 +159,14 @@ func (p pkg) build() (map[string]string, error) {
 			return nil, err
 		}
 	}
+	if p.claimed {
+		if active.Progress, err = active.TransitionTask(1, "in_progress"); err != nil {
+			return nil, err
+		}
+		if err := active.SaveProgress(dir); err != nil {
+			return nil, err
+		}
+	}
 	if p.sealed {
 		if _, err := active.Transition("sealed", dir); err != nil {
 			return nil, err
@@ -216,11 +230,12 @@ func (k *keptPlans) Kept(_ context.Context, n int64) (plan.Package, error) {
 // fakeScheduler stands in for the scheduler: it records the guards and the
 // steps registered with it and every session asked for, and answers each
 // request with the next scripted session, calling the request's Accept
-// before a session completes, as the session service does. A request
-// nothing is scripted for ends interrupted.
+// before a session completes, as the session service does, and recording
+// what it answered. A request nothing is scripted for ends interrupted.
 type fakeScheduler struct {
 	mu       sync.Mutex
 	requests []sched.Request
+	answers  []error
 	script   []func(req sched.Request) (session.RunResult, error)
 	guards   map[string]sched.Guard
 	steps    map[string]sched.StepFunc
@@ -246,7 +261,11 @@ func (s *fakeScheduler) RunSession(ctx context.Context, req sched.Request) (sess
 	}
 	res, err := run(req)
 	if err == nil && res.Outcome == session.Completed && req.Accept != nil {
-		if err := req.Accept(ctx, res); err != nil {
+		err := req.Accept(ctx, res)
+		s.mu.Lock()
+		s.answers = append(s.answers, err)
+		s.mu.Unlock()
+		if err != nil {
 			res.Outcome, res.Reason = session.Failed, strings.SplitN(err.Error(), "\n", 2)[0]
 		}
 	}
@@ -276,6 +295,14 @@ func (s *fakeScheduler) asked() []sched.Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.requests)
+}
+
+// accepted is what the accept function of each completed session
+// answered, in order: nil for a session it took.
+func (s *fakeScheduler) accepted() []error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.answers)
 }
 
 // testClock is a clock a test moves.
@@ -442,6 +469,78 @@ func (f *fixture) drafted(t *testing.T, n int64, files map[string]string) change
 		t.Fatalf("OpenDraft(%d): %v", n, err)
 	}
 	return rec
+}
+
+// implemented is the tree an implementer pushes: the package p and the
+// file its task touches.
+func implemented(t testing.TB, p pkg) map[string]string {
+	t.Helper()
+	files := tree(t, p)
+	files["greet.go"] = "package greet\n\n// Greet greets the person.\nfunc Greet() string { return \"hello\" }\n"
+	return files
+}
+
+// pushing scripts a session that commits files to the branch of its fork,
+// as an implementer's push does, none for no files, and completes with
+// the result file result.
+func (f *fixture) pushing(t *testing.T, files map[string]string, result string) func(sched.Request) (session.RunResult, error) {
+	return func(req sched.Request) (session.RunResult, error) {
+		if files != nil {
+			f.hub.Repository("acme", req.Fork).AddCommitTo(t, req.Branch, files, "Implement the package")
+		}
+		return session.RunResult{ID: "s-1", Outcome: session.Completed, ResultFile: []byte(result)}, nil
+	}
+}
+
+// evaluated is one call of the evaluation: the item, and the change and
+// the version it was to evaluate.
+type evaluated struct {
+	item, change int64
+	version      int
+}
+
+// evaluations makes the service record each call of its evaluation of a
+// version before it runs, and returns the calls recorded.
+func (f *fixture) evaluations() func() []evaluated {
+	var mu sync.Mutex
+	var seen []evaluated
+	var evaluate func(context.Context, int64, hub.Change) error
+	evaluate = impl.SetEvaluation(f.svc, func(ctx context.Context, n int64, ch hub.Change) error {
+		mu.Lock()
+		seen = append(seen, evaluated{item: n, change: ch.Number, version: ch.Version})
+		mu.Unlock()
+		return evaluate(ctx, n, ch)
+	})
+	return func() []evaluated {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+// children is the items linked to the item n, in the order they were
+// created.
+func (f *fixture) children(t *testing.T, n int64) []item.Item {
+	t.Helper()
+	var out []item.Item
+	for _, c := range f.get(t, n).Children {
+		out = append(out, f.get(t, c))
+	}
+	return out
+}
+
+// brief is the texts for a failure's message: each quoted, a long one cut
+// and followed by its length in code points.
+func brief(texts []string) string {
+	out := make([]string, len(texts))
+	for i, text := range texts {
+		if r := []rune(text); len(r) > 80 {
+			out[i] = fmt.Sprintf("%q... (%d code points)", string(r[:80]), len(r))
+		} else {
+			out[i] = fmt.Sprintf("%q", text)
+		}
+	}
+	return "[" + strings.Join(out, ", ") + "]"
 }
 
 // entries is the entries of the kind kind of item n's thread, in order.

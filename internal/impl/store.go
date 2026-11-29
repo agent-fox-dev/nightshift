@@ -126,6 +126,10 @@ type stored struct {
 	dependencies []string
 	known        bool
 	class        sched.Class
+	// startChange and startVersion are the change the item had and the
+	// version of it when its last session was asked for, 0 for none.
+	startChange  int64
+	startVersion int
 }
 
 // read is what the store holds of the item n, the zero value for an item
@@ -133,8 +137,8 @@ type stored struct {
 func (s *Service) read(ctx context.Context, n int64) (stored, error) {
 	var st stored
 	var deps sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT package_dir, dependencies, class FROM impl_items WHERE item = ?`, n).
-		Scan(&st.packageDir, &deps, &st.class)
+	err := s.db.QueryRowContext(ctx, `SELECT package_dir, dependencies, class, start_change, start_version
+		FROM impl_items WHERE item = ?`, n).Scan(&st.packageDir, &deps, &st.class, &st.startChange, &st.startVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return stored{}, nil
 	}
@@ -176,6 +180,17 @@ func (s *Service) storeStart(ctx context.Context, n int64, dir string, change in
 		_, err := tx.ExecContext(ctx, `INSERT INTO impl_items (item, package_dir, start_change, start_version) VALUES (?, ?, ?, ?)
 			ON CONFLICT (item) DO UPDATE SET package_dir = excluded.package_dir, start_change = excluded.start_change,
 				start_version = excluded.start_version`, n, dir, change, version)
+		return err
+	})
+}
+
+// storeVersion notes the version of the change of the item n with its
+// head as one nightshift has to deal with: not evaluated, and without a
+// verdict. A version that is noted already is left as it is.
+func (s *Service) storeVersion(ctx context.Context, n, change int64, version int, head string) error {
+	return s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO impl_versions (item, change_number, version, head) VALUES (?, ?, ?, ?)
+			ON CONFLICT (item, change_number, version) DO NOTHING`, n, change, version, head)
 		return err
 	})
 }

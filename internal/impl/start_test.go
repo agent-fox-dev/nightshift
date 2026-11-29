@@ -226,3 +226,208 @@ func TestFollower_MovesAReadyItemWhenItsImplementerStarts(t *testing.T) {
 		})
 	}
 }
+
+func TestAccept_TakesASessionThatPushedAFinishedPackage(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		// imported is an item made of an imported package, which has no
+		// change when its session starts; otherwise the item is planned and
+		// its change is at version 1.
+		imported bool
+		// result is the session's result file.
+		result string
+		// version is the version the change has after the session.
+		version int
+	}{
+		{name: "a planned item whose session says it is complete", result: `{"outcome": "complete"}`, version: 2},
+		{name: "a planned item whose session says its gate failed", result: `{"outcome": "gate_failed"}`, version: 2},
+		{name: "an imported package without a change", imported: true, result: `{"outcome": "complete"}`, version: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newFixture(t)
+			var it item.Item
+			if tc.imported {
+				it = f.imported(t)
+			} else {
+				it = f.planned(t)
+				f.drafted(t, it.Number, greeting.files(t))
+			}
+			seen := f.evaluations()
+			f.sessions.then(f.pushing(t, implemented(t, greeting.finished()), tc.result))
+
+			if err := f.svc.Step(ctx, it); err != nil {
+				t.Fatalf("Step: %v", err)
+			}
+
+			if answers := f.sessions.accepted(); len(answers) != 1 || answers[0] != nil {
+				t.Fatalf("the accept function answered %v, want nil once", answers)
+			}
+			rec, err := f.changes.Get(ctx, it.Number)
+			if err != nil || rec.Change == 0 {
+				t.Fatalf("the item's change after the session is %+v, %v, want one", rec, err)
+			}
+			c, _ := f.hub.Change("demo", rec.Change)
+			if c.State != "open" || c.Version != tc.version {
+				t.Errorf("the hub's change is %s at version %d, want open at version %d", c.State, c.Version, tc.version)
+			}
+			if tc.imported && (c.Title != it.Title || c.Intent != "Greet the person." || c.SessionID != "s-1") {
+				t.Errorf("the change was opened with the title %q, the intent %q and the session %q, want %q, %q and s-1",
+					c.Title, c.Intent, c.SessionID, it.Title, "Greet the person.")
+			}
+			want := []evaluated{{item: it.Number, change: rec.Change, version: tc.version}}
+			if got := seen(); !reflect.DeepEqual(got, want) {
+				t.Errorf("the evaluation was asked for %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestAccept_RefusesASessionTheHubDoesNotConfirm(t *testing.T) {
+	t.Parallel()
+	notJSON := func(t *testing.T) map[string]string {
+		files := implemented(t, greeting.finished())
+		files[greetingDir+"/tasks.json"] = "not json"
+		return files
+	}
+	cases := []struct {
+		name string
+		// imported is an item made of an imported package, which has no
+		// change; otherwise the item is planned and its change is at
+		// version 1.
+		imported bool
+		// push is the tree the session pushes; nil pushes nothing.
+		push func(t *testing.T) map[string]string
+		// want is the accept function's error, or with prefix what it
+		// starts with.
+		want   string
+		prefix bool
+	}{
+		{name: "no push during the session", want: "no new version"},
+		{name: "an imported package whose branch is not on the fork", imported: true, want: "no new version"},
+		{name: "a push with a task pending", push: func(t *testing.T) map[string]string { return implemented(t, greeting) },
+			want: "tasks still open"},
+		{name: "a push with a task in progress", push: func(t *testing.T) map[string]string { return implemented(t, greeting.begun()) },
+			want: "tasks still open"},
+		{name: "a push whose tasks.json is not JSON", push: notJSON, want: "package does not load: ", prefix: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newFixture(t)
+			var it item.Item
+			if tc.imported {
+				it = f.imported(t)
+			} else {
+				it = f.planned(t)
+				f.drafted(t, it.Number, greeting.files(t))
+			}
+			seen := f.evaluations()
+			var files map[string]string
+			if tc.push != nil {
+				files = tc.push(t)
+			}
+			f.sessions.then(f.pushing(t, files,
+				`{"outcome": "complete", "open_items": [{"kind": "defect", "title": "Log line missing"}]}`))
+			before, err := f.items.List(ctx, item.Filter{})
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+
+			if err := f.svc.Step(ctx, it); err != nil {
+				t.Fatalf("Step: %v", err)
+			}
+
+			answers := f.sessions.accepted()
+			if len(answers) != 1 || answers[0] == nil {
+				t.Fatalf("the accept function answered %v, want one error", answers)
+			}
+			got := answers[0].Error()
+			if tc.prefix {
+				if !strings.HasPrefix(got, tc.want) || strings.TrimPrefix(got, tc.want) == "" || strings.Contains(got, "\n") {
+					t.Errorf("the accept function's error is %q, want one line starting with %q and a reason", got, tc.want)
+				}
+			} else if got != tc.want {
+				t.Errorf("the accept function's error is %q, want %q", got, tc.want)
+			}
+			after, err := f.items.List(ctx, item.Filter{})
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(after) != len(before) {
+				t.Errorf("there are %d items after the refused session, want the %d there were", len(after), len(before))
+			}
+			if state := f.get(t, it.Number).State; state != item.StateReady {
+				t.Errorf("the item is %s after the refused session, want it left ready", state)
+			}
+			if got := seen(); len(got) != 0 {
+				t.Errorf("the evaluation was asked for %+v, want nothing evaluated", got)
+			}
+			for _, r := range f.hub.Requests() {
+				if strings.Contains(r.Path, "/checks/") {
+					t.Errorf("the refused session sent the check report %s %s", r.Method, r.Path)
+				}
+			}
+		})
+	}
+}
+
+func TestHandleResult_MakesALinkedDefectOfEachOpenItem(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("é", item.MaxText)
+	cases := []struct {
+		name string
+		// result is the result document of an accepted session.
+		result string
+		// want is the texts of the linked items it makes, in order.
+		want []string
+	}{
+		{name: "two open items of different kinds", result: `{"outcome": "complete_with_open_items", "open_items": [
+			{"kind": "defect", "title": "Log line missing", "missing": "m", "why": "w", "closes": "c"},
+			{"kind": "awaits", "title": "Waits for 09"}]}`,
+			want: []string{"Log line missing\n\nm\n\nw\n\ncloses: c", "Waits for 09"}},
+		{name: "a text longer than an item's", result: `{"open_items": [{"title": "Too long", "missing": "` + long + `"}]}`,
+			want: []string{"Too long\n\n" + long[:len("é")*(item.MaxText-len("Too long\n\n"))]}},
+		{name: "two open items with one title", result: `{"open_items": [{"title": "Twice", "why": "a"}, {"title": "Twice", "why": "b"}]}`,
+			want: []string{"Twice\n\na"}},
+		{name: "no open items", result: `{"outcome": "complete"}`},
+		{name: "an empty list of open items", result: `{"outcome": "complete", "open_items": []}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newFixture(t)
+			parent := f.planned(t)
+
+			// A result handled twice makes each item once.
+			for round := 1; round <= 2; round++ {
+				if err := f.svc.HandleResult(ctx, parent.Number, []byte(tc.result)); err != nil {
+					t.Fatalf("HandleResult, round %d: %v", round, err)
+				}
+				kids := f.children(t, parent.Number)
+				var texts []string
+				for _, kid := range kids {
+					texts = append(texts, kid.Source.Text)
+					if kid.Kind != item.KindDefect || kid.State != item.StateNew || kid.Parent != parent.Number {
+						t.Errorf("round %d: the linked item %d is a %s in %s with the parent %d, want a defect in new of item %d",
+							round, kid.Number, kid.Kind, kid.State, kid.Parent, parent.Number)
+					}
+				}
+				if !reflect.DeepEqual(texts, tc.want) {
+					t.Fatalf("round %d: the linked items' texts are %s, want %s", round, brief(texts), brief(tc.want))
+				}
+				if n := len(f.entries(t, parent.Number, "linked_item")); n != len(tc.want) {
+					t.Errorf("round %d: the parent's thread has %d linked_item entries, want %d", round, n, len(tc.want))
+				}
+			}
+			if asked := f.sessions.asked(); len(asked) != 0 {
+				t.Errorf("%d sessions were asked for, want none for a linked item", len(asked))
+			}
+		})
+	}
+}
