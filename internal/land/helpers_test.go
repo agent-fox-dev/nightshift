@@ -169,6 +169,19 @@ func (n *fakeNotifier) Notify(e notify.Event) {
 	n.events = append(n.events, e)
 }
 
+// notified is the events named event the notifier was given, in order.
+func (f *fixture) notified(event string) []notify.Event {
+	f.notifier.mu.Lock()
+	defer f.notifier.mu.Unlock()
+	var out []notify.Event
+	for _, e := range f.notifier.events {
+		if e.Event == event {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // fixture is a land service over a copy of the store template with a
 // clock the test moves, the real item service, inbox and workspace
 // service, the hub client against a fake hub that holds the workspaces
@@ -225,6 +238,9 @@ func newFixture(t *testing.T) *fixture {
 	// daemon registers them.
 	f.items.RegisterMarker(sched.MarkerPaused, func(_ context.Context, it item.Item) bool { return f.sessions.Paused(it.Number) })
 	f.svc.RegisterMarkers()
+	if err := f.svc.RegisterDecisions(); err != nil {
+		t.Fatalf("RegisterDecisions: %v", err)
+	}
 	f.svc.RegisterSteps()
 	f.srv = api.New(clientToken, api.HubReporterFunc(func() api.HubState { return api.HubState{} }))
 	f.items.Mount(f.srv)

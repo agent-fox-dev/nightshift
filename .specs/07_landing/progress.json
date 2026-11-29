@@ -3,7 +3,7 @@
   "spec_id": "07",
   "spec_name": "landing",
   "schema_version": 3,
-  "updated_at": "2026-11-29T08:41:41Z",
+  "updated_at": "2026-11-29T08:50:29Z",
   "tasks": [
     {
       "id": 1,
@@ -249,7 +249,105 @@
     },
     {
       "id": 3,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-2.1",
+          "tests": [
+            {
+              "test": "./internal/land:TestStep_HoldsAWorkspaceWhosePolicyLostTheChecksAndAsks",
+              "failed": {
+                "at": "2026-11-29T08:46:18Z",
+                "tree": "87b2fde44e7ca62c85d14593e06c7cd5f3b9b3e0"
+              },
+              "passed": {
+                "at": "2026-11-29T08:50:27Z",
+                "tree": "669a3f899c0053c82d7615ad94db8a552e58d2b3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.2",
+          "tests": [
+            {
+              "test": "./internal/land:TestStep_KeepsOnePolicyDecisionWhileOneIsOpen",
+              "failed": {
+                "at": "2026-11-29T08:46:18Z",
+                "tree": "87b2fde44e7ca62c85d14593e06c7cd5f3b9b3e0"
+              },
+              "passed": {
+                "at": "2026-11-29T08:50:27Z",
+                "tree": "669a3f899c0053c82d7615ad94db8a552e58d2b3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.3",
+          "tests": [
+            {
+              "test": "./internal/land:TestAdopt_WritesTheChecksIntoThePolicyAndReleasesTheWorkspace",
+              "failed": {
+                "at": "2026-11-29T08:46:18Z",
+                "tree": "87b2fde44e7ca62c85d14593e06c7cd5f3b9b3e0"
+              },
+              "passed": {
+                "at": "2026-11-29T08:50:27Z",
+                "tree": "669a3f899c0053c82d7615ad94db8a552e58d2b3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.4",
+          "tests": [
+            {
+              "test": "./internal/land:TestRecheck_ReleasesTheWorkspaceOfAPolicyThatRequiresTheChecks",
+              "failed": {
+                "at": "2026-11-29T08:46:18Z",
+                "tree": "87b2fde44e7ca62c85d14593e06c7cd5f3b9b3e0"
+              },
+              "passed": {
+                "at": "2026-11-29T08:50:27Z",
+                "tree": "669a3f899c0053c82d7615ad94db8a552e58d2b3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.5",
+          "tests": [
+            {
+              "test": "./internal/land:TestRecheck_AsksAgainForAPolicyThatStillLacksTheChecks",
+              "failed": {
+                "at": "2026-11-29T08:46:18Z",
+                "tree": "87b2fde44e7ca62c85d14593e06c7cd5f3b9b3e0"
+              },
+              "passed": {
+                "at": "2026-11-29T08:50:27Z",
+                "tree": "669a3f899c0053c82d7615ad94db8a552e58d2b3"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-2.6",
+          "tests": [
+            {
+              "test": "./internal/land:TestAdopt_FailsWithoutChangingAnythingWhenThePolicyCannotBeWritten",
+              "failed": {
+                "at": "2026-11-29T08:46:18Z",
+                "tree": "87b2fde44e7ca62c85d14593e06c7cd5f3b9b3e0"
+              },
+              "passed": {
+                "at": "2026-11-29T08:50:27Z",
+                "tree": "669a3f899c0053c82d7615ad94db8a552e58d2b3"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 4,

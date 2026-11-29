@@ -337,7 +337,10 @@ func (d *Daemon) open() error {
 		st.Close()
 		return fmt.Errorf("implementation: %w", err)
 	}
-	d.wireLanding(st)
+	if err := d.wireLanding(st); err != nil {
+		st.Close()
+		return fmt.Errorf("landing: %w", err)
+	}
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -414,16 +417,23 @@ func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) error {
 
 // wireLanding builds the service that lands an item's reviewed change,
 // over the services that implement and review it, registers the markers
-// that name what an item in landing waits for, and its step.
-func (d *Daemon) wireLanding(st *store.Store) {
+// that name what an item in landing waits for, its decisions and its
+// step.
+func (d *Daemon) wireLanding(st *store.Store) error {
 	d.land = land.New(land.Config{
 		Hub: d.hub, Store: st, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Sessions: d.sched,
 		Changes: d.changes, Impl: d.impl, Notifier: d.notifier, Now: d.clock(),
 	})
 	d.land.RegisterMarkers()
+	// The decisions and their handlers are there with or without the
+	// step: an answer a stopped daemon left is carried out at every start.
+	if err := d.land.RegisterDecisions(); err != nil {
+		return err
+	}
 	if !d.env.NoLandSteps {
 		d.land.RegisterSteps()
 	}
+	return nil
 }
 
 // startImplementation runs the reader of the event log through which the

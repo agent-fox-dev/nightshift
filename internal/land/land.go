@@ -118,6 +118,11 @@ type Service struct {
 	conditions []namedCondition
 	onSync     func(ctx context.Context, res SyncResult) error
 	locks      map[string]chan struct{}
+
+	// policyMu makes the hold of a workspace for its policy, and the
+	// handling of a policy answer, one at a time, so that a workspace has
+	// one open policy decision at most.
+	policyMu sync.Mutex
 }
 
 // New returns a service built from cfg.

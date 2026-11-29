@@ -43,6 +43,8 @@ func init() {
 			slug TEXT PRIMARY KEY,
 			sync_wait_until TEXT NOT NULL DEFAULT ''
 		)`,
+		// Per workspace: the policy decision opened last, 0 for none.
+		`ALTER TABLE land_workspaces ADD COLUMN policy_decision INTEGER NOT NULL DEFAULT 0`,
 	)
 }
 
@@ -156,4 +158,26 @@ func parseTime(s string) (time.Time, error) {
 		return time.Time{}, nil
 	}
 	return time.Parse(time.RFC3339Nano, s)
+}
+
+// policyDecision is the id of the policy decision opened last for the
+// workspace slug, 0 for none.
+func (s *Service) policyDecision(ctx context.Context, slug string) (int64, error) {
+	var id int64
+	err := s.cfg.Store.DB().QueryRowContext(ctx, `SELECT policy_decision FROM land_workspaces WHERE slug = ?`, slug).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("reading the policy decision of %s: %w", slug, err)
+	}
+	return id, nil
+}
+
+// setPolicyDecision stores id as the policy decision opened last for the
+// workspace slug.
+func (s *Service) setPolicyDecision(ctx context.Context, slug string, id int64) error {
+	_, err := s.cfg.Store.DB().ExecContext(ctx, `INSERT INTO land_workspaces (slug, policy_decision) VALUES (?, ?)
+		ON CONFLICT (slug) DO UPDATE SET policy_decision = excluded.policy_decision`, slug, id)
+	return err
 }

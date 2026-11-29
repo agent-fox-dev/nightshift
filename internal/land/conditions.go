@@ -147,15 +147,16 @@ func (s *Service) waitForHub(ctx context.Context, n int64) error {
 }
 
 // online is the first of the conditions that need the hub that does not
-// hold for it: the policy, then the sync from origin. The caller holds
+// hold for it: the policy, then the sync from origin. A policy that does
+// not require nightshift's checks holds the workspace. The caller holds
 // the workspace's lock.
 func (s *Service) online(ctx context.Context, it item.Item) (Condition, error) {
 	doc, err := policy.Read(ctx, s.cfg.Hub, it.Workspace)
 	if err != nil {
 		return CondHub, s.waitForHub(ctx, it.Number)
 	}
-	if len(policy.Missing(doc)) > 0 {
-		return CondWorkspaceHeld, nil
+	if names := policy.Missing(doc); len(names) > 0 {
+		return CondWorkspaceHeld, s.holdForPolicy(ctx, it.Workspace, doc, names)
 	}
 	ok, err := s.synced(ctx, it.Workspace)
 	if err != nil {
