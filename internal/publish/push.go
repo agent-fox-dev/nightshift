@@ -10,6 +10,7 @@ import (
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
 
+	"github.com/agent-fox-dev/nightshift/internal/health"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
@@ -35,7 +36,8 @@ var retried = map[string]bool{"origin_unreachable": true, "upstream_error": true
 // available to the worker token, a push that failed is not yet to be
 // tried again, or the head of the branch is not a commit the health
 // command passed on: the hub pushes the branch's head, whatever it is, and
-// a push then could publish unverified work. One push per call, and after
+// a push then could publish unverified work. A head no item of the
+// workspace is landing gets its health command run first. One push per call, and after
 // a non_fast_forward one sync and one more push; an item still not on
 // origin is tried again at the next call. An answer that is tried again
 // is counted per workspace, and the one after the further tries holds the
@@ -139,12 +141,27 @@ func (s *Service) mayPush(ctx context.Context, slug string) (bool, error) {
 // verifiedHead reads the workspace slug from the hub, the last read before
 // a push, and gives its default branch and whether the branch's head is a
 // commit the health command passed on: the hub pushes the head, whatever
-// it is, and a landing may have moved it since the item was verified.
+// it is, and a landing may have moved it since the item was verified. A
+// head no item of the workspace is landing was moved by a land nightshift
+// did not ask for, which no step of verifying will ever run on, so the
+// health command runs on it here, as on a tip a sync brought in; a
+// failure makes the workspace red, and the head is not pushed (ADR 10).
 func (s *Service) verifiedHead(ctx context.Context, slug string) (string, bool, error) {
 	w, err := s.cfg.Hub.Workspace(ctx, slug)
 	if err != nil {
 		return "", false, fmt.Errorf("workspace %s: %w", slug, err)
 	}
+	if ok, err := s.cfg.Health.Verified(ctx, slug, w.HeadSHA); err != nil || ok {
+		return w.DefaultBranch, ok, err
+	}
+	landing, err := s.cfg.Items.List(ctx, item.Filter{Workspace: slug, State: item.StateLanding})
+	if err != nil || len(landing) > 0 {
+		return w.DefaultBranch, false, err
+	}
+	if err := s.cfg.Health.VerifyTip(ctx, slug, w.HeadSHA); err != nil && !errors.Is(err, health.ErrUnhealthy) {
+		return w.DefaultBranch, false, err
+	}
+	// VerifyTip runs nothing while the workspace has an open incident.
 	ok, err := s.cfg.Health.Verified(ctx, slug, w.HeadSHA)
 	return w.DefaultBranch, ok, err
 }

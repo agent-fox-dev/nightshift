@@ -825,6 +825,10 @@ commit the health command passed on (`health.Service.Verified`, from
 `health_passes`: an item's verified commit, a repair's or the last revert's
 landed commit, a tip, the head of a `resume`); such an item stays
 `publishing`, with nothing counted, until a health run passes on the head.
+A head no item of the workspace is `landing` was moved by a land nightshift
+did not ask for, which no step of `verifying` runs on: the step runs the
+health command on it through `health.Service.VerifyTip`, which on a failure
+makes the workspace `red` with a `main_red` decision.
 Otherwise, under a lock per workspace, it reads the change's landed commit
 and the tokens of the item and of the repair items of its incidents
 (`session.Service.ItemTokens`, `health.Service.RepairsOf`) and asks
@@ -860,7 +864,8 @@ try after the interval.
 pending tries, syncs once and judges its result without the tries. After a
 sync that passed it pushes once under the step's conditions: not while the
 workspace is `red` or an item of it is `verifying`, and only for a head the
-health command passed on. A push origin takes writes `push` to the
+health command passed on, which it runs on a head no item is `landing` as the
+step does. A push origin takes writes `push` to the
 decision's thread; then a `held` workspace is set `green` with
 `workspace_green`, the counts end and the scheduler is woken, so that every
 `publishing` item of the workspace is pushed by its step. When the

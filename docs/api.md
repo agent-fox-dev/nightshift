@@ -964,7 +964,11 @@ default branch (the hub's `head_sha`) is a commit the health command passed
 on, has the workspace's default branch pushed to origin (`POST
 …/branches/{name}/push`, never forced); a head no health command passed on,
 moved by a landing since the item was verified, leaves the item
-`publishing` until one passes on it:
+`publishing` while an item of the workspace is `landing`. A head no item is
+landing, moved by a land nightshift did not ask for, has the health command
+run on it first, as a tip a sync brought in has: a pass pushes it, a
+failure makes the workspace `red` with a `main_red` decision on the
+workspace's thread, and the item stays `publishing`:
 
 | The hub's answer | What follows |
 |---|---|
@@ -1029,7 +1033,8 @@ cause:
 both succeed a `held` workspace is `green` and every `publishing` item of
 it is pushed at its next step. The push follows a sync that passed only as
 a step's does: while the workspace is `red`, an item of it is `verifying`
-or the head is not a commit the health command passed on, no push is sent,
+or the head is not a commit the health command passed on (run on a head no
+item of it is `landing`, as the step runs it), no push is sent,
 a `held` workspace is `green` all the same and the push is left to the
 step of `publishing`; a `red` workspace stays `red` and gets no new
 `origin` decision, its `main_red` decision holds it. Otherwise a new

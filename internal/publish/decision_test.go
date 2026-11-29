@@ -175,9 +175,17 @@ func TestRetry_LeavesThePushToTheStepWhileTheWorkspaceCannotPublish(t *testing.T
 			f.ws.set("demo", workspace.Red)
 			return func() { f.ws.set("demo", workspace.Green) }
 		}, workspace.Red},
-		{"the head is a commit no health command passed on", func(t *testing.T, f *fixture) func() {
+		{"an item of the workspace is landing and moved the head to a commit no health command passed on", func(t *testing.T, f *fixture) func() {
+			other := f.walkedItem(t, item.StateLanding)
 			head := f.repo.AddCommit(t, map[string]string{"later.go": "package main\n"}, "Later")
-			return func() { f.health.pass("demo", head) }
+			return func() {
+				for _, to := range []string{item.StateVerifying, item.StatePublishing} {
+					if _, err := f.items.Transition(context.Background(), other.Number, to, ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.health.pass("demo", head)
+			}
 		}, workspace.Green},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
