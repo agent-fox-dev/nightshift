@@ -345,7 +345,10 @@ the item at which `plan.Service.PendingFindings` answers 0.
 
 A take-over (`internal/takeover`, ADR 11) is a row of `takeovers` with the
 version read from the hub, and the item's own pause flag, set with
-`Scheduler.HoldItem` also while the workspace's flag holds the item: the
+`Scheduler.HoldItem` also while the workspace's flag holds the item; the
+row is written in the transaction that sets the flag, under the
+scheduler's lock of a pause and a resume, so that a resume racing the
+take-over gives back either nothing or the whole take-over. The
 pause ends the session, starts none and keeps the item from landing, and
 `item resume` is the one command that gives it back; while the item's
 workspace is paused, the item's resume clears its own flag and the
@@ -1124,7 +1127,7 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | ask for a session and wait for its end | `(*sched.Scheduler).RunSession(ctx, sched.Request{Spec: session.Spec{Item, Role, Step, Fork, Branch, Commit, Prompt, Inputs, Accept}, Class})` gives a `session.RunResult` (`Outcome` `completed`, `failed` or `interrupted`); `sched.ErrNotStarted` at the limit per item and for an item that is done, abandoned or being abandoned; `sched.ErrStopped` for a request asked, or still waiting, once the scheduler was stopped; `sched.ClassRepair` for a repair |
 | hold an item's sessions | `(*sched.Scheduler).RegisterGuard(name, guard)`; `Waiting(item)` gives what an item waits for |
 | a failure that was not a session's, or the decision opened directly | `(*sched.Scheduler).RecordFailure(ctx, item, step, reason, streamPath)`, `OpenSessionFailed(ctx, item, step, failures)` |
-| pausing | `(*sched.Scheduler).Paused(item)`, `OnPause(fn)`, `OnResume(fn)`; `HoldItem(ctx, item)` sets the item's own flag with every effect of a pause, nil for an item whose flag is set |
+| pausing | `(*sched.Scheduler).Paused(item)`, `OnPause(fn)`, `OnResume(fn)`; `HoldItem(ctx, item, with)` sets the item's own flag with every effect of a pause, nil for an item whose flag is set, and writes `with` in the flag's transaction under the pause lock |
 | the notes of an item | `Daemon.Notes()`: `Add(ctx, item, text)`, `Pending(ctx, item)`, `MarkDelivered(ctx, item, through, session)`, `Source()` |
 | send work back to an item's implementer | `(*impl.Service).Rework(ctx, item, []impl.Finding{{ID, Source, Text, File, Line, Criterion, Output, Binding}})`, on `Daemon.Impl()`; `impl.ErrInvalid`, `impl.ErrState`; `ReworkUnlessLanding` refuses an item that is landing with `impl.ErrLanding`, storing nothing; `Waiting` and `History` read the findings |
 | the class of an item's later sessions | `(*impl.Service).SetClass(ctx, item, sched.ClassRepair)`; `Class` reads it |
