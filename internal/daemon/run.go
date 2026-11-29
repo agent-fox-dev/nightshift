@@ -25,6 +25,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/impl"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
@@ -95,6 +96,12 @@ type Env struct {
 	// a new item stays new until something else moves it, so that a test
 	// walks its items through their states by hand.
 	NoPlanSteps bool
+	// NoImplSteps starts the daemon without the steps that implement an
+	// item, their start guard and the move to implementing of an item
+	// whose implementer started: a ready item stays ready until something
+	// else moves it, so that a test walks its items through their states
+	// by hand, with steps of its own.
+	NoImplSteps bool
 
 	// Stdin is what the session helper reads its command from; nil means
 	// the process's standard input.
@@ -181,6 +188,7 @@ func Run(args []string, env Env) int {
 	d.recoverSessions(context.Background())
 	d.startInbox()
 	d.startHubWatch()
+	d.startImplementation()
 	d.stopSessionsAtShutdown()
 	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
@@ -317,6 +325,7 @@ func (d *Daemon) open() error {
 		st.Close()
 		return fmt.Errorf("plans: %w", err)
 	}
+	d.wireImplementation(st, log)
 	d.sched.Mount(d.api)
 	// A workspace added again after its removal is not paused.
 	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
@@ -358,6 +367,26 @@ func (d *Daemon) wirePlanning(st *store.Store, log *event.Log) error {
 	}
 	return nil
 }
+
+// wireImplementation builds the service that implements a ready item,
+// over the services that plan one, and registers its step and its start
+// guard with the scheduler.
+func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) {
+	d.impl = impl.New(impl.Config{
+		Store: st, Log: log, Hub: d.hub, Items: d.items, Inbox: d.inbox, Changes: d.changes, Plans: d.plans,
+		Sessions: d.sched, Clock: d.clock(), Logger: d.stderr,
+	})
+	if !d.env.NoImplSteps {
+		d.impl.RegisterSteps()
+	}
+}
+
+// startImplementation runs the reader of the event log through which the
+// implementation learns that an item's implementer started, until the
+// shutdown step "implementation" stops it, before the store closes. It
+// reads from the newest event of the daemon's start, so that none the
+// scheduler's first pass leads to is missed.
+func (d *Daemon) startImplementation() { d.runUntilShutdown("implementation", d.impl.Follow) }
 
 // startInbox runs the inbox's loop: at once the answers a stopped daemon
 // left are carried out and the reminders due written, then it goes on
@@ -515,6 +544,7 @@ type Daemon struct {
 	sched      *sched.Scheduler
 	changes    *change.Service
 	plans      *plan.Service
+	impl       *impl.Service
 	notifier   *notify.Notifier
 	// stderr is env.Stderr, safe for the daemon's goroutines to share.
 	stderr io.Writer
@@ -569,6 +599,11 @@ func (d *Daemon) Changes() *change.Service { return d.changes }
 // Plans holds each item's plan: its package number, its package and what
 // its reviews and the person said of it.
 func (d *Daemon) Plans() *plan.Service { return d.plans }
+
+// Impl implements the items that are ready: it starts their implementer
+// sessions and holds an item back for the packages its package depends
+// on.
+func (d *Daemon) Impl() *impl.Service { return d.impl }
 
 // Notifier runs the notification command, which other packages call with
 // their events.

@@ -3,11 +3,72 @@
   "spec_id": "06",
   "spec_name": "implementation_and_review",
   "schema_version": 3,
-  "updated_at": "",
+  "updated_at": "2026-11-29T01:40:30Z",
   "tasks": [
     {
       "id": 1,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "REQ-1.1",
+          "tests": [
+            {
+              "test": "./internal/impl:TestDependencyGuard_HoldsAReadyItemUntilItsDependenciesAreFinished",
+              "failed": {
+                "at": "2026-11-29T01:31:09Z",
+                "tree": "d78de7ccf418910166e71416e1c2387906a586ce"
+              },
+              "passed": {
+                "at": "2026-11-29T01:40:28Z",
+                "tree": "e0189b92e2865c52daf95774385ca303dc1b383c"
+              }
+            },
+            {
+              "test": "./internal/impl:TestDependencyGuard_ReadsTheDefaultBranchOnceInThirtySeconds",
+              "failed": {
+                "at": "2026-11-29T01:31:09Z",
+                "tree": "d78de7ccf418910166e71416e1c2387906a586ce"
+              },
+              "passed": {
+                "at": "2026-11-29T01:40:28Z",
+                "tree": "e0189b92e2865c52daf95774385ca303dc1b383c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.2",
+          "tests": [
+            {
+              "test": "./internal/impl:TestStep_StartsTheImplementerOfAReadyItem",
+              "failed": {
+                "at": "2026-11-29T01:31:09Z",
+                "tree": "d78de7ccf418910166e71416e1c2387906a586ce"
+              },
+              "passed": {
+                "at": "2026-11-29T01:40:28Z",
+                "tree": "e0189b92e2865c52daf95774385ca303dc1b383c"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "REQ-1.3",
+          "tests": [
+            {
+              "test": "./internal/impl:TestFollower_MovesAReadyItemWhenItsImplementerStarts",
+              "failed": {
+                "at": "2026-11-29T01:31:09Z",
+                "tree": "d78de7ccf418910166e71416e1c2387906a586ce"
+              },
+              "passed": {
+                "at": "2026-11-29T01:40:28Z",
+                "tree": "e0189b92e2865c52daf95774385ca303dc1b383c"
+              }
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 2,

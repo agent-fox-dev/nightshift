@@ -440,34 +440,7 @@ func (h *Hub) evaluatePolicy(w http.ResponseWriter, r *http.Request) {
 	scripted := slices.Clone(st.evaluation)
 	policy := clonePolicy(st.policy)
 	h.mu.Unlock()
-	// selected is one requirement with the paths it holds for.
-	type selected struct {
-		Evaluated
-		paths []string
-	}
-	var reqs []selected
-	for _, req := range scripted {
-		reqs = append(reqs, selected{Evaluated: req, paths: body.Paths})
-	}
-	if scripted == nil {
-		rest := slices.Clone(body.Paths)
-		for _, rule := range policy.Rules {
-			var paths []string
-			for _, p := range body.Paths {
-				if matchesAny(rule.Paths, p) && !matchesAny(rule.Exclude, p) {
-					paths = append(paths, p)
-					rest = slices.DeleteFunc(rest, func(r string) bool { return r == p })
-				}
-			}
-			if len(paths) > 0 {
-				reqs = append(reqs, selected{Evaluated{Rule: rule.Name, Approvals: rule.Require.Approvals, Block: rule.Require.Block}, paths})
-			}
-		}
-		// The default holds for the paths no rule selects.
-		if len(rest) > 0 {
-			reqs = append(reqs, selected{Evaluated{Rule: "default", Approvals: policy.Default.Approvals, Block: policy.Default.Block}, rest})
-		}
-	}
+	reqs := selectRequirements(policy, scripted, body.Paths)
 	status := "ready"
 	requirements := make([]map[string]any, 0, len(reqs))
 	for _, req := range reqs {
@@ -484,6 +457,46 @@ func (h *Hub) evaluatePolicy(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	h.answer(w, r, http.StatusOK, "", map[string]any{"policy_revision": policy.Revision, "status": status, "requirements": requirements})
+}
+
+// selected is one requirement a policy selects, with the paths it holds
+// for and the checks its rule requires.
+type selected struct {
+	Evaluated
+	paths  []string
+	checks []string
+}
+
+// selectRequirements is the requirements policy selects for paths: one for
+// each rule with a glob in paths and none in exclude that matches, with
+// the paths it holds for, and the default for the paths no rule selects.
+// The requirements a test scripted take their place, whatever the paths.
+func selectRequirements(policy Policy, scripted []Evaluated, paths []string) []selected {
+	var reqs []selected
+	for _, req := range scripted {
+		reqs = append(reqs, selected{Evaluated: req, paths: paths})
+	}
+	if scripted != nil {
+		return reqs
+	}
+	rest := slices.Clone(paths)
+	for _, rule := range policy.Rules {
+		var held []string
+		for _, p := range paths {
+			if matchesAny(rule.Paths, p) && !matchesAny(rule.Exclude, p) {
+				held = append(held, p)
+				rest = slices.DeleteFunc(rest, func(r string) bool { return r == p })
+			}
+		}
+		if len(held) > 0 {
+			reqs = append(reqs, selected{Evaluated{Rule: rule.Name, Approvals: rule.Require.Approvals, Block: rule.Require.Block}, held, rule.Require.Checks})
+		}
+	}
+	// The default holds for the paths no rule selects.
+	if len(rest) > 0 {
+		reqs = append(reqs, selected{Evaluated{Rule: "default", Approvals: policy.Default.Approvals, Block: policy.Default.Block}, rest, policy.Default.Checks})
+	}
+	return reqs
 }
 
 // matchesAny reports whether one of the globs matches the repository path

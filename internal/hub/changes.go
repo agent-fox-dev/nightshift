@@ -1,0 +1,86 @@
+package hub
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// The states a change is set to with SetChangeState.
+const (
+	ChangeDraft = "draft"
+	ChangeOpen  = "open"
+)
+
+// The members a read of a change may ask for beside the change itself.
+const (
+	IncludeVersions = "versions"
+	IncludeOverlaps = "overlaps"
+)
+
+// Landing is the hub's evaluation of a change's current version against
+// the landing policy of its workspace.
+type Landing struct {
+	// Status is ready, pending or blocked.
+	Status       string        `json:"status"`
+	Reason       string        `json:"reason"`
+	Requirements []Requirement `json:"requirements"`
+}
+
+// ChangeVersion is one head the source branch of a change has had.
+type ChangeVersion struct {
+	Number    int    `json:"number"`
+	HeadSHA   string `json:"head_sha"`
+	BaseSHA   string `json:"base_sha"`
+	Kind      string `json:"kind"`
+	CreatedAt string `json:"created_at"`
+}
+
+// Overlap is another draft or open change with the same target branch
+// that changes a file this change changes too.
+type Overlap struct {
+	Change Change `json:"change"`
+	// Paths are the first 100 files the two have in common, of Count.
+	Paths          []string `json:"paths"`
+	PathsTruncated bool     `json:"paths_truncated"`
+	Count          int      `json:"count"`
+}
+
+// changePath is the path of the change number of the workspace slug.
+func changePath(slug string, number int64) string {
+	return workspacePath(slug) + "/changes/" + strconv.FormatInt(number, 10)
+}
+
+// Change reads the change number of the workspace slug with the worker
+// credential: its state, its current version with its heads and paths,
+// and what the policy asks of it. Each of include, IncludeVersions and
+// IncludeOverlaps, adds that member to the answer.
+func (c *Client) Change(ctx context.Context, slug string, number int64, include ...string) (Change, error) {
+	path := changePath(slug, number)
+	if len(include) > 0 {
+		path += "?include=" + url.QueryEscape(strings.Join(include, ","))
+	}
+	var ch Change
+	if err := c.call(ctx, http.MethodGet, path, &ch); err != nil {
+		return Change{}, fmt.Errorf("reading the change %d of %s: %w", number, slug, err)
+	}
+	return ch, nil
+}
+
+// SetChangeState sets the change number of the workspace slug to state
+// with the worker credential: ChangeOpen marks a draft ready, which the
+// hub refuses for a change without an intent, and ChangeDraft turns it
+// back. It returns the change as it is then.
+func (c *Client) SetChangeState(ctx context.Context, slug string, number int64, state string) (Change, error) {
+	body := struct {
+		State string `json:"state"`
+	}{state}
+	var ch Change
+	if err := c.sendJSON(ctx, http.MethodPatch, changePath(slug, number), body, &ch); err != nil {
+		return Change{}, fmt.Errorf("setting the change %d of %s %s: %w", number, slug, state, err)
+	}
+	return ch, nil
+}

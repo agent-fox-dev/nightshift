@@ -1,0 +1,110 @@
+// Package impl takes a work item from ready to a gated version of its
+// change: it holds a ready item back while a package it depends on is not
+// finished, starts its implementer in the item's task fork, and reads
+// what the session did from the hub, not from the session's account.
+package impl
+
+import (
+	"context"
+	"database/sql"
+	"io"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/agent-fox-dev/nightshift/internal/change"
+	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/plan"
+	"github.com/agent-fox-dev/nightshift/internal/sched"
+	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/store"
+)
+
+// Scheduler is what the service asks of the scheduler: the sessions of
+// its steps, and a place for its steps and its start guard.
+type Scheduler interface {
+	RunSession(ctx context.Context, req sched.Request) (session.RunResult, error)
+	RegisterStep(state string, fn sched.StepFunc)
+	RegisterGuard(name string, g sched.Guard)
+}
+
+// Plans is what the service reads of the items' plans: the package text
+// kept for an item, whose directory is the item's package.
+type Plans interface {
+	Kept(ctx context.Context, n int64) (plan.Package, error)
+}
+
+// Config is what a Service works with.
+type Config struct {
+	Store   *store.Store
+	Log     *event.Log
+	Hub     *hub.Client
+	Items   *item.Service
+	Inbox   *inbox.Inbox
+	Changes *change.Service
+	Plans   Plans
+	// Sessions runs the sessions the steps ask for.
+	Sessions Scheduler
+	// Clock gives the time by which the default branch's packages are read
+	// again; nil means time.Now.
+	Clock func() time.Time
+	// Logger takes what the event follower could not do; nil discards it.
+	Logger io.Writer
+}
+
+// Service implements the items that are ready. Its methods are safe for
+// concurrent use.
+type Service struct {
+	db       *sql.DB
+	log      *event.Log
+	hub      *hub.Client
+	items    *item.Service
+	inbox    *inbox.Inbox
+	changes  *change.Service
+	plans    Plans
+	sessions Scheduler
+	clock    func() time.Time
+	logger   io.Writer
+
+	// cursor is the newest event when the service was made: the follower
+	// reads the log from there, so that nothing appended before it runs
+	// is missed.
+	cursor int64
+	// moves is whether the follower moves an item whose implementer
+	// started; it is set with the steps.
+	moves atomic.Bool
+
+	// guard makes the dependency guard's reads of the hub run one at a
+	// time and guards branches.
+	guard    sync.Mutex
+	branches map[string]*branchState
+}
+
+// New returns the service kept in c.Store.
+func New(c Config) *Service {
+	s := &Service{
+		db: c.Store.DB(), log: c.Log, hub: c.Hub, items: c.Items, inbox: c.Inbox, changes: c.Changes,
+		plans: c.Plans, sessions: c.Sessions, clock: c.Clock, logger: c.Logger,
+		cursor: c.Log.Newest(), branches: map[string]*branchState{},
+	}
+	if s.clock == nil {
+		s.clock = time.Now
+	}
+	if s.logger == nil {
+		s.logger = io.Discard
+	}
+	return s
+}
+
+// RegisterSteps registers the service's step of the state ready and its
+// start guard with the scheduler, and makes the follower move an item to
+// implementing when its implementer starts. Without it the service does
+// nothing by itself.
+func (s *Service) RegisterSteps() {
+	s.sessions.RegisterGuard(GuardName, s.DependencyGuard)
+	s.sessions.RegisterStep(item.StateReady, s.Step)
+	s.moves.Store(true)
+}

@@ -8,7 +8,10 @@
 // workspace-bound tokens and revokes tokens, records each git push with its
 // credential and push options, creates task forks whose repositories start
 // as a copy of their parent's, answers a branch's ref, opens changes and
-// abandons them,
+// abandons them, numbers a change's versions as its source branch moves and
+// answers the change with what its policy asks of it, sets a change open
+// or back to a draft, answers the files and directories of a repository
+// at a revision,
 // holds each workspace's landing policy behind GET and PUT
 // /api/v1/workspaces/{slug}/policy, answers the forge reads of the issues
 // it is given with their comments paged, and keeps a log of every request
@@ -112,6 +115,13 @@ type Hub struct {
 	sess       sessionState
 	pushes     []Push
 	changes    map[string][]*Change // by the workspace they land in, by number
+	// details holds, for each change, what the change object carries
+	// beside the members of Change.
+	details map[*Change]*changeDetails
+
+	// keeping makes the git commands that keep the versions of the changes
+	// run one at a time; it is taken before mu, never while mu is held.
+	keeping sync.Mutex
 }
 
 // New starts a fake hub on a loopback address and stops it when the test
@@ -188,6 +198,10 @@ func (h *Hub) serve(ln net.Listener) {
 	mux.HandleFunc(RouteRef, h.getRef)
 	mux.HandleFunc(RouteOpenChange, h.openChange)
 	mux.HandleFunc(RouteAbandonChange, h.abandonChange)
+	mux.HandleFunc(RouteChange, h.getChange)
+	mux.HandleFunc(RouteSetChange, h.setChange)
+	mux.HandleFunc(RouteFile, h.getFile)
+	mux.HandleFunc(RouteTree, h.getTree)
 	mux.HandleFunc("/git/", h.gitEndpoint)
 	mux.HandleFunc("GET /api/v1/workspaces/{slug}", h.getWorkspace)
 	mux.HandleFunc("POST /api/v1/workspaces/{slug}/sync", h.syncWorkspace)

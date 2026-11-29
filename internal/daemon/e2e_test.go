@@ -700,7 +700,7 @@ func TestDaemon_KeepsAnUnreadThreadAcrossARestart(t *testing.T) {
 func TestDaemon_CreatesAnItemAndKeepsItAcrossARestart(t *testing.T) {
 	t.Parallel()
 	w := withWorkspace(t, "demo")
-	first := startDaemon(t, w.files, daemon.Env{NoPlanSteps: true})
+	first := startDaemon(t, w.files, daemon.Env{NoPlanSteps: true, NoImplSteps: true})
 	if code, _, stderr := first.nightshift("workspace", "add", "demo", "--health", "true", "--adopt-policy"); code != 0 {
 		t.Fatalf("workspace add exit code = %d, want 0 (stderr %q)", code, stderr)
 	}
@@ -891,7 +891,7 @@ func TestDaemon_AnswersADecisionAboutATextItemAcrossARestart(t *testing.T) {
 	t.Parallel()
 	table, docs := notifyScript(t)
 	w := withWorkspaceConfig(t, "demo", table)
-	env := daemon.Env{Wire: wireTestKind(t), NoPlanSteps: true}
+	env := daemon.Env{Wire: wireTestKind(t), NoPlanSteps: true, NoImplSteps: true}
 	first := startDaemon(t, w.files, env)
 	registerWorkspace(t, first, "demo")
 
@@ -971,7 +971,7 @@ func TestDaemon_ImportsAnIssueAbandonsItAndRemovesItsWorkspace(t *testing.T) {
 	w := withWorkspace(t, "demo")
 	w.hub.AddIssue("demo", hubtest.Issue{Number: 7, Title: "Crash on start", Labels: []string{"bug", "ui"}, CommentCount: 150})
 	var abandoned atomic.Int32
-	r := startDaemon(t, w.files, daemon.Env{NoPlanSteps: true, Wire: func(d *daemon.Daemon) {
+	r := startDaemon(t, w.files, daemon.Env{NoPlanSteps: true, NoImplSteps: true, Wire: func(d *daemon.Daemon) {
 		d.Items().OnAbandon("test", func(context.Context, item.Item) error {
 			abandoned.Add(1)
 			return nil
@@ -1224,11 +1224,11 @@ const passInterval = 50 * time.Millisecond
 
 // start starts a daemon on the flow's files whose helper finds the fake
 // claude and the scripted provider, with wire registering the steps the
-// later packages would. It plans no item: the test walks its items
-// through their states.
+// later packages would. It plans and implements no item: the test walks
+// its items through their states.
 func (f sessionFlow) start(t *testing.T, wire func(*daemon.Daemon)) *runningDaemon {
 	t.Helper()
-	return f.startWith(t, daemon.Env{Wire: wire, NoPlanSteps: true})
+	return f.startWith(t, daemon.Env{Wire: wire, NoPlanSteps: true, NoImplSteps: true})
 }
 
 // startWith is start with the rest of env as the test sets it.
@@ -1502,7 +1502,7 @@ echo '{"type":"result","is_error":false,"result":"done"}'`)
 	morning := time.Date(2026, 11, 28, 9, 0, 0, 0, time.Local)
 	var now atomic.Int64
 	now.Store(morning.UnixNano())
-	r := f.startWith(t, daemon.Env{NoPlanSteps: true, Clock: func() time.Time { return time.Unix(0, now.Load()) }, Wire: func(d *daemon.Daemon) {
+	r := f.startWith(t, daemon.Env{NoPlanSteps: true, NoImplSteps: true, Clock: func() time.Time { return time.Unix(0, now.Load()) }, Wire: func(d *daemon.Daemon) {
 		d.Scheduler().RegisterStep(item.StateReady, func(ctx context.Context, it item.Item) error {
 			res, err := d.Scheduler().RunSession(ctx, implementer(it.Number))
 			if err != nil || res.Outcome != session.Completed {
@@ -2000,11 +2000,11 @@ func (f planFlow) resultOf(t *testing.T, call int, members string) {
 	}
 }
 
-// plans starts the flow's daemon, which plans its items, with demo
-// registered.
+// plans starts the flow's daemon, which plans its items and implements
+// none, with demo registered.
 func (f planFlow) plans(t *testing.T) *runningDaemon {
 	t.Helper()
-	r := f.startWith(t, daemon.Env{})
+	r := f.startWith(t, daemon.Env{NoImplSteps: true})
 	registerWorkspace(t, r, "demo")
 	return r
 }
