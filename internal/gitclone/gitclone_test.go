@@ -164,6 +164,10 @@ func TestSync_FailsWithoutLeavingAHalfMadeClone(t *testing.T) {
 			repo.SetAnswer(hubtest.Hang)
 			opts.Timeout = 50 * time.Millisecond
 		}},
+		{name: "a look at the directory that does not end in time", want: "timed out", change: func(t *testing.T, h *hubtest.Hub, repo *hubtest.Repository, opts *gitclone.Options) {
+			opts.Runner = slowRunner()
+			opts.Timeout = 50 * time.Millisecond
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -218,6 +222,18 @@ func recordingRunner() (*command.Runner, func() []string) {
 		defer mu.Unlock()
 		return slices.Clone(seen)
 	}
+}
+
+// slowRunner is a runner whose every command sleeps before it starts, far
+// longer than a test's timeout: the first command of a Sync, its look at
+// the directory, is the one that does not end in time.
+func slowRunner() *command.Runner {
+	runner := &command.Runner{}
+	runner.SetIdentity(func(cmd *exec.Cmd) (func(), error) {
+		cmd.Args[len(cmd.Args)-1] = "sleep 30; " + cmd.Args[len(cmd.Args)-1]
+		return nil, nil
+	})
+	return runner
 }
 
 // git runs git in dir and returns its trimmed output.
