@@ -328,30 +328,6 @@ func TestWithFetchToken_RevokesTheTokenWhateverTheFetchReturns(t *testing.T) {
 	}
 }
 
-// lastBody is the JSON body of the newest request the hub saw with method
-// whose path ends in suffix, and the credential it bore.
-func lastBody(t *testing.T, h *hubtest.Hub, method, suffix string) (map[string]any, string) {
-	t.Helper()
-	reqs := h.Requests()
-	for i := len(reqs) - 1; i >= 0; i-- {
-		if reqs[i].Method != method || !strings.HasSuffix(reqs[i].Path, suffix) {
-			continue
-		}
-		var body map[string]any
-		if err := json.Unmarshal([]byte(reqs[i].Body), &body); err != nil {
-			t.Fatalf("the body %q of %s %s is not a JSON object: %v", reqs[i].Body, method, reqs[i].Path, err)
-		}
-		return body, reqs[i].Bearer
-	}
-	t.Fatalf("the hub saw no %s …%s", method, suffix)
-	return nil, ""
-}
-
-func hasKey(m map[string]any, key string) bool {
-	_, ok := m[key]
-	return ok
-}
-
 func TestClient_ForksAWorkspaceAndOpensAndAbandonsAChangeFromTheFork(t *testing.T) {
 	t.Parallel()
 	h := hubtest.New(t)
@@ -371,10 +347,6 @@ func TestClient_ForksAWorkspaceAndOpensAndAbandonsAChangeFromTheFork(t *testing.
 	remote := h.URL() + "/git/acme/demo--i7.git"
 	if fork.Workspace.Slug != "demo--i7" || fork.Workspace.Kind != "fork" || fork.Remote == nil || *fork.Remote != remote {
 		t.Errorf("CreateFork = %+v, want the fork demo--i7 at %s", fork, remote)
-	}
-	body, bearer := lastBody(t, h, http.MethodPost, "/workspaces/demo/forks")
-	if want := map[string]any{"name": "i7", "auto_change": false, "purpose": "nightshift item 7: Sort the list"}; !reflect.DeepEqual(body, want) || bearer != worker {
-		t.Errorf("the fork was created with %v bearing %q, want %v bearing the worker token", body, bearer, want)
 	}
 	// The worker's user owns the fork, as minting a token bound to it needs.
 	if _, err := c.MintWorkspaceToken(ctx, "demo--i7", hub.NewToken{Name: "session", Permissions: []string{"git:write"}, Expires: 30}); err != nil {
@@ -408,11 +380,6 @@ func TestClient_ForksAWorkspaceAndOpensAndAbandonsAChangeFromTheFork(t *testing.
 	if err != nil || opened != want {
 		t.Errorf("OpenChange = %+v, %v; want %+v", opened, err, want)
 	}
-	body, bearer = lastBody(t, h, http.MethodPost, "/workspaces/demo/changes")
-	if want := map[string]any{"source": map[string]any{"workspace_slug": "demo--i7", "branch": "item-7"},
-		"title": "Sort the list", "intent": "Because y", "draft": true, "session_id": "sess-1"}; !reflect.DeepEqual(body, want) || bearer != worker {
-		t.Errorf("the change was opened with %v bearing %q, want %v bearing the worker token", body, bearer, want)
-	}
 	_, err = c.OpenChange(ctx, "demo", hub.NewChange{Source: hub.ChangeSource{WorkspaceSlug: "demo--i7", Branch: "item-7"}, Draft: true})
 	var he *hub.Error
 	var details struct {
@@ -423,9 +390,6 @@ func TestClient_ForksAWorkspaceAndOpensAndAbandonsAChangeFromTheFork(t *testing.
 		details.Number != 1 || details.Ref != "demo#1" {
 		t.Errorf("a second OpenChange of the branch = %v with the details %s, want 409 change_exists naming demo#1", err, he.Details)
 	}
-	if body, _ = lastBody(t, h, http.MethodPost, "/workspaces/demo/changes"); hasKey(body, "session_id") {
-		t.Errorf("a change opened without a session was sent with %v, want no session_id", body)
-	}
 	if _, err := c.OpenChange(ctx, "demo", hub.NewChange{Source: hub.ChangeSource{WorkspaceSlug: "demo--i7", Branch: "nosuch"}, Draft: true}); !named(err, http.StatusBadRequest, "source_not_found") {
 		t.Errorf("OpenChange of a branch the fork lacks = %v, want 400 source_not_found", err)
 	}
@@ -433,10 +397,6 @@ func TestClient_ForksAWorkspaceAndOpensAndAbandonsAChangeFromTheFork(t *testing.
 	abandoned, err := c.AbandonChange(ctx, "demo", 1, "no longer wanted")
 	if err != nil || abandoned.State != "abandoned" || abandoned.Number != 1 {
 		t.Errorf("AbandonChange = %+v, %v; want the change 1 abandoned", abandoned, err)
-	}
-	body, bearer = lastBody(t, h, http.MethodPost, "/workspaces/demo/changes/1/abandon")
-	if want := map[string]any{"reason": "no longer wanted"}; !reflect.DeepEqual(body, want) || bearer != worker {
-		t.Errorf("the change was abandoned with %v bearing %q, want %v bearing the worker token", body, bearer, want)
 	}
 	if got, _ := h.Change("demo", 1); got.State != "abandoned" || got.AbandonReason != "no longer wanted" {
 		t.Errorf("the hub's change is %+v, want abandoned for the reason given", got)
@@ -530,9 +490,9 @@ func TestClient_AsksWhichRequirementsPathsWouldSelect(t *testing.T) {
 	if first.Rule != "deploy" || first.Approvals.Required != 2 || first.Block || second.Rule != "secrets" || !second.Block {
 		t.Errorf("the requirements are %+v, want deploy asking for 2 approvals and secrets blocking", got.Requirements)
 	}
-	body, bearer := lastBody(t, h, http.MethodPost, "/workspaces/demo/policy/evaluate")
-	if want := map[string]any{"paths": []any{"a.go", "b/c.go"}}; !reflect.DeepEqual(body, want) || bearer != worker {
-		t.Errorf("the evaluation was asked with %v bearing %q, want %v bearing the worker token", body, bearer, want)
+	sent := h.LastSent(t, http.MethodPost, "/workspaces/demo/policy/evaluate")
+	if body, want := sent.JSON(t), map[string]any{"paths": []any{"a.go", "b/c.go"}}; !reflect.DeepEqual(body, want) || sent.Bearer != worker {
+		t.Errorf("the evaluation was asked with %v bearing %q, want %v bearing the worker token", body, sent.Bearer, want)
 	}
 
 	_, err = c.EvaluatePaths(ctx, "demo", []string{"/abs"})

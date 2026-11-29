@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/session"
@@ -78,7 +79,7 @@ func TestStepPlanning_AcceptsThePackageThePlannerPushed(t *testing.T) {
 	for _, pkg := range []string{pkgGreeting, pkgWarned} {
 		t.Run(pkg, func(t *testing.T) {
 			t.Parallel()
-			f := newFixture(t)
+			f := newFixture(t, fromTheFork)
 			it := f.planned(t, item.KindChangeRequest)
 			files := plannerPackage(t, pkg)
 			head := f.thenPlanner(t, it.Number, "s-1", files, written(`"package": {"spec_dir": ".specs/05_greeting"}`))
@@ -132,7 +133,7 @@ func TestStepPlanning_RefusesAResultWhosePackageIsNotAccepted(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			f := newFixture(t)
+			f := newFixture(t, fromTheFork)
 			it := f.planned(t, item.KindChangeRequest)
 			var files map[string]string
 			if tt.pushed != "" {
@@ -281,7 +282,7 @@ func TestPlanned_RefusesALaterResultAndKeepsThePackageBefore(t *testing.T) {
 
 func TestStepPlanning_TakesAPackageTheBranchAlreadyHolds(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newFixture(t, fromTheFork)
 	it := f.planned(t, item.KindChangeRequest)
 	// The fork and the number are the item's, and the session's push is
 	// there, but not its record: what a daemon that died in between left.
@@ -360,7 +361,8 @@ func TestStepPlanning_OpensTheDraftChangeAtALaterCallWhenTheHubRefusedIt(t *test
 			if err := f.step(t, it.Number); err != nil {
 				t.Fatalf("the next StepPlanning = %v, want nil", err)
 			}
-			f.wantDraft(t, it.Number, tt.wantIntent, "")
+			// The change opened late names the planner's session all the same.
+			f.wantDraft(t, it.Number, tt.wantIntent, "s-1")
 			if asked := f.sessions.asked(); len(asked) != 1 {
 				t.Errorf("the steps asked for %d sessions, want the planner's one", len(asked))
 			}
@@ -385,7 +387,7 @@ func TestItemEnd_RemovesTheKeptTextAndTheClone(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			f := newFixture(t)
+			f := newFixture(t, fromTheFork)
 			it := f.planned(t, item.KindChangeRequest)
 			files := plannerPackage(t, pkgGreeting)
 			head := f.thenPlanner(t, it.Number, "s-1", files, written())
@@ -407,6 +409,184 @@ func TestItemEnd_RemovesTheKeptTextAndTheClone(t *testing.T) {
 			}
 			if _, err := os.Stat(f.cloneOf(it.Number)); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the clone %s after the item's end: %v, want it gone", f.cloneOf(it.Number), err)
+			}
+		})
+	}
+}
+
+func TestStepPlanning_ComparesThePackagesPrefixWithTheNumberAsANumber(t *testing.T) {
+	t.Parallel()
+	for _, r := range []struct {
+		name string
+		// specs is what the default branch holds, which gives the item its
+		// number, and pushed the package the planner pushes.
+		specs  []string
+		pushed string
+		// wantDir is the directory of the accepted package, empty for a
+		// result refused with wantRefusal.
+		wantNumber, wantDir, wantRefusal string
+	}{
+		{name: "a prefix with more digits than the number", specs: []string{"06_f"}, pushed: pkgLongPrefix,
+			wantNumber: "07", wantDir: ".specs/007_greeting"},
+		{name: "a prefix the number starts with", specs: []string{"99_z"}, pushed: pkgTen,
+			wantNumber: "100", wantRefusal: "no package 100 on the branch"},
+		{name: "a prefix of three digits", specs: []string{"99_z"}, pushed: pkgHundred,
+			wantNumber: "100", wantDir: ".specs/100_greeting"},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.setSpecs(t, r.specs...)
+			it := f.text(t, "demo", item.KindChangeRequest)
+			f.walk(t, it.Number, item.StatePlanning)
+			f.thenPlanner(t, it.Number, "s-1", plannerPackage(t, r.pushed), written())
+
+			if err := f.step(t, it.Number); err != nil {
+				t.Fatalf("StepPlanning = %v, want nil", err)
+			}
+
+			p := f.stored(t, it.Number)
+			if p.Number != r.wantNumber || p.PackageDir != r.wantDir {
+				t.Errorf("the plan has the number %s and the package %q, want %s and %q", p.Number, p.PackageDir, r.wantNumber, r.wantDir)
+			}
+			ended := f.sessions.ended()
+			if r.wantRefusal == "" {
+				if len(ended) != 1 || ended[0].Outcome != session.Completed || p.Phase != plan.PhaseReview {
+					t.Errorf("the planner ended as %+v and the plan is in %s, want its package accepted", ended, p.Phase)
+				}
+				return
+			}
+			if len(ended) != 1 || ended[0].Outcome != session.Failed || ended[0].Reason != r.wantRefusal {
+				t.Errorf("the planner ended as %+v, want it refused with %q", ended, r.wantRefusal)
+			}
+		})
+	}
+}
+
+func TestStepPlanning_MakesNoSecondItemOfAPartAfterAStop(t *testing.T) {
+	t.Parallel()
+	a := newFixture(t)
+	it := a.planned(t, item.KindDefect)
+	a.thenPlanner(t, it.Number, "s-1", plannerPackage(t, pkgGreeting), written(`"remaining_scopes": [
+		{"name": "audit_log", "summary": "s1", "text": "Log every greeting"},
+		{"name": "rate_limit", "summary": "Limit greetings", "text": ""}]`))
+	// The daemon stops after it made the item of the first part and before
+	// the plan recorded it.
+	recorded := a.stopAt(t, "UPDATE OF parts ON plans", `NEW.parts LIKE '%"item":%'`)
+	if err := a.step(t, it.Number); err == nil {
+		t.Fatal("StepPlanning = nil while the store refuses the plan's record of a part's item, want the store's error")
+	}
+	recorded()
+	if kids := a.get(t, it.Number).Children; len(kids) != 1 {
+		t.Fatalf("the item has the children %v at the stop, want the first part's alone", kids)
+	}
+	f := a.restarted(t)
+
+	if err := f.step(t, it.Number); err != nil {
+		t.Fatalf("StepPlanning after the stop = %v, want nil", err)
+	}
+
+	kids := f.get(t, it.Number).Children
+	if len(kids) != 2 {
+		t.Fatalf("the item has the children %v, want one for each of the two parts and no second of the first", kids)
+	}
+	var parts []string
+	for _, p := range f.stored(t, it.Number).Parts {
+		parts = append(parts, fmt.Sprintf("%s=%d", p.Name, p.Item))
+	}
+	if want := []string{fmt.Sprintf("audit_log=%d", kids[0]), fmt.Sprintf("rate_limit=%d", kids[1])}; !slices.Equal(parts, want) {
+		t.Errorf("the plan's parts are %q, want %q", parts, want)
+	}
+	if got := f.get(t, kids[0]).Source.Text; got != "Log every greeting" {
+		t.Errorf("the first part's item was made from %q, want the part's text", got)
+	}
+}
+
+func TestStepPlanning_NamesAPartWithoutANameAndSaysWhichHasNoText(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	it := f.planned(t, item.KindChangeRequest)
+	f.thenPlanner(t, it.Number, "s-1", plannerPackage(t, pkgGreeting), written(`"remaining_scopes": [
+		{"name": "", "summary": "", "text": "Log every greeting"},
+		{"name": "export", "summary": " ", "text": ""},
+		{"summary": "Limit greetings"}]`))
+
+	if err := f.step(t, it.Number); err != nil {
+		t.Fatalf("StepPlanning = %v, want nil", err)
+	}
+
+	kids := f.get(t, it.Number).Children
+	if len(kids) != 2 {
+		t.Fatalf("the item has the children %v, want one for each of the two parts that have a text", kids)
+	}
+	var parts []string
+	for _, p := range f.stored(t, it.Number).Parts {
+		parts = append(parts, fmt.Sprintf("%s=%d", p.Name, p.Item))
+	}
+	if want := []string{fmt.Sprintf("part-1=%d", kids[0]), fmt.Sprintf("part-3=%d", kids[1])}; !slices.Equal(parts, want) {
+		t.Errorf("the plan's parts are %q, want the parts without a name named by their place: %q", parts, want)
+	}
+	for i, text := range []string{"Log every greeting", "Limit greetings"} {
+		if got := f.get(t, kids[i]).Source.Text; got != text {
+			t.Errorf("the item of part %d was made from %q, want %q", i+1, got, text)
+		}
+	}
+	var dropped []inbox.Entry
+	for _, e := range f.all(t, it.Number) {
+		if e.Kind == "plan_part_dropped" {
+			dropped = append(dropped, e)
+		}
+	}
+	if len(dropped) != 1 || !strings.Contains(dropped[0].Text, "export") || dropped[0].Unread {
+		t.Errorf("the entries plan_part_dropped are %+v, want one that names export and does not mark the thread unread", dropped)
+	}
+}
+
+func TestItemEnd_RemovesTheCloneOfAForkTheItemHoldsNoLonger(t *testing.T) {
+	t.Parallel()
+	for _, r := range []struct {
+		name string
+		// then is what happens to the item after its fork was forgotten.
+		then func(t *testing.T, f *fixture, n int64)
+	}{
+		{name: "the item is abandoned", then: func(t *testing.T, f *fixture, n int64) {
+			if _, err := f.items.Abandon(context.Background(), n, "not needed"); err != nil {
+				t.Fatalf("Abandon: %v", err)
+			}
+		}},
+		{name: "the item's next fork is read", then: func(t *testing.T, f *fixture, n int64) {
+			f.sessions.thenResult(session.RunResult{Outcome: session.Interrupted})
+			if err := f.step(t, n); err != nil {
+				t.Fatalf("StepPlanning with the next fork = %v, want nil", err)
+			}
+			if rec, err := f.changes.Get(context.Background(), n); err != nil || rec.Fork == forkOf(n) {
+				t.Fatalf("the item's fork is %+v, %v; want one of the next generation", rec, err)
+			}
+		}},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, fromTheFork)
+			it := f.planned(t, item.KindChangeRequest)
+			n := it.Number
+			// A planner whose package is refused leaves the clone and no
+			// accepted package.
+			f.thenPlanner(t, n, "s-1", plannerPackage(t, pkgUnknownCriterion), written())
+			if err := f.step(t, n); err != nil {
+				t.Fatalf("StepPlanning = %v, want nil", err)
+			}
+			clone := f.cloneOf(n)
+			if _, err := os.Stat(clone); err != nil {
+				t.Fatalf("the clone %s after the fork was read: %v, want it there", clone, err)
+			}
+			if err := f.changes.Forget(context.Background(), n); err != nil {
+				t.Fatalf("Forget: %v", err)
+			}
+
+			r.then(t, f, n)
+
+			if _, err := os.Stat(clone); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the clone %s of the forgotten fork: %v, want it gone", clone, err)
 			}
 		})
 	}

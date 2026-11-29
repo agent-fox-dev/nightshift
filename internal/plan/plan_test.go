@@ -56,7 +56,7 @@ func TestSteps_ReadyAnAgreedPlanThatNeedsNoApprovalAndAskThePersonOtherwise(t *t
 			name: "a linked item whose plan was asked for without the approval, agreed to",
 			make: func(t *testing.T, f *fixture) item.Item {
 				it := f.linked(t, item.KindDefect)
-				if a := f.post(planPath(it.Number), `{"no_plan_approval": true}`); a.status != http.StatusOK {
+				if a := f.post(t, planPath(it.Number), `{"no_plan_approval": true}`); a.status != http.StatusOK {
 					t.Fatalf("asking for the plan of item %d answered %d %s", it.Number, a.status, a.raw)
 				}
 				return it
@@ -168,6 +168,47 @@ func TestSteps_AskThePersonWhenAPlanThatNeedsNoApprovalCannotBeActivated(t *test
 	}
 	if head, accepted := f.hub.Ref(forkOf(n), branchOf(n)), f.stored(t, n).Head; head != accepted {
 		t.Errorf("the item's branch is at %s, want it left at the accepted %s", head, accepted)
+	}
+}
+
+func TestSteps_RecordAFailedActivationOnceWhenTheDaemonStopsBeforeTheItemMoves(t *testing.T) {
+	t.Parallel()
+	refusing := func(c *plan.Config) {
+		c.Activate = func(_ context.Context, _ item.Item, p plan.Plan) (plan.Activation, error) {
+			return plan.Activation{Package: "05_greeting", Refused: true, Output: []string{"activate-package: no intent", "second line"}}, nil
+		}
+	}
+	a := newFixture(t, refusing)
+	it, _ := a.reviewingThe(t, a.planned(t, item.KindChangeRequest, withoutApproval), plannerPackage(t, pkgGreeting), written())
+	n := it.Number
+	a.thenReview(session.VerdictAgree)
+	a.steps(t, n, 1)
+	// The daemon stops after it recorded the failure and before the item
+	// moved before the person.
+	moved := a.stopAt(t, "UPDATE OF state ON items", "NEW.state = 'awaiting_approval'")
+	if err := a.step(t, n); err == nil {
+		t.Fatal("StepPlanning = nil while the store refuses the item's move, want the store's error")
+	}
+	moved()
+	if got := a.get(t, n); got.State != item.StatePlanning {
+		t.Fatalf("the item is %s at the stop, want planning", got.State)
+	}
+	f := a.restarted(t)
+
+	got := f.toRest(t, n)
+
+	if got.State != item.StateAwaitingApproval {
+		t.Fatalf("the item is %s, want awaiting_approval", got.State)
+	}
+	if failed := f.entries(t, n, "activation_failed"); !slices.Equal(failed, []string{"activate-package: no intent"}) {
+		t.Errorf("the entries activation_failed are %q, want the one failure once", failed)
+	}
+	ds := f.open(t, n)
+	if len(ds) != 1 || ds[0].Recommended != "revise" {
+		t.Fatalf("the item has the open decisions %+v, want one that recommends revise", ds)
+	}
+	if last := ds[0].Evidence[len(ds[0].Evidence)-1]; last.Label != "activation failed" || last.Text != "activate-package: no intent\nsecond line" {
+		t.Errorf("the decision's last evidence is %+v, want the failed activation's output", last)
 	}
 }
 
@@ -308,7 +349,7 @@ func TestReopen_RefusesAnItemWithoutAKeptPackageOrInAStateThatDoesNotAllowIt(t *
 			before := f.stored(t, it.Number)
 			var entries []inbox.Entry
 			if it.Thread != 0 {
-				entries, _ = f.inbox.Entries(ctx, it.Thread)
+				entries = f.all(t, it.Number)
 			}
 
 			err := f.svc.Reopen(ctx, it.Number, "reverted", []plan.Evidence{{Label: "health command output", Text: "FAIL"}})
@@ -325,7 +366,7 @@ func TestReopen_RefusesAnItemWithoutAKeptPackageOrInAStateThatDoesNotAllowIt(t *
 			if got := f.get(t, it.Number); got.State != it.State {
 				t.Errorf("the item is %s after the refusal, want it left %s", got.State, it.State)
 			}
-			if after, _ := f.inbox.Entries(ctx, it.Thread); len(after) != len(entries) {
+			if after := f.all(t, it.Number); len(after) != len(entries) {
 				t.Errorf("the thread got %d entries, want none", len(after)-len(entries))
 			}
 			if ds := f.open(t, it.Number); len(ds) != 0 {
@@ -437,7 +478,7 @@ func TestService_ContinuesAPlanFromTheStoreAfterARestart(t *testing.T) {
 			if it.State != item.StateReady {
 				t.Fatalf("the item is %s after the second service's steps, want ready", it.State)
 			}
-			if forks := b.sent(http.MethodPost, "/forks"); len(forks) != 1 {
+			if forks := b.hub.Sent(http.MethodPost, "/forks"); len(forks) != 1 {
 				t.Errorf("the hub was asked for %d forks, want the one of the item", len(forks))
 			}
 			if changes := b.hub.Changes("demo"); len(changes) != 1 || changes[0].Source.WorkspaceSlug != forkOf(n) {
@@ -527,8 +568,8 @@ func TestSteps_DoNothingWhileTheHubIsNotAvailable(t *testing.T) {
 				step = f.svc.StepAwaiting
 			}
 			f.loseHub(t)
-			before, requests, asked := f.stored(t, n), len(f.hub.Requests()), len(f.sessions.asked())
-			entries, _ := f.inbox.Entries(ctx, it.Thread)
+			before, requests, asked, reads := f.stored(t, n), len(f.hub.Requests()), len(f.sessions.asked()), f.forks.count()
+			entries := f.all(t, n)
 
 			for i := range 2 {
 				if err := step(ctx, f.get(t, n)); err != nil {
@@ -539,6 +580,11 @@ func TestSteps_DoNothingWhileTheHubIsNotAvailable(t *testing.T) {
 			if got := len(f.hub.Requests()) - requests; got != 0 {
 				t.Errorf("the hub saw %d requests while it was not available, want none", got)
 			}
+			// The fixture reads a fork without the hub: a read would be a
+			// fetch the hub does not see here.
+			if got := f.forks.count() - reads; got != 0 {
+				t.Errorf("the step read the item's fork %d times while the hub was not available, want never", got)
+			}
 			if got := len(f.sessions.asked()) - asked; got != 0 {
 				t.Errorf("the step asked for %d sessions while the hub was not available, want none", got)
 			}
@@ -548,7 +594,7 @@ func TestSteps_DoNothingWhileTheHubIsNotAvailable(t *testing.T) {
 			if got := f.get(t, n); got.State != it.State {
 				t.Errorf("the item is %s, want it left %s", got.State, it.State)
 			}
-			if after, _ := f.inbox.Entries(ctx, it.Thread); len(after) != len(entries) || len(f.open(t, n)) != 0 {
+			if after := f.all(t, n); len(after) != len(entries) || len(f.open(t, n)) != 0 {
 				t.Errorf("the thread got %d entries and the item has %d open decisions, want neither", len(after)-len(entries), len(f.open(t, n)))
 			}
 

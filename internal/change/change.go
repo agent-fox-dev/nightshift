@@ -307,12 +307,14 @@ func (s *Service) OpenDraft(ctx context.Context, n int64, title, intent, session
 }
 
 // Abandon abandons the stored change of the item n on the hub with
-// reason, and writes the entry change_abandoned to the item's thread; a
-// change the hub holds abandoned or landed already is done. The stored
-// record is kept. An item with no fork or no change has nothing to
-// abandon: nil, and nothing is sent. While the hub is not available it is
-// ErrHubUnavailable; any other answer of the hub is returned as the hub
-// client's error, and no entry is written.
+// reason, and writes the entry change_abandoned to the item's thread. A
+// change the hub holds closed already, abandoned or landed, is done, and
+// nothing is written: the hub does not say which of the two it is, and
+// an abandon that is carried out again would write the entry again. The
+// stored record is kept. An item with no fork or no change has nothing
+// to abandon: nil, and nothing is sent. While the hub is not available
+// it is ErrHubUnavailable; any other answer of the hub is returned as
+// the hub client's error, and no entry is written.
 func (s *Service) Abandon(ctx context.Context, n int64, reason string) error {
 	defer s.lock(n)()
 	rec, err := s.Get(ctx, n)
@@ -332,7 +334,11 @@ func (s *Service) Abandon(ctx context.Context, n int64, reason string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.hub.AbandonChange(ctx, rec.Workspace, rec.Change, reason); err != nil && !answered(err, http.StatusConflict, "change_closed") {
+	_, err = s.hub.AbandonChange(ctx, rec.Workspace, rec.Change, reason)
+	if answered(err, http.StatusConflict, "change_closed") {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	_, err = s.inbox.Append(ctx, it.Thread, inbox.Entry{Kind: "change_abandoned", Text: "change " + rec.ChangeRef + " abandoned"})

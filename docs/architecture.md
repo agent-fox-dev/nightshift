@@ -288,13 +288,18 @@ the item its package number and acts on the plan's phase:
 | Phase | What the step does |
 |---|---|
 | `draft` | takes a package the item's branch already holds under its number, or asks for the planner: role `planner`, step name `plan`, the branch `item-<N>`, the input `text` (the item's text; for an issue `# <title>`, the body, and each comment under `## Comment by <author>`), the prompt `/af-spec {input:text} --unattended --number <NN> --no-activate --result {result}`, with ` --defect` for a defect |
-| `review` | asks for the reviewer: role `reviewer`, step name `plan_review`, the accepted head as the commit; its prompt holds the item's text, the package's directory, the verdict object and the findings of the review before with the planner's replies |
-| `revise` | asks for the planner again with the input `findings` and the prompt `/af-spec <package directory> --unattended --findings {input:findings} --no-activate --result {result}` |
+| `review` | asks for the reviewer: role `reviewer`, step name `plan_review`, the accepted head as the commit; its prompt holds the item's text, the package's directory, the verdict object and every finding since the rounds were last counted from zero, with its id, its text and the planner's reply or `no reply` |
+| `revise` | takes a draft of the package that the branch holds beyond the accepted head and that differs from the kept text, as the result of a revision that was not stored, with no reply; otherwise asks for the planner again with the input `findings` and the prompt `/af-spec <package directory> --unattended --findings {input:findings} --no-activate --result {result}` |
 | `ended` | moves the item to `awaiting_approval` (`plan ready for approval`) when its plan needs an approval or the reviewer objected to the end; otherwise activates the package, writes `plan approved at creation: <change URL>` and moves it to `ready` (`plan approved at creation`) with no decision |
 
 A session that failed, was interrupted or was not started leaves the plan
 as it was; the scheduler counts the failure for the step name, and asks the
-person after the second in a row.
+person after the second in a row. A review that completed without a
+verdict the plan can act on (none, one that is neither `agree` nor
+`object`, or an objection that names no finding) is a review that did not
+complete: no round is counted, the thread gets `plan_review_unusable`, and
+the next call has the package reviewed again. A plan in `revise` with
+nothing to answer goes back to `review`.
 
 **The package number** (`Number`) is given once and kept: one above the
 greater of the highest numeric prefix among the directories under `.specs/`
@@ -317,8 +322,15 @@ package's directory, the head and the phase `review`, keeps the text and
 writes `plan_written`; then each `remaining_scopes` entry of the result
 whose name the plan does not hold becomes a linked item of the item's kind
 (`CreateLinked`), which stays `new`, and the item's change is opened as a
-draft with the item's title and the `## Intent` section of the package's
-`prd.md`. Where one of the last two fails, the next call does what is left.
+draft with the item's title, the `## Intent` section of the package's
+`prd.md` and the planner's session, whose id the plan keeps until the
+change is opened. Where one of the last two fails, the next call does what
+is left. A scope without a name is named by its place in the list
+(`part-<n>`); one with neither a text nor a summary makes no item, and the
+thread gets `plan_part_dropped`. Before an item is created for a part, a
+child of the item that was made from the part's text and that no part
+holds is taken as the part's: it is what a daemon that stopped between the
+item's creation and the plan's record left.
 
 **nightshift's own clone.** The package is read in
 `<clones_dir>/<fork slug>.plan`, brought to the branch's head with
@@ -326,7 +338,10 @@ draft with the item's title and the `## Intent` section of the package's
 holds. git is given a token minted for the one fetch, and for the push of
 an activation a token minted for that push ([ADR 05](adr/05-fetch-the-workspaces-clones-with-a-token-minted-for-each-fetch.md)).
 The clone does not outlive a start of the daemon, which removes the clones
-of no registered workspace; the next use clones it again.
+of no registered workspace; the next use clones it again. The fork a clone
+was made of is stored, so that the clone of a fork `Forget` dropped is
+removed when the item's next fork is used, and at the item's end
+([ADR 06](adr/06-activate-the-package-that-was-accepted-and-keep-what-a-stop-would-lose.md)).
 
 **The kept text** (`Kept`) is every regular file of the package's directory
 at each accepted head, in the store, so that a later package can restore a
@@ -339,7 +354,11 @@ the person's `p<n>`. The findings file of a revision is a JSON array: the
 last review's findings as `{"id", "source": "review", "text",
 "criterion"?}`, then the person's pending findings as `{"id", "source":
 "person", "text"}`. The planner's `replies` are stored with the findings of
-their ids; a finding without one shows `no reply`. On `agree` planning
+their ids, the person's too; a finding without one shows `no reply`. The
+plan holds the last objecting review's findings (`Plan.Findings`), which
+the decision shows, and the history of all of them since the rounds were
+last counted from zero (`Plan.History`): the reviewer's of every round and
+the person's a revision carried, which the next reviewer is shown. On `agree` planning
 ends, unless a finding of the person is pending, which starts one more
 revision, carrying the person's findings alone, and review. After the third
 objection in a row (`Config.Rounds`, default 3) the planner still revises
@@ -356,7 +375,10 @@ does nothing. With no decision open it opens the decision `plan`
 starting with `/`); when that request fails nothing is opened and a later
 call tries again. The handlers of the three options only store the answer
 with the plan, once; the step carries it out, which is why an answer to a
-paused item's decision takes effect at the resume. Before `approve` and
+paused item's decision takes effect at the resume. A plan that records no
+decision takes the answer of a plan decision newer than every one it has
+settled: a daemon that stopped after it opened the decision and before the
+plan recorded it left that one. Before `approve` and
 `revise`, not before `abandon`, it calls the functions registered with
 `RegisterPrepare(name, fn)` in order; while one returns an error the step
 returns `prepare <name>: <error>` and the answer waits.
@@ -364,25 +386,34 @@ returns `prepare <name>: <error>` and the answer waits.
 - `approve`: the activation, the entry `plan_approved` (`package <NN_name>
   activated`) and the move to `ready` (`plan approved`).
 - `revise` (`Revise(ctx, item, comment)`): the comment becomes a pending
-  finding of the person, the rounds are counted from zero, the phase is
-  `revise`, and the item moves to `planning` (`plan sent back`).
-  `ErrNotAwaiting` for an item in another state, `ErrInvalid` for an empty
-  comment.
+  finding of the person, the rounds are counted from zero and the history
+  of the findings is dropped, the phase is `revise`, and the item moves to
+  `planning` (`plan sent back`). Called by another part of nightshift,
+  `Revise` first closes the item's open plan decisions, and changes
+  nothing with `ErrAnswered` while the person's answer to the plan's
+  decision is not carried out yet. `ErrNotAwaiting` for an item in another
+  state, `ErrInvalid` for an empty comment.
 - `abandon`: `(*item.Service).Abandon(ctx, item, "plan abandoned")`, whose
   hook `change` abandons the change on the hub with that reason.
 
-**The activation** brings the clone to the branch's head and, when the
-package there is a `draft`, runs `<nightshiftd> activate-package <package
+**The activation** brings the clone to the branch's head and, when that is
+the commit the package was accepted at and the package there is a `draft`,
+runs `<nightshiftd> activate-package <package
 directory>` in it through `command.Runner`, as the session user, commits
 the package's directory as `chore: activate package <NN_name>` with the
 author and committer `nightshift <nightshift@localhost>`, and pushes the
-commit to `item-<N>` of the fork. A package that is `active` already is
-left alone, so an answer carried out twice leaves one commit. When the
-command exits other than 0, nothing is pushed: the thread gets
-`activation_failed`, the item is (or stays) `awaiting_approval`, and a new
-`plan` decision opens with the entry `activation failed` and `revise`
-recommended. A push or a hub request that fails opens nothing: the step
-returns the error and the next call carries the answer out again.
+commit to `item-<N>` of the fork. A package that is `active` already, on
+the activation's own commit on top of the accepted head whatever was
+committed outside the package's directory since, is left alone, so an
+answer carried out twice leaves one commit. When the command exits with 1,
+the spec tool's refusal, or the branch is at any other commit than those
+([ADR 06](adr/06-activate-the-package-that-was-accepted-and-keep-what-a-stop-would-lose.md)),
+nothing is pushed: the thread gets `activation_failed`, once for a failure
+recorded before a stop, the item is (or stays) `awaiting_approval`, and a
+new `plan` decision opens with the entry `activation failed` and `revise`
+recommended. A command that timed out or exited with another code, a push
+or a hub request that fails opens nothing: the step returns the error and
+the next call carries the answer out again.
 
 **`Reopen(ctx, item, reason, extra)`** returns an item whose approved plan
 did not hold (a later package: a revert) to `awaiting_approval` with the
@@ -403,7 +434,9 @@ that died between the hub's answer and its own store finds. `Forget` drops
 the stored fork and change and keeps the generation, so that the next
 `EnsureFork` creates `i<N>-<g>`, `g` from 2. While the hub is not available
 they return `change.ErrHubUnavailable` and send nothing. The thread entries
-are `fork_created`, `change_opened` and `change_abandoned`; none of the
+are `fork_created`, `change_opened` and `change_abandoned`; the last is not
+written for a change the hub holds closed already (`409 change_closed`),
+which may have landed. None of the
 planning entries marks the thread unread, the decision's opening does.
 
 ## Workspaces

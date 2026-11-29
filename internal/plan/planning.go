@@ -32,7 +32,11 @@ func (s *Service) StepPlanning(ctx context.Context, it item.Item) error {
 	if it.State != item.StatePlanning || !s.hub.Available(hub.Worker) {
 		return nil
 	}
-	if _, err := s.changes.EnsureFork(ctx, it.Number); err != nil {
+	rec, err := s.changes.EnsureFork(ctx, it.Number)
+	if err != nil {
+		return err
+	}
+	if _, err := s.dropStaleClone(ctx, rec); err != nil {
 		return err
 	}
 	if _, err := s.Number(ctx, it.Number); err != nil {
@@ -48,12 +52,11 @@ func (s *Service) StepPlanning(ctx context.Context, it item.Item) error {
 	// What an accepted package asks for beside the store is done at the
 	// call that accepted it; a call it failed in left it for this one,
 	// which does that and nothing else.
-	rec, err := s.changes.Get(ctx, it.Number)
-	if err != nil {
+	if rec, err = s.changes.Get(ctx, it.Number); err != nil {
 		return err
 	}
 	if rec.Change == 0 || slices.ContainsFunc(p.Parts, func(part Part) bool { return part.Item == 0 }) {
-		return s.settle(ctx, it, "")
+		return s.settle(ctx, it)
 	}
 	switch p.Phase {
 	case PhaseReview:
@@ -166,7 +169,9 @@ func (s *Service) run(ctx context.Context, req sched.Request) (res session.RunRe
 // acceptance did not run in this call, the one it takes now. Then it
 // does what the package asks for beside the store. A first planner and a
 // revision end here alike; round, of a revision, is what the accepted
-// result changes of the plan beside its package.
+// result changes of the plan beside its package. The session's id is
+// kept with the plan while the item has no change, which is opened with
+// it, at this call or a later one.
 func (s *Service) planned(ctx context.Context, it item.Item, res session.RunResult, got *accepted, round func(p *Plan, got *accepted)) error {
 	if got == nil {
 		p, err := s.Get(ctx, it.Number)
@@ -177,22 +182,35 @@ func (s *Service) planned(ctx context.Context, it item.Item, res session.RunResu
 			return err
 		}
 	}
-	var with func(p *Plan)
-	if round != nil {
-		with = func(p *Plan) { round(p, got) }
+	rec, err := s.changes.Get(ctx, it.Number)
+	if err != nil {
+		return err
+	}
+	with := func(p *Plan) {
+		if round != nil {
+			round(p, got)
+		}
+		if rec.Change == 0 && res.ID != "" {
+			p.Session = res.ID
+		}
 	}
 	if err := s.keep(ctx, it, got, with); err != nil {
 		return err
 	}
-	return s.settle(ctx, it, res.ID)
+	return s.settle(ctx, it)
 }
 
 // settle does what an accepted package asks for beside the store, each
 // thing once: an item for every split part that has none, in the order
 // the planner listed them, and the item's draft change, opened with the
-// intent of the package kept last and sessionID, the planner's session,
-// empty where none is known. It is called again until both are done.
-func (s *Service) settle(ctx context.Context, it item.Item, sessionID string) error {
+// intent of the package kept last and the planner's session the plan
+// holds. It is called again until both are done.
+//
+// A part's item is created and then recorded with the plan. A daemon
+// that stopped between the two left the item without the record: a child
+// of the item made from the part's text that no part holds yet is that
+// item, and is recorded in place of a second one.
+func (s *Service) settle(ctx context.Context, it item.Item) error {
 	p, err := s.Get(ctx, it.Number)
 	if err != nil {
 		return err
@@ -205,14 +223,22 @@ func (s *Service) settle(ctx context.Context, it item.Item, sessionID string) er
 		if strings.TrimSpace(text) == "" {
 			text = part.Summary
 		}
-		child, err := s.items.CreateLinked(ctx, it.Number, it.Kind, cut(text, item.MaxText))
+		text = cut(text, item.MaxText)
+		child, err := s.childFrom(ctx, it.Number, text, p.Parts)
 		if err != nil {
 			return err
 		}
-		_, err = s.update(ctx, it, func(_ *event.Tx, p *Plan) error {
+		if child == 0 {
+			made, err := s.items.CreateLinked(ctx, it.Number, it.Kind, text)
+			if err != nil {
+				return err
+			}
+			child = made.Number
+		}
+		p, err = s.update(ctx, it, func(_ *event.Tx, p *Plan) error {
 			for i := range p.Parts {
 				if p.Parts[i].Name == part.Name {
-					p.Parts[i].Item = child.Number
+					p.Parts[i].Item = child
 				}
 			}
 			return nil
@@ -222,15 +248,49 @@ func (s *Service) settle(ctx context.Context, it item.Item, sessionID string) er
 		}
 	}
 	rec, err := s.changes.Get(ctx, it.Number)
-	if err != nil || rec.Change != 0 {
-		return err
-	}
-	kept, err := s.Kept(ctx, it.Number)
 	if err != nil {
 		return err
 	}
-	_, err = s.changes.OpenDraft(ctx, it.Number, it.Title, intentOf(string(kept.Files[prdFile])), sessionID)
+	if rec.Change == 0 {
+		kept, err := s.Kept(ctx, it.Number)
+		if err != nil {
+			return err
+		}
+		if _, err := s.changes.OpenDraft(ctx, it.Number, it.Title, intentOf(string(kept.Files[prdFile])), p.Session); err != nil {
+			return err
+		}
+	}
+	if p.Session == "" {
+		return nil
+	}
+	// The change names the session: the plan needs it no longer.
+	_, err = s.update(ctx, it, func(_ *event.Tx, p *Plan) error {
+		p.Session = ""
+		return nil
+	})
 	return err
+}
+
+// childFrom is the number of a child of the item n that was made from
+// text and that none of parts holds, 0 when there is none.
+func (s *Service) childFrom(ctx context.Context, n int64, text string, parts []Part) (int64, error) {
+	parent, err := s.items.Get(ctx, n)
+	if err != nil {
+		return 0, err
+	}
+	for _, number := range parent.Children {
+		if slices.ContainsFunc(parts, func(part Part) bool { return part.Item == number }) {
+			continue
+		}
+		child, err := s.items.Get(ctx, number)
+		if err != nil {
+			return 0, err
+		}
+		if child.Source.Type == item.SourceItem && child.Source.Text == text {
+			return number, nil
+		}
+	}
+	return 0, nil
 }
 
 // textOf is the text the planner plans from: the text the item was

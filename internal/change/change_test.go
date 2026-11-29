@@ -28,12 +28,12 @@ func TestEnsureFork_CreatesTheForkOnce(t *testing.T) {
 	if err != nil || rec != want {
 		t.Fatalf("EnsureFork(7) = %+v, %v; want %+v", rec, err, want)
 	}
-	posts := f.sent(http.MethodPost, "/workspaces/demo/forks")
+	posts := f.hub.Sent(http.MethodPost, "/workspaces/demo/forks")
 	if len(posts) != 1 {
 		t.Fatalf("the hub saw %d requests to create a fork, want 1", len(posts))
 	}
 	wantBody := map[string]any{"name": "i7", "auto_change": false, "purpose": "nightshift item 7: " + titleOf(7)}
-	if got := body(t, posts[0]); !reflect.DeepEqual(got, wantBody) || posts[0].Bearer != f.worker {
+	if got := posts[0].JSON(t); !reflect.DeepEqual(got, wantBody) || posts[0].Bearer != f.worker {
 		t.Errorf("the fork was created with %v bearing %q, want %v bearing the worker token", got, posts[0].Bearer, wantBody)
 	}
 	if fork, ok := f.hub.Fork("demo--i7"); !ok || fork.Parent != "demo" || fork.AutoChange {
@@ -82,10 +82,10 @@ func TestEnsureFork_TakesAForkTheHubAlreadyHoldsAsTheItems(t *testing.T) {
 	if err != nil || rec != want {
 		t.Fatalf("EnsureFork(9) = %+v, %v; want %+v", rec, err, want)
 	}
-	if posts := f.sent(http.MethodPost, "/workspaces/demo/forks"); len(posts) != 2 || posts[1].ErrorType != "conflict" {
+	if posts := f.hub.Sent(http.MethodPost, "/workspaces/demo/forks"); len(posts) != 2 || posts[1].ErrorType != "conflict" {
 		t.Errorf("the requests to create a fork are %+v, want the second answered 409 conflict", posts)
 	}
-	if gets := f.sent(http.MethodGet, "/workspaces/demo--i9"); len(gets) != 1 || gets[0].Bearer != f.worker {
+	if gets := f.hub.Sent(http.MethodGet, "/workspaces/demo--i9"); len(gets) != 1 || gets[0].Bearer != f.worker {
 		t.Errorf("the hub saw %d reads of the fork's workspace, want 1 with the worker token", len(gets))
 	}
 	if got, err := f.svc.Get(ctx, 9); err != nil || got != rec {
@@ -157,7 +157,7 @@ func TestHead_ReadsTheItemsBranchOnTheFork(t *testing.T) {
 			if sha != wantSHA || !errors.Is(err, r.want) {
 				t.Errorf("Head(7) = %q, %v; want %q, %v", sha, err, wantSHA, r.want)
 			}
-			gets := f.sent(http.MethodGet, "/workspaces/demo--i7/scm/refs/item-7")
+			gets := f.hub.Sent(http.MethodGet, "/workspaces/demo--i7/scm/refs/item-7")
 			switch {
 			case !r.forked && len(f.hub.Requests()) != requests:
 				t.Errorf("Head of an item without a fork sent %d requests, want none", len(f.hub.Requests())-requests)
@@ -191,7 +191,7 @@ func TestOpenDraft_OpensTheItemsDraftChangeOnce(t *testing.T) {
 			if rec.ChangeRef != c.Ref || rec.ChangeRef == "" || rec.ChangeURL != url {
 				t.Errorf("the record names the change %q at %q, want %q at %q", rec.ChangeRef, rec.ChangeURL, c.Ref, url)
 			}
-			posts := f.sent(http.MethodPost, "/workspaces/demo/changes")
+			posts := f.hub.Sent(http.MethodPost, "/workspaces/demo/changes")
 			if len(posts) != 1 || posts[0].Bearer != f.worker {
 				t.Fatalf("the hub saw %d requests to open a change, want 1 with the worker token", len(posts))
 			}
@@ -202,7 +202,7 @@ func TestOpenDraft_OpensTheItemsDraftChangeOnce(t *testing.T) {
 			if sessionID != "" {
 				wantBody["session_id"] = sessionID
 			}
-			if got := body(t, posts[0]); !reflect.DeepEqual(got, wantBody) {
+			if got := posts[0].JSON(t); !reflect.DeepEqual(got, wantBody) {
 				t.Errorf("the change was opened with %v, want %v", got, wantBody)
 			}
 			if kind, text := f.lastEntry(t, 7); kind != "change_opened" || text != "draft change "+c.Ref+" opened: "+url {
@@ -251,7 +251,7 @@ func TestOpenDraft_TakesAChangeTheHubAlreadyHoldsAsTheItems(t *testing.T) {
 	if err != nil || rec.Change != left.Number || left.Number != 2 || rec.ChangeRef != "demo#2" {
 		t.Fatalf("OpenDraft(7) = %+v, %v; want the change %d the hub holds, demo#2", rec, err, left.Number)
 	}
-	if posts := f.sent(http.MethodPost, "/workspaces/demo/changes"); posts[len(posts)-1].ErrorType != "change_exists" {
+	if posts := f.hub.Sent(http.MethodPost, "/workspaces/demo/changes"); posts[len(posts)-1].ErrorType != "change_exists" {
 		t.Errorf("the last request to open a change was answered %q, want change_exists", posts[len(posts)-1].ErrorType)
 	}
 	if got, err := f.svc.Get(ctx, 7); err != nil || got != rec {
@@ -279,8 +279,8 @@ func TestAbandon_AbandonsTheChangeOfAnAbandonedItem(t *testing.T) {
 	if c, _ := f.hub.Change("demo", rec.Change); c.State != "abandoned" || c.AbandonReason != "no longer wanted" {
 		t.Errorf("the hub's change is %s for the reason %q, want abandoned for \"no longer wanted\"", c.State, c.AbandonReason)
 	}
-	posts := f.sent(http.MethodPost, fmt.Sprintf("/workspaces/demo/changes/%d/abandon", rec.Change))
-	if len(posts) != 1 || posts[0].Bearer != f.worker || !reflect.DeepEqual(body(t, posts[0]), map[string]any{"reason": "no longer wanted"}) {
+	posts := f.hub.Sent(http.MethodPost, fmt.Sprintf("/workspaces/demo/changes/%d/abandon", rec.Change))
+	if len(posts) != 1 || posts[0].Bearer != f.worker || !reflect.DeepEqual(posts[0].JSON(t), map[string]any{"reason": "no longer wanted"}) {
 		t.Errorf("the abandon requests are %+v, want one with the worker token and the reason alone", posts)
 	}
 	entries := f.entries(t, 7)
@@ -329,8 +329,13 @@ func TestAbandon_ReturnsNilWhereNoChangeIsOpen(t *testing.T) {
 			if !r.sends && (sent != 0 || len(f.entries(t, 7)) != entries) {
 				t.Errorf("Abandon sent %d requests and wrote %d entries, want none", sent, len(f.entries(t, 7))-entries)
 			}
-			if posts := f.sent(http.MethodPost, "/abandon"); r.sends && (sent != 1 || posts[len(posts)-1].ErrorType != "change_closed") {
+			if posts := f.hub.Sent(http.MethodPost, "/abandon"); r.sends && (sent != 1 || posts[len(posts)-1].ErrorType != "change_closed") {
 				t.Errorf("Abandon sent %d requests, the abandons being %+v; want one answered change_closed", sent, posts)
+			}
+			// A change that is closed may have landed: the thread is not
+			// told that it was abandoned.
+			if got := len(f.entries(t, 7)) - entries; got != 0 {
+				t.Errorf("Abandon wrote %d entries, want none", got)
 			}
 		})
 	}

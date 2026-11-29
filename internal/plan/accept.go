@@ -11,7 +11,6 @@ import (
 	"strconv"
 
 	"github.com/agent-fox-dev/nightshift/internal/change"
-	"github.com/agent-fox-dev/nightshift/internal/gitclone"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/spec/afspec"
@@ -48,7 +47,9 @@ type scope struct {
 // parts its planner left out of it and, from a revision, its replies to
 // the findings.
 type accepted struct {
-	pkg     Package
+	pkg Package
+	// status is the status the package has on the fork.
+	status  string
 	scopes  []scope
 	replies []reply
 }
@@ -110,12 +111,9 @@ func (s *Service) onFork(ctx context.Context, it item.Item, number string) (*acc
 	if err != nil {
 		return nil, err
 	}
-	clone := s.cloneDir(rec.Fork)
-	err = s.hub.WithFetchToken(ctx, rec.Fork, func(token string) error {
-		return gitclone.Sync(ctx, gitclone.Options{URL: rec.GitURL, Token: token, Dir: clone, Commit: head, Runner: s.runner})
-	})
+	clone, err := s.fork(ctx, rec, head)
 	if err != nil {
-		return nil, fmt.Errorf("cannot fetch %s of %s: %w", rec.Branch, rec.Fork, err)
+		return nil, fmt.Errorf("%s of %s: %w", rec.Branch, rec.Fork, err)
 	}
 	specs := filepath.Join(clone, afspec.DefaultSpecDirName)
 	name, err := packageName(specs, number)
@@ -142,7 +140,7 @@ func (s *Service) onFork(ctx context.Context, it item.Item, number string) (*acc
 	if err != nil {
 		return nil, fmt.Errorf("reading the package %s of %s: %w", number, rec.Fork, err)
 	}
-	return &accepted{pkg: Package{Number: number, Dir: afspec.DefaultSpecDirName + "/" + name, Head: head, Files: files}}, nil
+	return &accepted{pkg: Package{Number: number, Dir: afspec.DefaultSpecDirName + "/" + name, Head: head, Files: files}, status: spec.Status}, nil
 }
 
 // packageName is the name of the directory under specs whose numeric
@@ -153,22 +151,13 @@ func packageName(specs, number string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the package number %q: %w", number, err)
 	}
-	if _, err := os.Stat(specs); errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	} else if err != nil {
-		return "", err
-	}
-	names, err := afspec.ListSpecDirs(specs)
+	dirs, err := packageDirs(specs)
 	if err != nil {
 		return "", err
 	}
-	for _, name := range names {
-		prefix, _, err := afspec.ParseSpecDirName(name)
-		if err != nil {
-			continue
-		}
-		if n, err := strconv.Atoi(prefix); err == nil && n == want {
-			return name, nil
+	for _, d := range dirs {
+		if d.number == want {
+			return d.name, nil
 		}
 	}
 	return "", nil

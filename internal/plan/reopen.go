@@ -37,8 +37,8 @@ func (s *Service) Reopen(ctx context.Context, n int64, reason string, extra []Ev
 	var before Plan
 	_, err = s.update(ctx, it, func(_ *event.Tx, p *Plan) error {
 		before = *p
-		p.Phase, p.Reopened = PhaseEnded, true
-		p.Evidence, p.Answer, p.Decision = slices.Clone(extra), nil, 0
+		p.settleDecision()
+		p.Phase, p.Reopened, p.Evidence = PhaseEnded, true, slices.Clone(extra)
 		return nil
 	})
 	if err != nil {

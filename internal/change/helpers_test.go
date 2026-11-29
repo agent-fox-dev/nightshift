@@ -2,11 +2,9 @@ package change_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -156,37 +154,12 @@ func (f *fixture) unread(t *testing.T, n int64) bool {
 	return th.Unread
 }
 
-// sent is the requests the hub saw with method whose path ends in suffix.
-func (f *fixture) sent(method, suffix string) []hubtest.Request {
-	var out []hubtest.Request
-	for _, r := range f.hub.Requests() {
-		if r.Method == method && strings.HasSuffix(r.Path, suffix) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-// body is a request's JSON body.
-func body(t *testing.T, r hubtest.Request) map[string]any {
-	t.Helper()
-	var out map[string]any
-	if err := json.Unmarshal([]byte(r.Body), &out); err != nil {
-		t.Fatalf("the body %q of %s %s is not a JSON object: %v", r.Body, r.Method, r.Path, err)
-	}
-	return out
-}
-
 // loseHub makes the client's monitor mark the hub unreachable, as a
 // request that got no answer does, and brings the hub back, so that a
 // request sent all the same would be logged.
 func (f *fixture) loseHub(t *testing.T) {
 	t.Helper()
-	f.hub.Stop()
-	if err := f.client.Ready(context.Background()); err == nil {
-		t.Fatal("Ready of a stopped hub returned nil")
-	}
-	f.hub.Start(t)
+	f.hub.Lose(t, f.client.Ready)
 	if f.client.Available(hub.Worker) {
 		t.Fatal("the hub is available to the worker token after a request without an answer")
 	}

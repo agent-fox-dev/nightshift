@@ -64,6 +64,20 @@ func init() {
 		// A plan that came back to the person after it was approved says so
 		// in its decision, with or without further evidence.
 		`ALTER TABLE plans ADD COLUMN reopened INTEGER NOT NULL DEFAULT 0`,
+		// Every finding since the rounds were last counted from zero, which
+		// the next reviewer is shown; findings holds the last review's alone.
+		`ALTER TABLE plans ADD COLUMN history TEXT NOT NULL DEFAULT '[]'`,
+		// The planner's session, until the change it is named in is opened.
+		`ALTER TABLE plans ADD COLUMN planner_session TEXT NOT NULL DEFAULT ''`,
+		// The newest decision of the plan that is settled: an answer to it,
+		// or to one before it, is not stored again.
+		`ALTER TABLE plans ADD COLUMN carried INTEGER NOT NULL DEFAULT 0`,
+		// The fork nightshift's own clone of an item was made of, so that
+		// the clone can be removed when the fork is the item's no longer.
+		`CREATE TABLE plan_clones (
+			item INTEGER PRIMARY KEY,
+			fork TEXT NOT NULL
+		)`,
 	)
 }
 
@@ -75,8 +89,9 @@ var (
 	ErrConflict = errors.New("conflict")
 	// ErrHubUnavailable is the error while the hub is unreachable or
 	// refuses the worker token; nothing was sent, and the caller tries
-	// again later.
-	ErrHubUnavailable = errors.New("the hub is not available")
+	// again later. It is the change service's, which the plan service
+	// passes on.
+	ErrHubUnavailable = change.ErrHubUnavailable
 )
 
 // failure is an error of the plan service: its message, and ErrNotFound
@@ -194,6 +209,11 @@ type Plan struct {
 	// given yet.
 	Findings []Finding
 	Pending  []Finding
+	// History is every finding since the rounds were last counted from
+	// zero, in the order they were answered or made: the reviewer's of
+	// each round and the person's a revision carried, each with the
+	// planner's reply. The next reviewer is shown it.
+	History []Finding
 	// PersonFindings is how many findings the person has added to the
 	// plan, pending or not: the next one is p<PersonFindings+1>.
 	PersonFindings int
@@ -205,6 +225,12 @@ type Plan struct {
 	Decision int64
 	Answer   *Answer
 	Evidence []Evidence
+	// Carried is the newest decision of the plan that is settled, carried
+	// out or closed: an answer to it or to an older one is stored no more.
+	Carried int64
+	// Session is the id of the planner's session that wrote the package,
+	// kept until the item's change, which names it, is opened.
+	Session string
 	// Reopened is whether the plan came back to the person after it was
 	// approved, until they answer again.
 	Reopened bool
@@ -240,6 +266,9 @@ type Config struct {
 	// Tree reads the default branch for a package number; nil reads it
 	// from the hub through the item's clone.
 	Tree TreeReader
+	// Fork reads an item's fork at a commit; nil reads it from the hub
+	// into the item's clone.
+	Fork ForkReader
 	// Executable is the program run as "<Executable> activate-package
 	// <directory>" to activate a package in a clone; empty is the running
 	// program, which is nightshiftd.
@@ -263,6 +292,7 @@ type Service struct {
 	clonesDir string
 	rounds    int
 	tree      TreeReader
+	fork      ForkReader
 	// executable is the program that activates a package, empty for the
 	// running one, and activate what activates an approved package.
 	executable string
@@ -279,7 +309,7 @@ type Service struct {
 // New returns the service c describes.
 func New(c Config) *Service {
 	s := &Service{db: c.Store.DB(), log: c.Log, items: c.Items, inbox: c.Inbox, changes: c.Changes, hub: c.Hub,
-		sessions: c.Sessions, runner: c.Runner, clonesDir: c.ClonesDir, rounds: c.Rounds, tree: c.Tree,
+		sessions: c.Sessions, runner: c.Runner, clonesDir: c.ClonesDir, rounds: c.Rounds, tree: c.Tree, fork: c.Fork,
 		executable: c.Executable, activate: c.Activate, numbering: map[string]*sync.Mutex{}}
 	if s.activate == nil {
 		s.activate = s.activateOnBranch
@@ -289,6 +319,9 @@ func New(c Config) *Service {
 	}
 	if s.tree == nil {
 		s.tree = s.defaultBranch
+	}
+	if s.fork == nil {
+		s.fork = s.cloneAt
 	}
 	return s
 }
@@ -308,11 +341,12 @@ type querier interface {
 func read(ctx context.Context, q querier, n int64) (Plan, error) {
 	p := Plan{Item: n, Phase: PhaseDraft}
 	var number int
-	var findings, pending, parts, answer, evidence string
+	var findings, pending, parts, answer, evidence, history string
 	err := q.QueryRowContext(ctx, `SELECT requested, no_plan_approval, number, package_dir, head, phase, round, verdict,
-			findings, pending, parts, decision, answer, evidence, person_findings, reopened FROM plans WHERE item = ?`, n).
+			findings, pending, parts, decision, answer, evidence, person_findings, reopened, history, planner_session, carried
+			FROM plans WHERE item = ?`, n).
 		Scan(&p.Requested, &p.NoPlanApproval, &number, &p.PackageDir, &p.Head, &p.Phase, &p.Round, &p.Verdict,
-			&findings, &pending, &parts, &p.Decision, &answer, &evidence, &p.PersonFindings, &p.Reopened)
+			&findings, &pending, &parts, &p.Decision, &answer, &evidence, &p.PersonFindings, &p.Reopened, &history, &p.Session, &p.Carried)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
 	}
@@ -325,7 +359,7 @@ func read(ctx context.Context, q querier, n int64) (Plan, error) {
 	for _, list := range []struct {
 		raw string
 		v   any
-	}{{findings, &p.Findings}, {pending, &p.Pending}, {parts, &p.Parts}, {evidence, &p.Evidence}} {
+	}{{findings, &p.Findings}, {pending, &p.Pending}, {parts, &p.Parts}, {evidence, &p.Evidence}, {history, &p.History}} {
 		if err := json.Unmarshal([]byte(list.raw), list.v); err != nil {
 			return Plan{}, fmt.Errorf("item %d: reading its plan: %w", n, err)
 		}
@@ -370,8 +404,8 @@ func write(ctx context.Context, tx *event.Tx, workspace string, p Plan) error {
 			return fmt.Errorf("item %d: the package number %q: %w", p.Item, p.Number, err)
 		}
 	}
-	lists := make([]string, 0, 4)
-	for _, v := range []any{orEmpty(p.Findings), orEmpty(p.Pending), orEmpty(p.Parts), orEmpty(p.Evidence)} {
+	lists := make([]string, 0, 5)
+	for _, v := range []any{orEmpty(p.Findings), orEmpty(p.Pending), orEmpty(p.Parts), orEmpty(p.Evidence), orEmpty(p.History)} {
 		raw, err := json.Marshal(v)
 		if err != nil {
 			return err
@@ -387,20 +421,32 @@ func write(ctx context.Context, tx *event.Tx, workspace string, p Plan) error {
 		answer = string(raw)
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO plans (item, workspace, requested, no_plan_approval, number, package_dir, head, phase,
-			round, verdict, findings, pending, parts, decision, answer, evidence, person_findings, reopened)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			round, verdict, findings, pending, parts, decision, answer, evidence, person_findings, reopened,
+			history, planner_session, carried)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (item) DO UPDATE SET workspace = excluded.workspace, requested = excluded.requested,
 			no_plan_approval = excluded.no_plan_approval, number = excluded.number, package_dir = excluded.package_dir,
 			head = excluded.head, phase = excluded.phase, round = excluded.round, verdict = excluded.verdict,
 			findings = excluded.findings, pending = excluded.pending, parts = excluded.parts, decision = excluded.decision,
 			answer = excluded.answer, evidence = excluded.evidence, person_findings = excluded.person_findings,
-			reopened = excluded.reopened`,
+			reopened = excluded.reopened, history = excluded.history, planner_session = excluded.planner_session,
+			carried = excluded.carried`,
 		p.Item, workspace, p.Requested, p.NoPlanApproval, number, p.PackageDir, p.Head, p.Phase, p.Round, p.Verdict,
-		lists[0], lists[1], lists[2], p.Decision, answer, lists[3], p.PersonFindings, p.Reopened)
+		lists[0], lists[1], lists[2], p.Decision, answer, lists[3], p.PersonFindings, p.Reopened, lists[4], p.Session, p.Carried)
 	if err != nil {
 		return fmt.Errorf("item %d: storing its plan: %w", p.Item, err)
 	}
 	return nil
+}
+
+// settleDecision marks the decision the plan p holds, when it holds one, as
+// settled, and leaves p without a decision and an answer.
+func (p *Plan) settleDecision() {
+	p.Carried = max(p.Carried, p.Decision)
+	if p.Answer != nil {
+		p.Carried = max(p.Carried, p.Answer.Decision)
+	}
+	p.Answer, p.Decision = nil, 0
 }
 
 // orEmpty is list, or an empty one for nil, so that its JSON is a list.

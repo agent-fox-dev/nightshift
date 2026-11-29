@@ -1888,12 +1888,12 @@ var planPackages = sync.OnceValues(func() (map[string]map[string]string, error) 
 // af-spec does under a controller, with the packages under @plan@/fix.
 // For a prompt with --number it writes the package of that number into
 // .specs; for one with --findings it leaves the findings file in its
-// record as "findings", writes the next revision of the package the
-// prompt names and replies to every finding of the file. It commits,
-// pushes the branch checked out and writes the result file the prompt
-// names, with the outcome written and what the test left for this call in
-// @plan@/extra-<call>. Last, it gives the reviews that follow this call
-// the answer the test left for them in @plan@/reviews-<call>.json.
+// record as "findings" and writes the next revision of the package the
+// prompt names. It commits, pushes the branch checked out and writes the
+// result file the prompt names, with the outcome written and what the
+// test left for this call in @plan@/extra-<call>, such as its replies to
+// the findings. Last, it gives the reviews that follow this call the
+// answer the test left for them in @plan@/reviews-<call>.json.
 const plannerScript = `set -e
 plan=@plan@
 echo '{"type":"assistant","message":{"id":"m1","usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":20,"cache_read_input_tokens":900}}}'
@@ -1911,16 +1911,13 @@ elif [ -n "$findings" ]; then
 	revision=$(( $(cat "$plan/revisions-$number" 2>/dev/null || echo 0) + 1 ))
 	echo "$revision" > "$plan/revisions-$number"
 	cp -R "$plan/fix/$number/$revision/.specs" .
-	replies=$(grep -o '"id":"[^"]*"' "$findings" | sed 's/.*/{&,"action":"changed","text":"revised as asked"}/' | paste -sd, -)
-	extra=",\"replies\":[$replies]"
 fi
 if [ -f "$plan/extra-$n" ]; then extra="$extra$(cat "$plan/extra-$n")"; fi
 git add -A .specs
 git commit -q -m "Plan the item"
 git push -q origin HEAD 2> "$rec/push.err"
 if [ -f "$plan/reviews-$n.json" ]; then cp "$plan/reviews-$n.json" @faux@/script.json; fi
-printf '{"skill":"af-spec","mode":"unattended","outcome":"written","branch":"%s","head":"%s","pushed":true%s}' \
-	"$(git rev-parse --abbrev-ref HEAD)" "$(git rev-parse HEAD)" "$extra" > "$result"
+printf '{"skill":"af-spec","mode":"unattended","outcome":"written"%s}' "$extra" > "$result"
 echo '{"type":"result","is_error":false,"result":"done"}'`
 
 // planFlow is a session flow whose daemon plans its items: the default
@@ -2056,32 +2053,50 @@ func (f planFlow) packageOn(t *testing.T, fork, branch, dir string) *afspec.Spec
 }
 
 // planDecision waits for an open plan decision of item n that is not the
-// decision not, and returns its id as `nightshift inbox --action` lists
-// it.
+// decision not, and returns its id, which `nightshift inbox --action`
+// lists as a plan decision of the item.
 func planDecision(t *testing.T, r *runningDaemon, n int64, not string) string {
 	t.Helper()
 	id := ""
-	eventually(t, r, fmt.Sprintf("a plan decision of item %d in the inbox", n), func() bool {
-		_, stdout, _ := r.nightshift("inbox", "--action")
-		for line := range strings.Lines(stdout) {
-			fields := strings.Fields(line)
-			if len(fields) > 4 && fields[1] == plan.DecisionKind && strings.Contains(line, fmt.Sprintf(" demo item %d ", n)) && fields[0] != not {
-				id = fields[0]
+	eventually(t, r, fmt.Sprintf("a plan decision of item %d", n), func() bool {
+		open, err := r.d.Inbox().OpenDecisions(t.Context(), n)
+		if err != nil {
+			t.Fatalf("the open decisions of item %d: %v", n, err)
+		}
+		for _, d := range open {
+			if d.Kind == plan.DecisionKind && strconv.FormatInt(d.ID, 10) != not {
+				id = strconv.FormatInt(d.ID, 10)
 				return true
 			}
 		}
 		return false
 	})
+	_, stdout, _ := r.nightshift("inbox", "--action")
+	listed := false
+	for line := range strings.Lines(stdout) {
+		fields := strings.Fields(line)
+		listed = listed || len(fields) > 4 && fields[0] == id && fields[1] == plan.DecisionKind && strings.Contains(line, fmt.Sprintf(" demo item %d ", n))
+	}
+	if !listed {
+		t.Errorf("inbox --action printed\n%s\nwant it to list the plan decision %s of item %d", stdout, id, n)
+	}
 	return id
 }
 
-// itemShows waits until `nightshift item show` of item n prints want.
-func itemShows(t *testing.T, r *runningDaemon, n int64, want string) {
+// itemReaches waits until item n is in state, and fails the test unless
+// `nightshift item show` then prints it so.
+func itemReaches(t *testing.T, r *runningDaemon, n int64, state string) {
 	t.Helper()
-	eventually(t, r, fmt.Sprintf("item %d to show %q", n, want), func() bool {
-		_, stdout, _ := r.nightshift("item", "show", strconv.FormatInt(n, 10))
-		return strings.Contains(stdout, want)
+	eventually(t, r, fmt.Sprintf("item %d to be %s", n, state), func() bool {
+		it, err := r.d.Items().Get(t.Context(), n)
+		if err != nil {
+			t.Fatalf("item %d: %v", n, err)
+		}
+		return it.State == state
 	})
+	if _, stdout, _ := r.nightshift("item", "show", strconv.FormatInt(n, 10)); !strings.Contains(stdout, "state: "+state) {
+		t.Errorf("item show %d printed\n%s\nwant it to hold %q", n, stdout, "state: "+state)
+	}
 }
 
 // sessionsBy counts the hub's sessions by their archetype.
@@ -2096,8 +2111,8 @@ func sessionsBy(h *hubtest.Hub) map[string]int {
 func TestDaemon_PlansAChangeRequestHasItReviewedAndActivatesItOnApproval(t *testing.T) {
 	t.Parallel()
 	f := newPlanFlow(t, agrees)
+	// Of the two paths the package's task touches, the rule selects one.
 	f.hub.SetPolicy("demo", hubtest.Policy{Rules: []hubtest.Rule{{Name: "deploy", Paths: []string{"deploy/**"}, Require: hubtest.Requirement{Approvals: 1}}}})
-	f.hub.SetEvaluation("demo", hubtest.Evaluated{Rule: "deploy", Approvals: 1})
 	r := f.plans(t)
 
 	if code, _, stderr := r.nightshift("item", "new", "demo", "--text", "Add a greeting endpoint"); code != 0 {
@@ -2147,7 +2162,7 @@ func TestDaemon_PlansAChangeRequestHasItReviewedAndActivatesItOnApproval(t *test
 		t.Fatalf("decide exit code = %d, want 0 (stderr %q)", code, stderr)
 	}
 
-	itemShows(t, r, 1, "state: ready")
+	itemReaches(t, r, 1, item.StateReady)
 	if spec := f.packageOn(t, forkOf(1), "item-1", ".specs/02_greeting"); spec.Status != "active" || spec.IntentHash == nil {
 		t.Errorf("the package at the head of item-1 has the status %q and the intent hash %v, want it active with one", spec.Status, spec.IntentHash)
 	}
@@ -2188,7 +2203,7 @@ func TestDaemon_PlansADefectWithoutAnApprovalAndWaitsWithItsSplitPart(t *testing
 	}
 	_, thread := threadOf(t, stdout, "1")
 	f.planned(t, r, 2)
-	itemShows(t, r, 1, "state: ready")
+	itemReaches(t, r, 1, item.StateReady)
 
 	prompts := f.prompts(t)
 	if len(prompts) != 2 || !strings.Contains(prompts[0], "--number 02 ") || !strings.HasSuffix(prompts[0], " --defect") ||
@@ -2248,7 +2263,10 @@ func TestDaemon_SendsAPlanBackForThePersonAndAbandonsItWithItsChange(t *testing.
 	t.Parallel()
 	f := newPlanFlow(t, objects)
 	// The reviewer objects in each of its three rounds; the planner's
-	// fifth call is the revision the person asks for, which it agrees to.
+	// fourth call is the revision that replies to the third objection, and
+	// its fifth the revision the person asks for, which the reviewer
+	// agrees to.
+	f.resultOf(t, 4, `,"replies":[{"id":"r3.1","action":"changed","text":"revised as asked"}]`)
 	f.reviewsAfter(t, 5, agrees)
 	r := f.plans(t)
 
@@ -2298,7 +2316,7 @@ func TestDaemon_SendsAPlanBackForThePersonAndAbandonsItWithItsChange(t *testing.
 		t.Fatalf("decide abandon exit code = %d, want 0 (stderr %q)", code, stderr)
 	}
 
-	itemShows(t, r, 1, "state: abandoned")
+	itemReaches(t, r, 1, item.StateAbandoned)
 	if changes := f.hub.Changes("demo"); len(changes) != 1 || changes[0].State != "abandoned" {
 		t.Errorf("the hub holds the changes %+v, want the item's one, abandoned", changes)
 	}

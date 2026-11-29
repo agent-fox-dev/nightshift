@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
-	"github.com/agent-fox-dev/nightshift/internal/gitclone"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/spec/afspec"
@@ -102,42 +101,56 @@ func (s *Service) lockNumbers(workspace string) func() {
 	return l.Unlock
 }
 
-// highestPackage is the highest numeric prefix among the package
-// directories under .specs and .specs/archive of the tree in dir, whether
-// or not they hold a package that loads: af-spec refuses a number that is
-// not above every one of them. A directory that does not exist holds
-// none, and a tree without either gives 0.
+// packageDir is a numbered package directory: its name and its numeric
+// prefix as a number.
+type packageDir struct {
+	name   string
+	number int
+}
+
+// packageDirs lists the package directories directly under root whose
+// names carry a numeric prefix, whether or not they hold a package that
+// loads. A root that does not exist holds none.
+func packageDirs(root string) ([]packageDir, error) {
+	if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	names, err := afspec.ListSpecDirs(root)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []packageDir
+	for _, name := range names {
+		prefix, _, err := afspec.ParseSpecDirName(name)
+		if err != nil {
+			continue
+		}
+		if number, err := strconv.Atoi(prefix); err == nil {
+			dirs = append(dirs, packageDir{name: name, number: number})
+		}
+	}
+	return dirs, nil
+}
+
+// highestPackage is the highest number among the package directories
+// under .specs and .specs/archive of the tree in dir: af-spec refuses a
+// number that is not above every one of them. A tree without either gives
+// 0.
 func highestPackage(dir string) (int, error) {
 	highest := 0
 	specs := filepath.Join(dir, afspec.DefaultSpecDirName)
 	for _, root := range []string{specs, filepath.Join(specs, "archive")} {
-		if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return 0, err
-		}
-		names, err := afspec.ListSpecDirs(root)
+		dirs, err := packageDirs(root)
 		if err != nil {
 			return 0, err
 		}
-		for _, name := range names {
-			prefix, _, err := afspec.ParseSpecDirName(name)
-			if err != nil {
-				continue
-			}
-			if number, err := strconv.Atoi(prefix); err == nil && number > highest {
-				highest = number
-			}
+		for _, d := range dirs {
+			highest = max(highest, d.number)
 		}
 	}
 	return highest, nil
-}
-
-// cloneDir is the directory of nightshift's own clone of the fork slug,
-// in which it reads what the hub holds of the fork. The session's clone
-// holds what a session left behind, so it is another one.
-func (s *Service) cloneDir(fork string) string {
-	return filepath.Join(s.clonesDir, fork+".plan")
 }
 
 // defaultBranch is the TreeReader the daemon uses: it creates the item's
@@ -161,12 +174,9 @@ func (s *Service) defaultBranch(ctx context.Context, it item.Item) (string, erro
 	if ws.HeadSHA == "" {
 		return "", fmt.Errorf("the hub names no head of the default branch of %s", it.Workspace)
 	}
-	dir := s.cloneDir(rec.Fork)
-	err = s.hub.WithFetchToken(ctx, rec.Fork, func(token string) error {
-		return gitclone.Sync(ctx, gitclone.Options{URL: rec.GitURL, Token: token, Dir: dir, Commit: ws.HeadSHA, Runner: s.runner})
-	})
+	dir, err := s.cloneAt(ctx, rec, ws.HeadSHA)
 	if err != nil {
-		return "", fmt.Errorf("cannot fetch the default branch of %s through %s: %w", it.Workspace, rec.Fork, err)
+		return "", fmt.Errorf("the default branch of %s through %s: %w", it.Workspace, rec.Fork, err)
 	}
 	return dir, nil
 }

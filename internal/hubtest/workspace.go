@@ -189,7 +189,7 @@ func (h *Hub) head(ws Workspace) string {
 	if repo == nil {
 		return ""
 	}
-	sha, err := runGit(repo.Dir(), nil, "", "rev-parse", "HEAD")
+	sha, err := resolveRef(repo.Dir(), "HEAD")
 	if err != nil {
 		return ""
 	}

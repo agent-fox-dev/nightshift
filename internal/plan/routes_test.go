@@ -31,7 +31,7 @@ func TestPlanRoute_StoresThatThePlanWasAskedForAndItsOption(t *testing.T) {
 			it := f.linked(t, item.KindDefect)
 
 			for _, body := range tt.bodies {
-				a := f.post(planPath(it.Number), body)
+				a := f.post(t, planPath(it.Number), body)
 
 				if a.status != http.StatusOK || a.body["number"] != float64(it.Number) || a.body["state"] != "new" ||
 					a.body["kind"] != "defect" || a.body["thread"] == nil {
@@ -52,7 +52,7 @@ func TestPlanRoute_StoresThatThePlanWasAskedForAndItsOption(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
 
-		a := f.post("/api/v1/items", `{"workspace": "demo", "text": "Sort the list", "no_plan_approval": true}`)
+		a := f.post(t, "/api/v1/items", `{"workspace": "demo", "text": "Sort the list", "no_plan_approval": true}`)
 
 		if a.status != http.StatusCreated {
 			t.Fatalf("POST /api/v1/items answered %d %s, want 201", a.status, a.raw)
@@ -137,7 +137,7 @@ func TestPlanRoute_RefusesARequestAndStoresNothing(t *testing.T) {
 				number = before.Number
 			}
 
-			a := f.post(planPath(number), tt.body)
+			a := f.post(t, planPath(number), tt.body)
 
 			if a.status != tt.wantStatus || a.body["error_type"] != tt.wantType {
 				t.Fatalf("POST %s %q answered %d %s, want %d %s", planPath(number), tt.body, a.status, a.raw, tt.wantStatus, tt.wantType)

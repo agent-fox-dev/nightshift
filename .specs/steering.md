@@ -163,13 +163,21 @@ grepping for declarations.
       `details`) and `POST …/changes/{number}/abandon` (`409
       change_closed`), each scriptable with `SetError(RouteCreateFork |
       RouteRef | RouteOpenChange | RouteAbandonChange, …)`; `Fork`, `Ref`,
-      `Change` and `Changes`. `Request.Body` holds the body of every API
-      request.
+      `Change` and `Changes`.
+    - **the request log**: `Requests()`, and for a test's assertions
+      `Sent(method, suffix)` (the requests of a method whose path ends in
+      the suffix), `LastSent(t, method, suffix)` and `Request.JSON(t)` (the
+      body of an API request as a JSON object; `Request.Body` holds it as
+      sent). `Lose(t, client.Ready)` stops the hub for one request of the
+      client, which marks it unreachable there, and starts it again.
     - **the policy's evaluation**: `POST …/policy/evaluate` answers the
-      requirements scripted with `SetEvaluation(slug, …)`, whatever the
-      paths, and none where nothing was scripted; `SetError(
-      RouteEvaluatePolicy, …)` scripts an error; `Evaluations(slug)` gives
-      the paths of each request.
+      requirements the workspace's stored policy selects for the paths
+      (`SetPolicy`): one for each rule with a glob in `paths` and none in
+      `exclude` that matches (`**` is any number of path segments), with
+      the paths it holds for, and `default` for the paths no rule selects.
+      `SetEvaluation(slug, …)` scripts the requirements in place of that,
+      whatever the paths; `SetError(RouteEvaluatePolicy, …)` scripts an
+      error; `Evaluations(slug)` gives the paths of each request.
   - `internal/session/sessiontest`: `Main(m)` (a test binary started as the
     session helper runs it; call it from `TestMain`), `HelperOptions`,
     `NewClaude` (a fake `claude` that records each call's arguments and

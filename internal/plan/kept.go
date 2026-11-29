@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
@@ -72,11 +71,23 @@ func (s *Service) keep(ctx context.Context, it item.Item, got *accepted, round f
 	pkg := got.pkg
 	_, err := s.update(ctx, it, func(tx *event.Tx, p *Plan) error {
 		p.PackageDir, p.Head, p.Phase = pkg.Dir, pkg.Head, PhaseReview
-		for _, sc := range got.scopes {
-			known := slices.ContainsFunc(p.Parts, func(part Part) bool { return part.Name == sc.Name })
-			// A part without a name cannot be told from the next one, and
-			// one without a text makes no item.
-			if known || sc.Name == "" || strings.TrimSpace(sc.Text+sc.Summary) == "" {
+		for i, sc := range got.scopes {
+			// A part the planner gave no name is told from the others by
+			// its place in the list.
+			if strings.TrimSpace(sc.Name) == "" {
+				sc.Name = fmt.Sprintf("part-%d", i+1)
+			}
+			if slices.ContainsFunc(p.Parts, func(part Part) bool { return part.Name == sc.Name }) {
+				continue
+			}
+			if strings.TrimSpace(sc.Text+sc.Summary) == "" {
+				// Nothing to make an item from: the person reads that the
+				// part was left out.
+				_, err := s.inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: "plan_part_dropped",
+					Text: "part " + sc.Name + " of the plan has no text: no item is made of it"})
+				if err != nil {
+					return err
+				}
 				continue
 			}
 			p.Parts = append(p.Parts, Part{Name: sc.Name, Summary: sc.Summary, Text: sc.Text})
@@ -116,21 +127,25 @@ func (s *Service) RegisterWith(items *item.Service) {
 }
 
 // discard removes every kept text of the item n and nightshift's clone of
-// its fork. The clone is removed through the runner, as the user its
-// files belong to (ADR 04); one that is gone already is no error.
+// its fork, by the fork the clone was made of: the item may hold that
+// fork no longer. The clone is removed through the runner, as the user
+// its files belong to (ADR 04); one that is gone already is no error.
 func (s *Service) discard(ctx context.Context, n int64) error {
 	err := s.log.Tx(ctx, func(tx *event.Tx) error {
 		_, err := tx.ExecContext(ctx, `DELETE FROM plan_texts WHERE item = ?`, n)
 		return err
 	})
-	rec, gerr := s.changes.Get(ctx, n)
-	if errors.Is(gerr, change.ErrNotFound) {
+	fork, ferr := s.clonedFork(ctx, n)
+	if ferr != nil || fork == "" {
+		return errors.Join(err, ferr)
+	}
+	if rerr := s.runner.RemoveAll(ctx, s.cloneDir(fork)); rerr != nil {
+		return errors.Join(err, rerr)
+	}
+	return errors.Join(err, s.log.Tx(ctx, func(tx *event.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM plan_clones WHERE item = ?`, n)
 		return err
-	}
-	if gerr != nil {
-		return errors.Join(err, gerr)
-	}
-	return errors.Join(err, s.runner.RemoveAll(ctx, s.cloneDir(rec.Fork)))
+	}))
 }
 
 // intentSection is the section Intent of a PRD up to its next section, as

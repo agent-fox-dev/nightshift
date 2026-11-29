@@ -93,7 +93,7 @@ func (h *Hub) Ref(slug, name string) string {
 	if !strings.HasPrefix(ref, "refs/") {
 		ref = "refs/heads/" + name
 	}
-	sha, err := runGit(repo.Dir(), nil, "", "rev-parse", "-q", "--verify", ref+"^{commit}")
+	sha, err := resolveRef(repo.Dir(), ref)
 	if err != nil {
 		return ""
 	}
@@ -308,7 +308,12 @@ func (h *Hub) openChange(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Title == "" {
 		if repo := h.Repository(target.OrgSlug, body.Source.WorkspaceSlug); repo != nil {
-			body.Title, _ = runGit(repo.Dir(), nil, "", "log", "-1", "--format=%s", head)
+			title, err := runGit(repo.Dir(), nil, "", "log", "-1", "--format=%s", head)
+			if err != nil {
+				h.fail(w, r, http.StatusInternalServerError, "internal", "reading the subject of "+head+": "+err.Error())
+				return
+			}
+			body.Title = title
 		}
 	}
 	state := "open"
@@ -353,7 +358,11 @@ func (h *Hub) abandonChange(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, http.StatusBadRequest, "invalid_request", "the body is not JSON: "+err.Error())
 		return
 	}
-	number, _ := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	number, err := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	if err != nil {
+		h.fail(w, r, http.StatusNotFound, "not_found", "no such change")
+		return
+	}
 	h.mu.Lock()
 	c := h.changeOf(target.Slug, number)
 	var stored Change

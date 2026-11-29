@@ -9,12 +9,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/event"
-	"github.com/agent-fox-dev/nightshift/internal/gitclone"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/spec/afspec"
@@ -38,6 +38,12 @@ const (
 	// labelActivationFailed is the label of the evidence that carries a
 	// refused activation's output.
 	labelActivationFailed = "activation failed"
+	// refusedExit is the exit code with which the activation says that the
+	// package cannot be activated as it is.
+	refusedExit = 1
+	// activationSubject is how the subject of an activation's commit
+	// starts; the package's name follows.
+	activationSubject = "chore: activate package "
 	// authorName and authorEmail are who commits an activation.
 	authorName  = "nightshift"
 	authorEmail = "nightshift@localhost"
@@ -74,9 +80,11 @@ func ActivateMain(args []string, stderr io.Writer) int {
 type Activation struct {
 	// Package is the name of the package's directory, such as 05_greeting.
 	Package string
-	// Refused reports that the package cannot be activated as it is, which
-	// only its planner can change, and Output is then the last lines the
-	// activation printed. Nothing was pushed.
+	// Refused reports that the package cannot be activated as it is: the
+	// spec tool refuses it, which only its planner can change, or the
+	// item's branch is no longer at the commit the package was accepted
+	// at. Output is then the last lines the activation printed, or what
+	// the branch holds. Nothing was pushed.
 	Refused bool
 	Output  []string
 }
@@ -89,18 +97,29 @@ type Activator func(ctx context.Context, it item.Item, p Plan) (Activation, erro
 
 // activateOnBranch is the Activator the daemon uses. It brings
 // nightshift's clone of the item's fork to the head of the item's branch
-// and, when the package there is a draft, has it activated in the clone
-// by "<executable> activate-package <directory>", commits the directory's
+// and, when that is the commit the package was accepted at and the
+// package there is a draft, has it activated in the clone by
+// "<executable> activate-package <directory>", commits the directory's
 // changes as nightshift and pushes the commit to the branch. All of it
 // runs through the runner, as the user the clone belongs to (ADR 04).
 // git is given a token minted for the one fetch and another for the one
 // push, never the worker token (ADR 05).
 //
-// A package that is active already is neither activated nor committed nor
-// pushed again: an answer may be carried out twice, and a daemon may die
+// What is activated is what was accepted (ADR 06): on a branch that
+// moved since, by a revision that was refused or interrupted after its
+// push or by anyone else, the package is another text than the one the
+// reviewer and the person read, and the activation is refused. The one
+// commit a branch may be ahead by is the activation's own: a package
+// that is active already is neither activated nor committed nor pushed
+// again, since an answer may be carried out twice, and a daemon may die
 // between the push and the item's move. The clone is reset to the
 // branch's head at every call, so a commit whose push failed is made
 // again from what the hub holds.
+//
+// Only the spec tool's own refusal, exit code 1, is a refused
+// activation. A program that did not run, ran out of time or was called
+// wrongly says nothing of the package: it is the error, and the caller
+// tries again.
 func (s *Service) activateOnBranch(ctx context.Context, it item.Item, p Plan) (Activation, error) {
 	act := Activation{Package: path.Base(p.PackageDir)}
 	rec, err := s.changes.Get(ctx, it.Number)
@@ -111,12 +130,22 @@ func (s *Service) activateOnBranch(ctx context.Context, it item.Item, p Plan) (A
 	if err != nil {
 		return act, err
 	}
-	clone := s.cloneDir(rec.Fork)
-	err = s.hub.WithFetchToken(ctx, rec.Fork, func(token string) error {
-		return gitclone.Sync(ctx, gitclone.Options{URL: rec.GitURL, Token: token, Dir: clone, Commit: head, Runner: s.runner})
-	})
+	clone, err := s.cloneAt(ctx, rec, head)
 	if err != nil {
-		return act, fmt.Errorf("cannot fetch %s of %s: %w", rec.Branch, rec.Fork, err)
+		return act, fmt.Errorf("%s of %s: %w", rec.Branch, rec.Fork, err)
+	}
+	dir := command.Quote(p.PackageDir)
+	if head != p.Head {
+		activated, err := s.activatedOn(ctx, clone, p, act.Package)
+		if err != nil {
+			return act, fmt.Errorf("item %d: reading what %s holds since %s: %w", it.Number, rec.Branch, p.Head, err)
+		}
+		if !activated {
+			act.Refused = true
+			act.Output = []string{fmt.Sprintf("%s: the branch %s is at %s, and the plan was accepted at %s: what the branch holds now was not reviewed",
+				ActivateArg, rec.Branch, head, p.Head)}
+		}
+		return act, nil
 	}
 	spec, err := afspec.LoadSpec(filepath.Join(clone, filepath.FromSlash(p.PackageDir)))
 	if err != nil {
@@ -131,23 +160,31 @@ func (s *Service) activateOnBranch(ctx context.Context, it item.Item, p Plan) (A
 			return act, fmt.Errorf("item %d: finding the program that activates a package: %w", it.Number, err)
 		}
 	}
-	dir := command.Quote(p.PackageDir)
 	res, err := s.runner.Run(ctx, command.Spec{Dir: clone, Line: command.Quote(exe) + " " + ActivateArg + " " + dir,
 		Timeout: activateTimeout, TailLines: activateTail})
 	if err != nil {
 		return act, fmt.Errorf("item %d: activating the package %s: %w", it.Number, act.Package, err)
 	}
-	if res.TimedOut || res.ExitCode != 0 {
+	switch {
+	case res.TimedOut:
+		return act, fmt.Errorf("item %d: activating the package %s: timed out after %v", it.Number, act.Package, activateTimeout)
+	case res.ExitCode == refusedExit:
 		act.Refused, act.Output = true, res.Tail
 		if len(act.Output) == 0 {
 			act.Output = []string{fmt.Sprintf("%s: exited %d with no output", ActivateArg, res.ExitCode)}
 		}
 		return act, nil
+	case res.ExitCode != 0:
+		last := ""
+		if len(res.Tail) > 0 {
+			last = ": " + res.Tail[len(res.Tail)-1]
+		}
+		return act, fmt.Errorf("item %d: activating the package %s: %s exited %d%s", it.Number, act.Package, ActivateArg, res.ExitCode, last)
 	}
 	// The author and the committer are given in the environment: under the
 	// session helper a command has no other variables, and the clone's
 	// user may have no git identity.
-	commit := "git add -A -- " + dir + " && git commit -q -m " + command.Quote("chore: activate package "+act.Package)
+	commit := "git add -A -- " + dir + " && git commit -q -m " + command.Quote(activationSubject+act.Package)
 	if err := s.git(ctx, clone, commit, "", "GIT_AUTHOR_NAME="+authorName, "GIT_AUTHOR_EMAIL="+authorEmail,
 		"GIT_COMMITTER_NAME="+authorName, "GIT_COMMITTER_EMAIL="+authorEmail); err != nil {
 		return act, fmt.Errorf("item %d: committing the activated package %s: %w", it.Number, act.Package, err)
@@ -159,6 +196,32 @@ func (s *Service) activateOnBranch(ctx context.Context, it item.Item, p Plan) (A
 		return act, fmt.Errorf("cannot push the activated package %s to %s of %s: %w", act.Package, rec.Branch, rec.Fork, err)
 	}
 	return act, nil
+}
+
+// activatedOn reports whether the clone, which is at a head of the item's
+// branch other than the accepted one, holds the accepted package with the
+// activation's own commit and nothing else done to it: one commit since
+// the accepted head touches the package's directory, it lies directly on
+// that head, and it is the activation of the package. Commits that leave
+// the directory alone, as an implementation's are, do not count.
+func (s *Service) activatedOn(ctx context.Context, clone string, p Plan, name string) (bool, error) {
+	spec, err := afspec.LoadSpec(filepath.Join(clone, filepath.FromSlash(p.PackageDir)))
+	if err != nil || spec.Status != statusActive {
+		// A package that does not load there is not the accepted one.
+		return false, nil
+	}
+	accepted := command.Quote(p.Head)
+	line := "c=$(git rev-list " + accepted + "..HEAD -- " + command.Quote(p.PackageDir) + ") && " +
+		`test "$(git rev-parse "$c^")" = ` + accepted + " && " +
+		`test "$(git log -1 --format=%s "$c")" = ` + command.Quote(activationSubject+name)
+	res, err := s.runner.Run(ctx, command.Spec{Dir: clone, Line: line, Timeout: activateTimeout, TailLines: 5})
+	if err != nil {
+		return false, err
+	}
+	if res.TimedOut {
+		return false, fmt.Errorf("git timed out after %v", activateTimeout)
+	}
+	return res.ExitCode == 0, nil
 }
 
 // git runs one git command line in the clone through the runner, with env
@@ -214,20 +277,28 @@ func (s *Service) git(ctx context.Context, clone, line, token string, env ...str
 // awaiting_approval opens a decision that shows the failure and
 // recommends revise. An item that is not in awaiting_approval is moved
 // there.
+//
+// A failure the plan holds already, with no answer since, is the one a
+// daemon recorded before it stopped ahead of the item's move: it is not
+// written to the thread again.
 func (s *Service) activationFailed(ctx context.Context, it item.Item, output []string) error {
 	first := ActivateArg + ": failed"
 	if len(output) > 0 {
 		first = output[0]
 	}
+	failure := Evidence{Label: labelActivationFailed, Text: strings.Join(output, "\n")}
 	_, err := s.update(ctx, it, func(tx *event.Tx, p *Plan) error {
+		if p.Answer == nil && p.Decision == 0 && slices.Contains(p.Evidence, failure) {
+			return nil
+		}
 		kept := p.Evidence[:0:0]
 		for _, e := range p.Evidence {
 			if e.Label != labelActivationFailed {
 				kept = append(kept, e)
 			}
 		}
-		p.Evidence = append(kept, Evidence{Label: labelActivationFailed, Text: strings.Join(output, "\n")})
-		p.Answer, p.Decision = nil, 0
+		p.Evidence = append(kept, failure)
+		p.settleDecision()
 		_, err := s.inbox.AppendTx(tx, it.Thread, inbox.Entry{Kind: "activation_failed", Text: first})
 		return err
 	})

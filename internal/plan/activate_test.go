@@ -68,13 +68,31 @@ func TestStepAwaiting_ActivatesAnApprovedPackageOnTheItemsBranchOnce(t *testing.
 	n := it.Number
 	f.approve(t, n)
 
-	if err := f.await(t, n); err != nil {
-		t.Fatalf("StepAwaiting = %v, want nil", err)
+	// The daemon stops between the push of the activation and the item's
+	// move, and carries the approval out again at its next start.
+	moved := f.stopAt(t, "UPDATE OF state ON items", "NEW.state = 'ready'")
+	if err := f.await(t, n); err == nil {
+		t.Fatal("StepAwaiting = nil while the store refuses the item's move, want the store's error")
 	}
-
+	moved()
 	head := f.hub.Ref(forkOf(n), branchOf(n))
 	if head == accepted || f.forkGit(t, n, "rev-parse", head+"^") != accepted {
 		t.Fatalf("the item's branch is at %s, want one commit on top of the accepted %s", head, accepted)
+	}
+	first := ran()
+	if err := f.await(t, n); err != nil {
+		t.Fatalf("StepAwaiting for the package that is active already = %v, want nil", err)
+	}
+
+	// Active already means that nothing is activated, committed or pushed
+	// again.
+	for _, p := range ran()[len(first):] {
+		if strings.Contains(p.line, " activate-package ") || strings.Contains(p.line, "git commit") || strings.Contains(p.line, "git push") {
+			t.Errorf("the approval carried out again started %q, want nothing activated, committed or pushed", p.line)
+		}
+	}
+	if got := f.hub.Ref(forkOf(n), branchOf(n)); got != head {
+		t.Errorf("the item's branch is at %s after the approval was carried out again, want it left at %s", got, head)
 	}
 	if got := f.forkGit(t, n, "log", "-1", "--format=%s|%an <%ae>|%cn <%ce>", head); got != "chore: activate package 05_greeting|nightshift <nightshift@localhost>|nightshift <nightshift@localhost>" {
 		t.Errorf("the commit's subject, author and committer are %q, want the activation by nightshift", got)
@@ -140,25 +158,119 @@ func TestStepAwaiting_ActivatesAnApprovedPackageOnTheItemsBranchOnce(t *testing.
 		!slices.Equal(pushed.Permissions, []string{"git:write"}) || pushed.Expires != 30 {
 		t.Errorf("the push bore the token %+v, want one minted for it: bound to the fork, git:write alone, 30 days", pushed)
 	}
+}
 
-	// The answer carried out again, for a package that is active already,
-	// activates, commits and pushes nothing.
-	f.walk(t, n, item.StateImplementing, item.StateReviewing, item.StateLanding, item.StateVerifying, item.StateAwaitingApproval)
-	f.approve(t, n)
+func TestStepAwaiting_ActivatesNothingOnABranchThatMovedSinceThePlanWasAccepted(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, activating(t, &command.Runner{}))
+	it, accepted := f.awaiting(t, pkgGreeting)
+	n := it.Number
+	first := f.asked(t, n)
+	// A revision that was not accepted left its push on the branch: what
+	// the branch holds is not what the person reads.
+	moved := f.push(t, n, plannerPackage(t, pkgRevised))
+	f.answer(t, first, "approve", "")
+
 	if err := f.await(t, n); err != nil {
-		t.Fatalf("StepAwaiting for the package that is active already = %v, want nil", err)
+		t.Fatalf("StepAwaiting = %v, want nil", err)
 	}
-	if got := f.hub.Ref(forkOf(n), branchOf(n)); got != head {
-		t.Errorf("the item's branch is at %s after the second approval, want it left at %s", got, head)
+
+	if got := f.get(t, n); got.State != item.StateAwaitingApproval {
+		t.Fatalf("the item is %s, want awaiting_approval: the text approved is not the branch's", got.State)
 	}
-	if got := f.entries(t, n, "plan_approved"); len(got) != 1 {
-		t.Errorf("the thread holds the entries plan_approved %q, want one", got)
+	if got := f.hub.Ref(forkOf(n), branchOf(n)); got != moved {
+		t.Errorf("the item's branch is at %s, want it left at %s", got, moved)
 	}
-	if got := f.get(t, n); got.State != item.StateReady {
-		t.Errorf("the item is %s after the second approval, want ready", got.State)
+	if pushes := f.hub.Pushes(); len(pushes) != 0 {
+		t.Errorf("the hub received the pushes %+v, want none", pushes)
 	}
-	if got := len(f.hub.Pushes()); got != 1 {
-		t.Errorf("the hub received %d pushes, want the one of the activation", got)
+	if spec := f.packageAt(t, n, moved); spec.Status != "draft" {
+		t.Errorf("the package at the branch's head has the status %q, want it left a draft", spec.Status)
+	}
+	if got := f.entries(t, n, "plan_approved"); len(got) != 0 {
+		t.Errorf("the thread holds the entries plan_approved %q, want none", got)
+	}
+	ds := f.open(t, n)
+	if len(ds) != 1 || ds[0].ID == first.ID || ds[0].Recommended != "revise" {
+		t.Fatalf("the item has the open decisions %+v, want a new one that recommends revise", ds)
+	}
+	last := ds[0].Evidence[len(ds[0].Evidence)-1]
+	if last.Label != "activation failed" || !strings.Contains(last.Text, moved) || !strings.Contains(last.Text, accepted) {
+		t.Errorf("the new decision's last evidence is %+v, want activation failed naming the branch's head %s and the accepted %s", last, moved, accepted)
+	}
+	// The plan still shows the accepted text.
+	if p := f.stored(t, n); p.Head != accepted {
+		t.Errorf("the plan's head is %s, want the accepted %s", p.Head, accepted)
+	}
+
+	// Sent back, the plan is reviewed at what the branch holds before
+	// anything of it is approved.
+	f.answer(t, ds[0], "revise", "Review what the branch holds")
+	if err := f.await(t, n); err != nil {
+		t.Fatalf("StepAwaiting after revise = %v, want nil", err)
+	}
+	sessions := len(f.sessions.asked())
+	f.steps(t, n, 1)
+	if asked := f.sessions.asked()[sessions:]; len(asked) != 0 {
+		t.Errorf("the step asked for the sessions %+v, want the branch's package taken without one", asked)
+	}
+	if p := f.stored(t, n); p.Phase != plan.PhaseReview || p.Head != moved || len(p.Pending) != 1 {
+		t.Errorf("the plan is %+v, want it in review at the branch's head %s with the person's comment pending", p, moved)
+	}
+}
+
+func TestStepAwaiting_TriesAgainWhenTheActivationDidNotRun(t *testing.T) {
+	t.Parallel()
+	for _, r := range []struct {
+		name string
+		// program makes the program run in place of the activation.
+		program func(t *testing.T) string
+	}{
+		{name: "a program that is not there", program: func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing") }},
+		{name: "a program that cannot be run", program: func(t *testing.T) string {
+			file := filepath.Join(t.TempDir(), "nightshiftd")
+			if err := os.WriteFile(file, []byte("#!/bin/sh\nexit 0\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return file
+		}},
+		{name: "a program that says it was called wrongly", program: func(t *testing.T) string {
+			file := filepath.Join(t.TempDir(), "nightshiftd")
+			if err := os.WriteFile(file, []byte("#!/bin/sh\necho usage >&2\nexit 2\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return file
+		}},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			program := r.program(t)
+			f := newFixture(t, activating(t, &command.Runner{}), func(c *plan.Config) { c.Executable = program })
+			it, accepted := f.awaiting(t, pkgGreeting)
+			n := it.Number
+			f.approve(t, n)
+
+			err := f.await(t, n)
+
+			if err == nil {
+				t.Fatal("StepAwaiting = nil for an activation that did not run, want an error, so that the approval is carried out again")
+			}
+			if got := f.get(t, n); got.State != item.StateAwaitingApproval {
+				t.Errorf("the item is %s, want awaiting_approval", got.State)
+			}
+			if ds := f.open(t, n); len(ds) != 0 {
+				t.Errorf("the item has the open decisions %+v, want none: the package was not refused", ds)
+			}
+			if p := f.stored(t, n); p.Answer == nil || p.Answer.Option != "approve" || len(p.Evidence) != 0 {
+				t.Errorf("the plan holds the answer %+v and the evidence %+v, want approve kept and no failure recorded", p.Answer, p.Evidence)
+			}
+			if got := f.entries(t, n, "activation_failed"); len(got) != 0 {
+				t.Errorf("the thread holds the entries activation_failed %q, want none", got)
+			}
+			if got := f.hub.Ref(forkOf(n), branchOf(n)); got != accepted {
+				t.Errorf("the item's branch is at %s, want it left at the accepted %s", got, accepted)
+			}
+		})
 	}
 }
 

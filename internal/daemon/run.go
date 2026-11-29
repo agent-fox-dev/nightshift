@@ -125,20 +125,8 @@ type Env struct {
 // error. Once serving, it runs until SIGTERM or SIGINT, reloading its hub
 // tokens on SIGHUP, and rides out an outage of the hub.
 func Run(args []string, env Env) int {
-	// The helper reads its command from its standard input and takes no
-	// flags: sudo starts it with this argument alone.
-	if len(args) > 0 && args[0] == session.HelperArg {
-		stdin := env.Stdin
-		if stdin == nil {
-			stdin = os.Stdin
-		}
-		return session.HelperMain(stdin, env.Stdout, env.Stderr, env.HelperOptions...)
-	}
-	// The activation of a package runs in a clone, as the user the clone
-	// belongs to, started by the daemon through its runner: it reads no
-	// configuration and opens nothing of the daemon's.
-	if len(args) > 0 && args[0] == plan.ActivateArg {
-		return plan.ActivateMain(args[1:], env.Stderr)
+	if code, ran := runMode(args, env); ran {
+		return code
 	}
 	fs := flag.NewFlagSet("nightshiftd", flag.ContinueOnError)
 	fs.SetOutput(env.Stderr)
@@ -226,6 +214,31 @@ func Run(args []string, env Env) int {
 	return 0
 }
 
+// runMode runs the program as what its first argument makes of it in
+// place of the daemon, and reports whether it did, with the exit code.
+// Neither mode takes a flag, reads the configuration or opens anything of
+// the daemon's.
+func runMode(args []string, env Env) (code int, ran bool) {
+	if len(args) == 0 {
+		return 0, false
+	}
+	switch args[0] {
+	case session.HelperArg:
+		// The helper reads its command from its standard input: sudo starts
+		// it with this argument alone.
+		stdin := env.Stdin
+		if stdin == nil {
+			stdin = os.Stdin
+		}
+		return session.HelperMain(stdin, env.Stdout, env.Stderr, env.HelperOptions...), true
+	case plan.ActivateArg:
+		// The activation of a package runs in a clone, as the user the
+		// clone belongs to, started by the daemon through its runner.
+		return plan.ActivateMain(args[1:], env.Stderr), true
+	}
+	return 0, false
+}
+
 // open opens the store, ensures the client token and listens, in that
 // order, then builds the API with the routes of the packages built on the
 // store. Its error is the line Run prints, named after the step that
@@ -300,6 +313,24 @@ func (d *Daemon) open() error {
 	// sessions are ended and its directory is removed.
 	d.sched.RegisterWith(d.items)
 	d.sessions.RegisterWith(d.items)
+	if err := d.wirePlanning(st, log); err != nil {
+		st.Close()
+		return fmt.Errorf("plans: %w", err)
+	}
+	d.sched.Mount(d.api)
+	// A workspace added again after its removal is not paused.
+	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
+	d.workspaces.Decorate(d.sched.DecorateWorkspace)
+	d.sessions.ObserveUsage(d.sched.ObserveUsage)
+	d.workspaces.SetTokensUsed(d.sched.TokensToday)
+	return nil
+}
+
+// wirePlanning builds the services that give an item its fork, its change
+// and its plan, over the item, session and scheduler services, and
+// registers their hooks, the plan route, the plan decision and the steps
+// that plan an item.
+func (d *Daemon) wirePlanning(st *store.Store, log *event.Log) error {
 	// After the session service's hook: an abandoned item's sessions are
 	// ended before its change is abandoned, so that none pushes to a change
 	// the hub has closed.
@@ -318,20 +349,13 @@ func (d *Daemon) open() error {
 	// The plan decision and its handlers are there with or without the
 	// steps: an answer a stopped daemon left is stored at every start.
 	if err := d.plans.RegisterDecision(); err != nil {
-		st.Close()
-		return fmt.Errorf("plans: %w", err)
+		return err
 	}
 	if !d.env.NoPlanSteps {
 		d.sched.RegisterStep(item.StateNew, d.plans.StepNew)
 		d.sched.RegisterStep(item.StatePlanning, d.plans.StepPlanning)
 		d.sched.RegisterStep(item.StateAwaitingApproval, d.plans.StepAwaiting)
 	}
-	d.sched.Mount(d.api)
-	// A workspace added again after its removal is not paused.
-	d.workspaces.OnRemoved(d.sched.WorkspaceRemoved)
-	d.workspaces.Decorate(d.sched.DecorateWorkspace)
-	d.sessions.ObserveUsage(d.sched.ObserveUsage)
-	d.workspaces.SetTokensUsed(d.sched.TokensToday)
 	return nil
 }
 

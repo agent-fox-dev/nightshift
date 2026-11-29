@@ -38,9 +38,15 @@ const (
 // one request.
 const maxEvaluatedPaths = 2000
 
-// ErrNotAwaiting is the error for an item whose plan is not before the
-// person: it is not in awaiting_approval.
-var ErrNotAwaiting = errors.New("not awaiting approval")
+var (
+	// ErrNotAwaiting is the error for an item whose plan is not before the
+	// person: it is not in awaiting_approval.
+	ErrNotAwaiting = errors.New("not awaiting approval")
+	// ErrAnswered is the error for a plan whose decision the person has
+	// answered and whose answer is not carried out yet: the answer is what
+	// happens to the plan.
+	ErrAnswered = errors.New("the plan decision is answered")
+)
 
 // prepare is a function called before an approval or a revision is
 // carried out, under the name its error is reported with.
@@ -72,14 +78,20 @@ func (s *Service) RegisterDecision() error {
 // stores the answer of d with the plan and does nothing else: the step of
 // awaiting_approval carries it out, which the scheduler does not call for
 // a paused item, so that an answer takes effect at the resume. An answer
-// is stored once: a call for a decision that is not the plan's open one,
-// as a second call after the answer was carried out is, stores nothing.
+// is stored once: a call for a decision the plan has settled, as a second
+// call after the answer was carried out is, stores nothing.
+//
+// A plan that records no decision takes the answer of a plan decision
+// newer than every one it settled: a daemon that stopped after it opened
+// the decision and before the plan recorded it left that one, and the
+// scheduler calls no step for an item with an open decision, so nothing
+// else would record it.
 func (s *Service) StoreAnswer(ctx context.Context, d inbox.Decision) error {
 	if d.Answer == nil || d.Item == 0 {
 		return nil
 	}
 	p, err := s.Get(ctx, d.Item)
-	if err != nil || p.Decision != d.ID || p.Answer != nil {
+	if err != nil || !p.takes(d) {
 		return err
 	}
 	it, err := s.items.Get(ctx, d.Item)
@@ -87,12 +99,23 @@ func (s *Service) StoreAnswer(ctx context.Context, d inbox.Decision) error {
 		return err
 	}
 	_, err = s.update(ctx, it, func(_ *event.Tx, p *Plan) error {
-		if p.Decision == d.ID && p.Answer == nil {
+		if p.takes(d) {
+			p.Decision = d.ID
 			p.Answer = &Answer{Decision: d.ID, Option: d.Answer.Option, Comment: d.Answer.Comment}
 		}
 		return nil
 	})
 	return err
+}
+
+// takes reports whether the answer of d is stored with the plan p: p
+// holds no answer, has not settled d, and d is the decision it records or,
+// when it records none, a plan decision.
+func (p Plan) takes(d inbox.Decision) bool {
+	if p.Answer != nil || d.ID <= p.Carried {
+		return false
+	}
+	return p.Decision == d.ID || p.Decision == 0 && d.Kind == DecisionKind
 }
 
 // RegisterPrepare registers fn, under name, to be called with an item's
@@ -148,7 +171,7 @@ func (s *Service) StepAwaiting(ctx context.Context, it item.Item) error {
 		switch {
 		case errors.Is(err, inbox.ErrNotFound) || err == nil && d.State == inbox.StateClosed:
 			p, err = s.update(ctx, it, func(_ *event.Tx, p *Plan) error {
-				p.Decision = 0
+				p.settleDecision()
 				return nil
 			})
 			if err != nil {
@@ -340,7 +363,10 @@ func (s *Service) carryOut(ctx context.Context, it item.Item, p Plan) error {
 		}
 		return s.approve(ctx, it, p)
 	case OptionRevise:
-		return s.Revise(ctx, it.Number, p.Answer.Comment)
+		if err := s.prepare(ctx, it.Number); err != nil {
+			return err
+		}
+		return s.sendBack(ctx, it, p.Answer.Comment, true)
 	case OptionAbandon:
 		// An abandoned item needs nothing restored: no prepare function.
 		if _, err := s.items.Abandon(ctx, it.Number, reasonAbandoned); err != nil {
@@ -398,26 +424,34 @@ func (s *Service) approved(ctx context.Context, it item.Item, text, reason strin
 // settled stores that the answer to the plan decision of it was carried
 // out: the plan holds no answer, no decision and no further evidence, and
 // is re-opened no longer, after change, when not nil, altered it.
-func (s *Service) settled(ctx context.Context, it item.Item, change func(p *Plan)) error {
+func (s *Service) settled(ctx context.Context, it item.Item, change func(p *Plan) error) error {
 	_, err := s.update(ctx, it, func(_ *event.Tx, p *Plan) error {
 		if change != nil {
-			change(p)
+			if err := change(p); err != nil {
+				return err
+			}
 		}
-		p.Answer, p.Decision, p.Evidence, p.Reopened = nil, 0, nil, false
+		p.settleDecision()
+		p.Evidence, p.Reopened = nil, false
 		return nil
 	})
 	return err
 }
 
 // Revise sends the plan of the item n, which is in awaiting_approval, back
-// to its planner with comment: after the prepare functions, the comment
-// is a pending finding of the person, the rounds are counted again from
-// zero, the findings of the reviews before are dropped, the plan's
-// decision, where one is still open, is closed, and the item moves to
-// planning, where its next session is the revision. It is what the answer
-// revise does, and what another part of nightshift calls to the same end.
-// An item in another state is ErrNotAwaiting, a blank comment ErrInvalid,
-// an unknown number the item service's error; each changes nothing.
+// to its planner with comment: after the prepare functions, every open
+// plan decision of the item is closed, the comment is a pending finding
+// of the person, the rounds are counted again from zero, the findings of
+// the reviews before are dropped, and the item moves to planning, where
+// its next session is the revision. It is what another part of nightshift
+// calls to the end the answer revise has.
+//
+// The decision is closed before the plan changes: a daemon that stops in
+// between leaves a plan that asks the person again, not a decision whose
+// answer nothing takes. An item in another state is ErrNotAwaiting, a
+// blank comment ErrInvalid, an unknown number the item service's error,
+// and a plan whose decision the person has answered, the answer not
+// carried out yet, ErrAnswered; each changes nothing.
 func (s *Service) Revise(ctx context.Context, n int64, comment string) error {
 	if strings.TrimSpace(comment) == "" {
 		return &failure{is: ErrInvalid, message: "a plan is sent back with a comment"}
@@ -429,27 +463,69 @@ func (s *Service) Revise(ctx context.Context, n int64, comment string) error {
 	if it.State != item.StateAwaitingApproval {
 		return &failure{is: ErrNotAwaiting, message: fmt.Sprintf("item %d is %s, not awaiting_approval", n, it.State)}
 	}
+	p, err := s.Get(ctx, n)
+	if err != nil {
+		return err
+	}
+	if p.Answer != nil {
+		return answered(n)
+	}
+	if p.Decision != 0 {
+		d, err := s.inbox.Decision(ctx, p.Decision)
+		if err != nil && !errors.Is(err, inbox.ErrNotFound) {
+			return err
+		}
+		if err == nil && d.State == inbox.StateAnswered {
+			return answered(n)
+		}
+	}
 	if err := s.prepare(ctx, n); err != nil {
 		return err
 	}
-	var asked int64
-	err = s.settled(ctx, it, func(p *Plan) {
-		asked = p.Decision
+	open, err := s.inbox.OpenDecisions(ctx, n)
+	if err != nil {
+		return err
+	}
+	for _, d := range open {
+		if d.Kind != DecisionKind {
+			continue
+		}
+		// The plan the decision asks about is the plan no longer.
+		_, err := s.inbox.Close(ctx, d.ID, reasonSentBack)
+		switch {
+		case errors.Is(err, inbox.ErrNotOpen):
+			// The person answered it in between.
+			return answered(n)
+		case err != nil && !errors.Is(err, inbox.ErrNotFound):
+			return err
+		}
+	}
+	return s.sendBack(ctx, it, comment, false)
+}
+
+// answered is ErrAnswered for the item n.
+func answered(n int64) error {
+	return &failure{is: ErrAnswered, message: fmt.Sprintf("item %d: its plan decision is answered, and the answer is not carried out yet", n)}
+}
+
+// sendBack makes comment a pending finding of the person for the plan of
+// it and moves the item to planning for its revision, the rounds counted
+// from zero and what the reviews before found dropped. carrying says
+// that it carries the plan's stored answer out; otherwise a stored answer
+// is ErrAnswered, and nothing changes.
+func (s *Service) sendBack(ctx context.Context, it item.Item, comment string, carrying bool) error {
+	err := s.settled(ctx, it, func(p *Plan) error {
+		if p.Answer != nil && !carrying {
+			return answered(it.Number)
+		}
 		p.PersonFindings++
 		p.Pending = append(p.Pending, Finding{ID: fmt.Sprintf("p%d", p.PersonFindings), Source: SourcePerson, Text: comment})
-		p.Findings, p.Round, p.Phase = nil, 0, PhaseRevise
+		p.Findings, p.History, p.Round, p.Phase = nil, nil, 0, PhaseRevise
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if asked != 0 {
-		// The plan the decision asked about is the plan no longer. An
-		// answered decision stays as it is.
-		_, err := s.inbox.Close(ctx, asked, reasonSentBack)
-		if err != nil && !errors.Is(err, inbox.ErrNotOpen) && !errors.Is(err, inbox.ErrNotFound) {
-			return err
-		}
-	}
-	_, err = s.items.Transition(ctx, n, item.StatePlanning, reasonSentBack)
+	_, err = s.items.Transition(ctx, it.Number, item.StatePlanning, reasonSentBack)
 	return err
 }

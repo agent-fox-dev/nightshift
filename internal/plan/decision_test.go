@@ -168,16 +168,41 @@ func TestStepAwaiting_AsksThePersonOnceWithThePlanAndWhatWasSaidOfIt(t *testing.
 	}
 }
 
+// manyOf is the first n paths the task of pkgManyPaths touches that do
+// not start at the root.
+func manyOf(n int) []string {
+	paths := make([]string, 0, n)
+	for i := range n {
+		paths = append(paths, fmt.Sprintf("p%04d.go", i))
+	}
+	return paths
+}
+
 func TestStepAwaiting_ShowsThePolicyRulesTheTouchedPathsSelect(t *testing.T) {
 	t.Parallel()
 	for _, r := range []struct {
 		name string
 		pkg  string
-		// evaluation is what the hub answers for the paths.
+		// evaluation is what the hub answers for the paths, whatever they
+		// are; without one it answers what rules, the workspace's policy,
+		// selects for them.
 		evaluation []hubtest.Evaluated
+		rules      []hubtest.Rule
 		wantPaths  []string // nil for no request
 		wantPolicy []string
 	}{
+		{name: "the rules of the workspace's policy that select a touched path", pkg: pkgTwoTasks,
+			rules: []hubtest.Rule{
+				{Name: "api", Paths: []string{"api/**"}, Exclude: []string{"**/*_test.go"}, Require: hubtest.Requirement{Approvals: 1}},
+				{Name: "tests", Paths: []string{"**/*_test.go"}, Require: hubtest.Requirement{Block: true}},
+				{Name: "deploy", Paths: []string{"deploy/**"}, Require: hubtest.Requirement{Approvals: 2}},
+			},
+			wantPaths:  []string{"api/greet.go", "api/greet_test.go"},
+			wantPolicy: []string{"likely to need your approval under rule api", "blocked by rule tests"}},
+		{name: "more paths than the hub evaluates at once, one of them from the root", pkg: pkgManyPaths,
+			evaluation: []hubtest.Evaluated{{Rule: "deploy", Approvals: 1}},
+			wantPaths:  manyOf(2000),
+			wantPolicy: []string{"likely to need your approval under rule deploy"}},
 		{name: "a rule that needs an approval, one that blocks and one that asks for nothing", pkg: pkgGreeting,
 			evaluation: []hubtest.Evaluated{{Rule: "deploy", Approvals: 1}, {Rule: "secrets", Block: true}, {Rule: "docs"}},
 			wantPaths:  []string{"greet.go"},
@@ -198,6 +223,7 @@ func TestStepAwaiting_ShowsThePolicyRulesTheTouchedPathsSelect(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			f.hub.SetEvaluation("demo", r.evaluation...)
+			f.hub.SetPolicy("demo", hubtest.Policy{Rules: r.rules})
 			it, _ := f.awaiting(t, r.pkg)
 
 			d := f.asked(t, it.Number)
@@ -379,10 +405,18 @@ func TestStepAwaiting_KeepsAnAnswerUntilItCanBeCarriedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for i := range 2 {
-		if err := f.svc.StoreAnswer(ctx, answered); err != nil {
-			t.Errorf("the handler of approve, call %d = %v, want nil", i+1, err)
-		}
+	// The inbox calls the handler of approve, loses the mark of that call,
+	// as a daemon that stops right after it does, and calls it again.
+	marked := f.stopAt(t, "UPDATE OF carried_out ON decisions", "NEW.carried_out = 1")
+	if err := f.inbox.Dispatch(ctx); err == nil {
+		t.Fatal("Dispatch = nil while the store refuses the mark of the handler's call, want the store's error")
+	}
+	marked()
+	if pending, err := f.inbox.Pending(ctx); err != nil || pending != 1 {
+		t.Fatalf("the inbox has %d answers to carry out (%v), want the one whose mark was lost", pending, err)
+	}
+	if err := f.inbox.Dispatch(ctx); err != nil {
+		t.Fatalf("the second Dispatch = %v, want nil", err)
 	}
 
 	// unchanged fails the test unless the answer is stored and nothing of
@@ -407,6 +441,9 @@ func TestStepAwaiting_KeepsAnAnswerUntilItCanBeCarriedOut(t *testing.T) {
 		}
 	}
 	unchanged("after the handler ran twice")
+	if got := len(f.plans(t, it.Number)); got != 1 {
+		t.Errorf("the item has %d plan decisions, want the answered one alone", got)
+	}
 
 	var calls []string
 	failing := errors.New("fork expired")
@@ -446,9 +483,16 @@ func TestStepAwaiting_KeepsAnAnswerUntilItCanBeCarriedOut(t *testing.T) {
 	if n := f.activation.count(); n != 1 {
 		t.Errorf("the package was activated %d times, want once", n)
 	}
-	// A handler called once more for the answer carried out stores nothing.
-	if err := f.svc.StoreAnswer(ctx, answered); err != nil {
-		t.Errorf("the handler after the answer was carried out = %v, want nil", err)
+	// A handler called once more for the answer carried out, by an inbox
+	// that lost its mark, stores nothing.
+	if _, err := f.store.DB().Exec(`UPDATE decisions SET carried_out = 0 WHERE id = ?`, answered.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.inbox.Dispatch(ctx); err != nil {
+		t.Errorf("Dispatch after the answer was carried out = %v, want nil", err)
+	}
+	if pending, err := f.inbox.Pending(ctx); err != nil || pending != 0 {
+		t.Errorf("the inbox has %d answers to carry out (%v), want none: the handler returned nil", pending, err)
 	}
 	if p := f.stored(t, it.Number); p.Answer != nil {
 		t.Errorf("the plan holds the answer %+v again, want an answer carried out to stay so", p.Answer)
@@ -471,5 +515,171 @@ func TestStepAwaiting_AsksAgainWhenItsDecisionWasClosedWithoutAnAnswer(t *testin
 	}
 	if p := f.stored(t, it.Number); p.Decision != second.ID || p.Answer != nil {
 		t.Errorf("the plan holds the decision %d and the answer %+v, want the new decision %d and no answer", p.Decision, p.Answer, second.ID)
+	}
+}
+
+func TestStepAwaiting_CarriesOutTheAnswerOfADecisionThePlanDidNotRecord(t *testing.T) {
+	t.Parallel()
+	a := newFixture(t)
+	it, _ := a.awaiting(t, pkgGreeting)
+	n := it.Number
+	// The daemon stops after the decision was opened and before the plan
+	// recorded it.
+	recorded := a.stopAt(t, "UPDATE OF decision ON plans", "NEW.decision <> 0")
+	if err := a.await(t, n); err == nil {
+		t.Fatal("StepAwaiting = nil while the store refuses the plan's record of its decision, want the store's error")
+	}
+	recorded()
+	if p := a.stored(t, n); p.Decision != 0 {
+		t.Fatalf("the plan records the decision %d, want none: the daemon stopped before", p.Decision)
+	}
+	f := a.restarted(t)
+	open := f.open(t, n)
+	if len(open) != 1 || open[0].Kind != plan.DecisionKind {
+		t.Fatalf("the item has the open decisions %+v after the stop, want the plan decision that was opened", open)
+	}
+
+	// The scheduler calls no step for an item with an open decision: the
+	// next thing that happens is the person's answer.
+	f.answer(t, open[0], "approve", "")
+	if err := f.await(t, n); err != nil {
+		t.Fatalf("StepAwaiting after the answer = %v, want nil", err)
+	}
+
+	if got := f.get(t, n); got.State != item.StateReady || got.WaitingOn != nil {
+		t.Errorf("the item is %s and waits on %+v, want ready: the approval is carried out", got.State, got.WaitingOn)
+	}
+	if ds := f.plans(t, n); len(ds) != 1 || ds[0].State != inbox.StateAnswered {
+		t.Errorf("the item has the plan decisions %+v, want the answered one and no second", ds)
+	}
+	if got := f.activation.count(); got != 1 {
+		t.Errorf("the package was activated %d times, want once", got)
+	}
+	if pending, err := f.inbox.Pending(context.Background()); err != nil || pending != 0 {
+		t.Errorf("the inbox has %d answers to carry out (%v), want none", pending, err)
+	}
+}
+
+func TestRevise_LeavesNoOpenDecisionWhoseAnswerNothingTakes(t *testing.T) {
+	t.Parallel()
+	for _, r := range []struct {
+		name string
+		// stop is where the daemon stops, as the trigger's event and
+		// condition, empty for a run without a stop.
+		on, when string
+		// unrecorded is whether the plan does not record its open
+		// decision, as after a stop right after the decision was opened.
+		unrecorded bool
+		// wantErr is whether Revise fails, which leaves the decision open
+		// and its answer to be carried out.
+		wantErr bool
+	}{
+		{name: "the daemon stops when it closes the decision", on: "UPDATE OF state ON decisions", when: "NEW.state = 'closed'", wantErr: true},
+		{name: "a decision the plan did not record", unrecorded: true},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			ctx := context.Background()
+			it, _ := f.awaiting(t, pkgGreeting)
+			n := it.Number
+			if r.unrecorded {
+				recorded := f.stopAt(t, "UPDATE OF decision ON plans", "NEW.decision <> 0")
+				if err := f.await(t, n); err == nil {
+					t.Fatal("StepAwaiting = nil while the store refuses the plan's record of its decision, want the store's error")
+				}
+				recorded()
+			} else {
+				f.asked(t, n)
+			}
+			d := f.open(t, n)[0]
+			resume := func() {}
+			if r.on != "" {
+				resume = f.stopAt(t, r.on, r.when)
+			}
+
+			err := f.svc.Revise(ctx, n, "Use the existing router")
+			resume()
+
+			if (err != nil) != r.wantErr {
+				t.Fatalf("Revise = %v, want an error: %t", err, r.wantErr)
+			}
+			if !r.wantErr {
+				if got, err := f.inbox.Decision(ctx, d.ID); err != nil || got.State != inbox.StateClosed {
+					t.Errorf("the decision is %+v, %v; want it closed: the plan it asked about is revised", got, err)
+				}
+				if got := f.get(t, n); got.State != item.StatePlanning || got.WaitingOn != nil {
+					t.Errorf("the item is %s and waits on %+v, want planning with no decision open", got.State, got.WaitingOn)
+				}
+				return
+			}
+			// The decision is still open, and the plan still asks with it:
+			// the person's answer to it is carried out.
+			if p := f.stored(t, n); p.Phase != plan.PhaseEnded || p.Decision != d.ID || len(p.Pending) != 0 {
+				t.Fatalf("the plan is %+v after the refused Revise, want it as it was, asking with the decision %d", p, d.ID)
+			}
+			f.answer(t, d, "approve", "")
+			if err := f.await(t, n); err != nil {
+				t.Fatalf("StepAwaiting after the answer = %v, want nil", err)
+			}
+			if got := f.get(t, n); got.State != item.StateReady {
+				t.Errorf("the item is %s after the approval of the decision left open, want ready", got.State)
+			}
+		})
+	}
+}
+
+func TestRevise_RefusesAPlanWhoseAnswerIsNotCarriedOutYet(t *testing.T) {
+	t.Parallel()
+	for _, r := range []struct {
+		name string
+		// dispatched is whether the inbox called the handler, which stores
+		// the answer with the plan.
+		dispatched bool
+	}{
+		{name: "an answer stored with the plan", dispatched: true},
+		{name: "an answer the inbox has not carried to the plan yet"},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			ctx := context.Background()
+			it, _ := f.awaiting(t, pkgGreeting)
+			n := it.Number
+			d := f.asked(t, n)
+			if _, err := f.inbox.Answer(ctx, d.ID, inbox.Answer{Option: "approve"}); err != nil {
+				t.Fatal(err)
+			}
+			if r.dispatched {
+				if err := f.inbox.Dispatch(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := f.stored(t, n)
+			prepared := 0
+			f.svc.RegisterPrepare("restore", func(context.Context, int64) error {
+				prepared++
+				return nil
+			})
+
+			err := f.svc.Revise(ctx, n, "Use the existing router")
+
+			if !errors.Is(err, plan.ErrAnswered) {
+				t.Fatalf("Revise = %v, want ErrAnswered", err)
+			}
+			if got := f.stored(t, n); !reflect.DeepEqual(got, before) || prepared != 0 {
+				t.Errorf("the plan is\n%+v and %d prepare functions ran, want it as before and none:\n%+v", got, prepared, before)
+			}
+			// The answer is what happens to the plan.
+			if err := f.inbox.Dispatch(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.await(t, n); err != nil {
+				t.Fatalf("StepAwaiting = %v, want nil", err)
+			}
+			if got := f.get(t, n); got.State != item.StateReady {
+				t.Errorf("the item is %s, want ready: the approval is carried out", got.State)
+			}
+		})
 	}
 }

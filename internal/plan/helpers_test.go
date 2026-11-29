@@ -158,13 +158,72 @@ func (b *branchTree) count() int {
 	return b.reads
 }
 
+// forkTrees stands in for the read of an item's fork: it yields a
+// directory that holds what the test pushed to the fork up to a commit,
+// without a clone or a fetch, and counts the reads.
+type forkTrees struct {
+	mu sync.Mutex
+	// files is what each fork holds by now, by slash-separated path, and
+	// dirs the directory of each commit pushed.
+	files map[string]map[string]string
+	dirs  map[string]string
+	reads int
+}
+
+// pushed notes that commit of fork added files to what the fork held.
+func (ft *forkTrees) pushed(t *testing.T, fork, commit string, files map[string]string) {
+	t.Helper()
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	if ft.files == nil {
+		ft.files, ft.dirs = map[string]map[string]string{}, map[string]string{}
+	}
+	if ft.files[fork] == nil {
+		ft.files[fork] = map[string]string{}
+	}
+	maps.Copy(ft.files[fork], files)
+	dir := t.TempDir()
+	for name, content := range ft.files[fork] {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ft.dirs[commit] = dir
+}
+
+func (ft *forkTrees) read(_ context.Context, rec change.Record, commit string) (string, error) {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	ft.reads++
+	dir, ok := ft.dirs[commit]
+	if !ok {
+		return "", fmt.Errorf("the test pushed no commit %s to %s", commit, rec.Fork)
+	}
+	return dir, nil
+}
+
+// count is how many times a fork was read.
+func (ft *forkTrees) count() int {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	return ft.reads
+}
+
+// fromTheFork makes the fixture's service read an item's fork as the
+// daemon's does: fetched from the hub into its own clone of the fork.
+func fromTheFork(c *plan.Config) { c.Fork = nil }
+
 // fixture is a plan service over a copy of the store template, with a
 // real item service, inbox and change service, against a fake hub that
 // holds the workspace demo; the workspaces demo and other are registered.
-// Its sessions are the fake's, and the default branch's tree is the
-// directory the test sets with setSpecs, without any, unless an option
-// makes the service read the hub. The item, inbox and plan routes are
-// mounted on srv.
+// Its sessions are the fake's, the default branch's tree is the directory
+// the test sets with setSpecs, without any, and an item's fork is read
+// from what the test pushed to it, unless an option makes the service
+// read the hub. The item, inbox and plan routes are mounted on srv.
 type fixture struct {
 	hub      *hubtest.Hub
 	repo     *hubtest.Repository
@@ -176,6 +235,7 @@ type fixture struct {
 	changes  *change.Service
 	sessions *fakeSessions
 	tree     *branchTree
+	forks    *forkTrees
 	svc      *plan.Service
 	srv      *api.Server
 	// store is the store the services keep their state in, a file at
@@ -224,7 +284,7 @@ func activating(t *testing.T, runner *command.Runner) func(*plan.Config) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return func(c *plan.Config) { c.Activate, c.Executable, c.Runner = nil, exe, runner }
+	return func(c *plan.Config) { c.Activate, c.Fork, c.Executable, c.Runner = nil, nil, exe, runner }
 }
 
 // started is one process a recording runner started: its arguments joined
@@ -269,7 +329,7 @@ func newFixture(t *testing.T, opts ...func(*plan.Config)) *fixture {
 	t.Helper()
 	h := hubtest.New(t)
 	worker, approver := h.GoodTokens()
-	f := &fixture{hub: h, worker: worker, approver: approver, sessions: &fakeSessions{}, tree: &branchTree{dir: t.TempDir()},
+	f := &fixture{hub: h, worker: worker, approver: approver, sessions: &fakeSessions{}, tree: &branchTree{dir: t.TempDir()}, forks: &forkTrees{},
 		activation: &stubActivation{}, path: storetest.Path(t), clones: filepath.Join(t.TempDir(), "clones"), opts: opts}
 	f.repo = h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
 	f.start(t)
@@ -298,7 +358,7 @@ func (f *fixture) start(t *testing.T) {
 	f.changes = change.New(st, log, f.client, f.items, f.inbox)
 	f.changes.RegisterWith(f.items)
 	cfg := plan.Config{Store: st, Log: log, Items: f.items, Inbox: f.inbox, Changes: f.changes, Hub: f.client,
-		Sessions: f.sessions, Runner: &command.Runner{}, ClonesDir: f.clones, Tree: f.tree.read,
+		Sessions: f.sessions, Runner: &command.Runner{}, ClonesDir: f.clones, Tree: f.tree.read, Fork: f.forks.read,
 		Activate: f.activation.run}
 	for _, opt := range f.opts {
 		opt(&cfg)
@@ -326,7 +386,7 @@ func (f *fixture) restarted(t *testing.T) *fixture {
 		t.Fatalf("closing the store: %v", err)
 	}
 	g := &fixture{hub: f.hub, repo: f.repo, worker: f.worker, approver: f.approver,
-		sessions: &fakeSessions{otherwise: f.sessions.otherwise}, tree: f.tree, activation: f.activation,
+		sessions: &fakeSessions{otherwise: f.sessions.otherwise}, tree: f.tree, forks: f.forks, activation: f.activation,
 		path: f.path, clones: f.clones, opts: f.opts}
 	g.start(t)
 	return g
@@ -337,11 +397,7 @@ func (f *fixture) restarted(t *testing.T) *fixture {
 // request sent all the same would be logged.
 func (f *fixture) loseHub(t *testing.T) {
 	t.Helper()
-	f.hub.Stop()
-	if err := f.client.Ready(context.Background()); err == nil {
-		t.Fatal("Ready of a stopped hub returned nil")
-	}
-	f.hub.Start(t)
+	f.hub.Lose(t, f.client.Ready)
 	if f.client.Available(hub.Worker) {
 		t.Fatal("the hub is available to the worker token after a request without an answer")
 	}
@@ -520,13 +576,16 @@ type answer struct {
 }
 
 // post sends a POST for path with body, bearing the client token.
-func (f *fixture) post(path, body string) answer {
+func (f *fixture) post(t *testing.T, path, body string) answer {
+	t.Helper()
 	req := httptest.NewRequest("POST", path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+clientToken)
 	rec := httptest.NewRecorder()
 	f.srv.ServeHTTP(rec, req)
 	var m map[string]any
-	json.Unmarshal(rec.Body.Bytes(), &m)
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatalf("POST %s answered %d with a body that is no JSON object: %v: %s", path, rec.Code, err, rec.Body.String())
+	}
 	return answer{status: rec.Code, body: m, raw: rec.Body.String()}
 }
 
@@ -638,7 +697,20 @@ const (
 	pkgNoTouches = "no touches"
 	// pkgRooted is 05_greeting whose task touches /abs and a.go twice.
 	pkgRooted = "rooted"
+	// pkgManyPaths is 05_greeting whose task touches /abs and then
+	// manyPaths paths, p0000.go and so on.
+	pkgManyPaths = "many paths"
+	// pkgLongPrefix is the valid draft package .specs/007_greeting.
+	pkgLongPrefix = "long prefix"
+	// pkgTen and pkgHundred are the valid draft packages .specs/10_greeting
+	// and .specs/100_greeting.
+	pkgTen     = "ten"
+	pkgHundred = "hundred"
 )
+
+// manyPaths is how many paths, beside one from the root, the task of
+// pkgManyPaths touches: more than the hub evaluates in one request.
+const manyPaths = 2003
 
 var plannerPackages = sync.OnceValues(func() (map[string]map[string]string, error) {
 	build := func(id, name string, alter ...func(*afspec.Spec)) (map[string]string, error) {
@@ -709,6 +781,21 @@ var plannerPackages = sync.OnceValues(func() (map[string]map[string]string, erro
 	if err != nil {
 		return nil, err
 	}
+	out[pkgManyPaths], err = build("05", "greeting", func(s *afspec.Spec) {
+		touches := []string{"/abs"}
+		for i := range manyPaths {
+			touches = append(touches, fmt.Sprintf("p%04d.go", i))
+		}
+		s.Tasks.Tasks[0].Touches = touches
+	})
+	if err != nil {
+		return nil, err
+	}
+	for name, id := range map[string]string{pkgLongPrefix: "007", pkgTen: "10", pkgHundred: "100"} {
+		if out[name], err = build(id, "greeting"); err != nil {
+			return nil, err
+		}
+	}
 	const requirements = ".specs/05_greeting/requirements.json"
 	cut := maps.Clone(out[pkgGreeting])
 	cut[requirements] = cut[requirements][:len(cut[requirements])/2]
@@ -778,7 +865,9 @@ func (f *fixture) push(t *testing.T, n int64, files map[string]string) string {
 	if !ok {
 		t.Fatalf("the hub holds no fork %s to push to", forkOf(n))
 	}
-	return f.hub.Repository(fork.OrgSlug, fork.Slug).AddCommitTo(t, fmt.Sprintf("item-%d", n), files, "Plan the item")
+	head := f.hub.Repository(fork.OrgSlug, fork.Slug).AddCommitTo(t, fmt.Sprintf("item-%d", n), files, "Plan the item")
+	f.forks.pushed(t, fork.Slug, head, files)
+	return head
 }
 
 // thenPlanner scripts the next session as a planner of item n with the
@@ -1101,14 +1190,31 @@ func (f *fixture) toRest(t *testing.T, n int64) item.Item {
 // toVerifying are the moves that take a ready item to verifying.
 var toVerifying = []string{item.StateImplementing, item.StateReviewing, item.StateLanding, item.StateVerifying}
 
-// sent is the requests the hub saw with method for a path that ends in
-// suffix.
-func (f *fixture) sent(method, suffix string) []hubtest.Request {
-	var out []hubtest.Request
-	for _, r := range f.hub.Requests() {
-		if r.Method == method && strings.HasSuffix(r.Path, suffix) {
-			out = append(out, r)
+// all is every entry of the thread of item n, whatever its kind.
+func (f *fixture) all(t *testing.T, n int64) []inbox.Entry {
+	t.Helper()
+	entries, err := f.inbox.Entries(context.Background(), f.get(t, n).Thread)
+	if err != nil {
+		t.Fatalf("the entries of item %d's thread: %v", n, err)
+	}
+	return entries
+}
+
+// stopAt makes the store refuse the statement a trigger of the test's
+// names, as a daemon that stops right before it leaves the statement
+// undone: on is the trigger's event and table, such as "UPDATE OF state
+// ON items", and when its condition. The statement is refused until the
+// function returned is called.
+func (f *fixture) stopAt(t *testing.T, on, when string) (resume func()) {
+	t.Helper()
+	if _, err := f.store.DB().Exec(`CREATE TRIGGER stopped BEFORE ` + on + ` WHEN ` + when + `
+		BEGIN SELECT RAISE(ABORT, 'the daemon stopped here'); END`); err != nil {
+		t.Fatalf("making the store stop at %s: %v", on, err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := f.store.DB().Exec(`DROP TRIGGER stopped`); err != nil {
+			t.Fatalf("letting the store go on: %v", err)
 		}
 	}
-	return out
 }

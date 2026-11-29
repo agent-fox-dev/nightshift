@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -366,6 +367,222 @@ func TestAddFinding_TakesAFindingForAPlanThatIsDueAtWorkOrBeforeThePerson(t *tes
 			if asked := f.sessions.asked(); len(asked) != 0 {
 				t.Errorf("AddFinding asked for the sessions %+v, want none", asked)
 			}
+		})
+	}
+}
+
+func TestStepPlanning_ShowsALaterReviewEveryEarlierFindingWithItsReply(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	it, _ := f.reviewing(t, item.KindChangeRequest)
+	n := it.Number
+	if err := f.svc.AddFinding(ctx, n, "Keep the old log line"); err != nil {
+		t.Fatalf("AddFinding = %v, want nil", err)
+	}
+	f.thenReview(session.VerdictObject, session.Finding{Text: "the contract is missing"}, session.Finding{Text: "the path has one step"})
+	f.thenRevision(t, n, nil, reply("r1.1", "changed", "added the contract"), reply("p1", "unchanged", "the line stays"))
+	f.thenReview(session.VerdictObject, session.Finding{Text: "the task names no file"})
+	f.thenRevision(t, n, nil, reply("r2.1", "changed", "named the file"))
+	// The third review stops before its verdict.
+	f.sessions.thenResult(session.RunResult{Outcome: session.Interrupted})
+
+	f.steps(t, n, 5)
+
+	reviews := by(f.sessions.asked(), session.RoleReviewer)
+	if len(reviews) != 3 {
+		t.Fatalf("the steps asked for %d reviews, want three", len(reviews))
+	}
+	// holds fails the test unless prompt holds each finding of ids as one
+	// entry with its text and its reply, and none of absent.
+	holds := func(which, prompt string, entries, absent []string) {
+		t.Helper()
+		for _, entry := range entries {
+			if !strings.Contains(prompt, entry) {
+				t.Errorf("the %s review's prompt does not hold %q:\n%s", which, entry, prompt)
+			}
+		}
+		for _, id := range absent {
+			if strings.Contains(prompt, id) {
+				t.Errorf("the %s review's prompt holds %q, want no finding made after it:\n%s", which, id, prompt)
+			}
+		}
+	}
+	first := []string{
+		"- r1.1: the contract is missing\n  Reply: added the contract\n",
+		"- r1.2: the path has one step\n  Reply: no reply\n",
+		"- p1: Keep the old log line\n  Reply: the line stays\n",
+	}
+	holds("second", reviews[1].Prompt, first, []string{"r2.1"})
+	holds("third", reviews[2].Prompt, append(first, "- r2.1: the task names no file\n  Reply: named the file\n"), []string{"r3.1"})
+
+	// The plan shows the last review's findings alone, and stores the reply
+	// to the person's finding with it.
+	p := f.stored(t, n)
+	wantLast := []plan.Finding{{ID: "r2.1", Source: plan.SourceReview, Text: "the task names no file", Action: "changed", Reply: "named the file"}}
+	if !reflect.DeepEqual(p.Findings, wantLast) {
+		t.Errorf("the plan's findings are\n%+v, want the last review's:\n%+v", p.Findings, wantLast)
+	}
+	wantPerson := plan.Finding{ID: "p1", Source: plan.SourcePerson, Text: "Keep the old log line", Action: "unchanged", Reply: "the line stays"}
+	if !slices.Contains(p.History, wantPerson) {
+		t.Errorf("the plan's history is\n%+v, want it to hold the person's finding with its reply:\n%+v", p.History, wantPerson)
+	}
+}
+
+func TestStepPlanning_ShowsAReviewThePersonsFindingAfterThePlanWasSentBack(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	it, _ := f.reviewing(t, item.KindChangeRequest)
+	n := it.Number
+	f.thenReview(session.VerdictObject, session.Finding{Text: "the contract is missing"})
+	f.thenRevision(t, n, nil, reply("r1.1", "changed", "added the contract"))
+	f.thenReview(session.VerdictAgree)
+	f.toTheEnd(t, n)
+	f.steps(t, n, 1)
+	f.answer(t, f.asked(t, n), "revise", "Use the existing router")
+	if err := f.await(t, n); err != nil {
+		t.Fatalf("StepAwaiting = %v, want nil", err)
+	}
+	if p := f.stored(t, n); len(p.History) != 0 {
+		t.Fatalf("the plan's history is %+v once the rounds are counted from zero, want none", p.History)
+	}
+	f.thenRevision(t, n, nil, reply("p1", "changed", "used it"))
+	f.sessions.thenResult(session.RunResult{Outcome: session.Interrupted})
+
+	f.steps(t, n, 2)
+
+	asked := f.sessions.asked()
+	review := asked[len(asked)-1]
+	if review.Role != session.RoleReviewer {
+		t.Fatalf("the last session asked for is a %s's, want the review of the revision", review.Role)
+	}
+	if want := "- p1: Use the existing router\n  Reply: used it\n"; !strings.Contains(review.Prompt, want) {
+		t.Errorf("the review's prompt does not hold %q:\n%s", want, review.Prompt)
+	}
+	// What was found before the plan was sent back is the person's to
+	// have weighed: the rounds, and their findings, start again.
+	if strings.Contains(review.Prompt, "r1.1") {
+		t.Errorf("the review's prompt holds r1.1, a finding from before the rounds were counted from zero:\n%s", review.Prompt)
+	}
+}
+
+func TestStepPlanning_ReviewsAgainAfterAReviewWithoutAVerdictItCanActOn(t *testing.T) {
+	t.Parallel()
+	for _, r := range []struct {
+		name    string
+		verdict *session.Verdict
+		// stored makes the plan one an earlier daemon stored in revise with
+		// nothing to answer, in place of the review.
+		stored bool
+	}{
+		{name: "no verdict"},
+		{name: "a verdict that is neither", verdict: &session.Verdict{Verdict: "maybe"}},
+		{name: "an objection without a finding", verdict: &session.Verdict{Verdict: session.VerdictObject}},
+		{name: "a plan stored in revise with no finding", stored: true},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			it, _ := f.reviewing(t, item.KindChangeRequest)
+			n := it.Number
+			before := f.stored(t, n)
+			if r.stored {
+				if _, err := f.store.DB().Exec(`UPDATE plans SET phase = 'revise' WHERE item = ?`, n); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f.sessions.thenResult(session.RunResult{ID: "s-review", Outcome: session.Completed, Verdict: r.verdict})
+			}
+
+			if err := f.step(t, n); err != nil {
+				t.Fatalf("StepPlanning = %v, want nil", err)
+			}
+
+			if got := f.stored(t, n); !reflect.DeepEqual(got, before) {
+				t.Errorf("the plan is\n%+v, want it in review as before, no round counted:\n%+v", got, before)
+			}
+			if !r.stored {
+				if got := f.entries(t, n, "plan_review_unusable"); len(got) != 1 {
+					t.Errorf("the thread's plan_review_unusable entries are %q, want one that says what the reviewer left", got)
+				}
+			}
+			if got := f.entries(t, n, "plan_review"); len(got) != 0 {
+				t.Errorf("the thread's plan_review entries are %q, want none", got)
+			}
+			// The next call has the package reviewed again, and goes on.
+			f.thenReview(session.VerdictAgree)
+			if err := f.step(t, n); err != nil {
+				t.Fatalf("the next StepPlanning = %v, want nil", err)
+			}
+			asked := f.sessions.asked()
+			if last := asked[len(asked)-1]; last.Role != session.RoleReviewer {
+				t.Errorf("the next session asked for is a %s's, want a reviewer's", last.Role)
+			}
+			if p := f.stored(t, n); p.Phase != plan.PhaseEnded || p.Round != 1 {
+				t.Errorf("the plan is %+v, want it ended after its first counted round", p)
+			}
+		})
+	}
+}
+
+func TestStepPlanning_TakesARevisionTheBranchHoldsWithoutASecondPlanner(t *testing.T) {
+	t.Parallel()
+	for _, r := range []struct {
+		name string
+		// pushed is the package the branch holds beyond the accepted head.
+		pushed string
+		// wantTaken is whether it is taken as the revision's result;
+		// otherwise the planner is asked for.
+		wantTaken bool
+	}{
+		{name: "a revised draft that was not stored", pushed: pkgRevised, wantTaken: true},
+		{name: "a package that is not accepted", pushed: pkgUnknownCriterion},
+		{name: "the accepted package again", pushed: pkgGreeting},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			f, it, accepted := objected(t)
+			n := it.Number
+			// A revision pushed and the daemon stopped before it stored the
+			// result: the branch is ahead of the accepted head.
+			files := plannerPackage(t, r.pushed)
+			files = maps.Clone(files)
+			files["notes.md"] = "a note\n"
+			head := f.push(t, n, files)
+			sessions := len(f.sessions.asked())
+			f.sessions.thenResult(session.RunResult{Outcome: session.Interrupted})
+
+			if err := f.step(t, n); err != nil {
+				t.Fatalf("StepPlanning = %v, want nil", err)
+			}
+
+			asked := f.sessions.asked()[sessions:]
+			p := f.stored(t, n)
+			if !r.wantTaken {
+				if len(asked) != 1 || asked[0].Role != session.RolePlanner || p.Phase != plan.PhaseRevise || p.Head != accepted {
+					t.Errorf("the step asked for %d sessions and the plan is %+v, want the planner's revision asked for and the plan as it was", len(asked), p)
+				}
+				return
+			}
+			if len(asked) != 0 {
+				t.Fatalf("the step asked for the sessions %+v, want none: the revision is on the branch", asked)
+			}
+			if p.Phase != plan.PhaseReview || p.Head != head || p.Round != 1 {
+				t.Errorf("the plan is %+v, want it in review at the branch's head %s, still in round 1", p, head)
+			}
+			want := []plan.Finding{
+				{ID: "r1.1", Source: plan.SourceReview, Text: "a", Criterion: "REQ-1.2", Reply: "no reply"},
+				{ID: "r1.2", Source: plan.SourceReview, Text: "b", File: "prd.md", Line: 3, Reply: "no reply"},
+			}
+			if !reflect.DeepEqual(p.Findings, want) {
+				t.Errorf("the plan's findings are\n%+v, want each without a reply:\n%+v", p.Findings, want)
+			}
+			// Whether that revision was given the person's finding is not
+			// known: the next one is.
+			if wantPending := []plan.Finding{{ID: "p1", Source: plan.SourcePerson, Text: "Keep the old log line"}}; !reflect.DeepEqual(p.Pending, wantPending) {
+				t.Errorf("the plan's pending findings are %+v, want the person's kept: %+v", p.Pending, wantPending)
+			}
+			f.wantKept(t, n, head, files)
 		})
 	}
 }

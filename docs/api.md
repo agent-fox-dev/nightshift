@@ -642,12 +642,13 @@ again. Its evidence, in this order:
 | `reviewer's verdict` | `text`: `agree` or `object` |
 | `open finding` | for a plan the reviewer objected to the end, one entry for each finding of its last review: the finding, a line break and `planner's reply: <the reply>` (`no reply` without one) |
 | `split off` | one entry for each part the planner left out of the package: `item <M>: <its title>` |
-| `activation failed` | after an activation the spec tool refused: the last 50 lines of its output |
+| `activation failed` | after an activation the spec tool refused: the last 50 lines of its output; after one refused because the item's branch moved since the plan was accepted: one line that names the branch's commit and the accepted one |
 
 An answer is stored and carried out when the item's step is next called, so
 an answer to the decision of a paused item takes effect at the resume.
-`approve` activates the package on the item's branch of its fork and moves
-the item to `ready`; `revise` moves it back to `planning` with the comment
+`approve` activates the package on the item's branch of its fork, when the
+branch is still at the commit the plan was accepted at, and moves the item
+to `ready`; `revise` moves it back to `planning` with the comment
 as a finding the planner must follow; `abandon` abandons the item, which
 abandons its change on the hub.
 
