@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -121,22 +122,48 @@ func (c *changes) noChange(n int64) {
 }
 
 // versions answers package 06's current version with number, or err,
-// and counts its calls.
+// and counts its calls. Once hang is set, a read signals entered and
+// answers only when its context or release ends, as a hub that does not
+// answer does.
 type versions struct {
-	mu     sync.Mutex
-	number int
-	err    error
-	calls  int
+	mu      sync.Mutex
+	number  int
+	err     error
+	calls   int
+	hang    bool
+	entered chan struct{}
+	release chan struct{}
 }
 
-func (v *versions) Version(_ context.Context, n int64) (impl.Version, error) {
+func (v *versions) Version(ctx context.Context, n int64) (impl.Version, error) {
 	v.mu.Lock()
-	defer v.mu.Unlock()
 	v.calls++
+	if v.hang {
+		entered, release := v.entered, v.release
+		v.mu.Unlock()
+		entered <- struct{}{}
+		select {
+		case <-ctx.Done():
+			return impl.Version{}, ctx.Err()
+		case <-release:
+			return impl.Version{}, errors.New("released by the test")
+		}
+	}
+	defer v.mu.Unlock()
 	if v.err != nil {
 		return impl.Version{}, v.err
 	}
 	return impl.Version{Workspace: "demo", Change: 4, Number: v.number}, nil
+}
+
+// hangs makes every later read hang, and the test's end release them.
+func (v *versions) hangs(t *testing.T) (entered <-chan struct{}) {
+	t.Helper()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.hang, v.entered, v.release = true, make(chan struct{}, 8), make(chan struct{})
+	t.Cleanup(func() { close(v.release) })
+	return v.entered
 }
 
 func (v *versions) set(number int, err error) {
@@ -378,7 +405,7 @@ func (f *fixture) open(t *testing.T) {
 		}
 	}
 	f.svc = takeover.New(takeover.Config{Store: st, Log: log, Items: f.items, Inbox: f.inbox, Changes: f.changes,
-		Versions: f.versions, Hub: f.hub, Holder: f.holder, Clock: f.clock.time, Logger: f.logs})
+		Versions: f.versions, Hub: f.hub, Holder: f.holder, Clock: f.clock.time, Logger: f.logs, GiveBackTimeout: 50 * time.Millisecond})
 	f.svc.RegisterMarker()
 	if err := f.svc.RegisterCondition(f.lander); err != nil {
 		t.Fatal(err)

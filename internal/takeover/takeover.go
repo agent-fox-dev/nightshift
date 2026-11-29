@@ -39,6 +39,11 @@ const (
 	ReasonTakenOver = "taken over"
 )
 
+// DefaultGiveBackTimeout is how long the give back waits for the hub's
+// answer of the version: it waits under the scheduler's pause lock, which
+// every pause and resume takes.
+const DefaultGiveBackTimeout = 5 * time.Second
+
 // Kinds are the decision kinds that offer the take-over, in the order
 // their option is added; a take-over by the command closes the item's
 // open decisions of these kinds.
@@ -115,6 +120,9 @@ type Config struct {
 	// Logger takes what a take-over could not do and went on without;
 	// nil is io.Discard.
 	Logger io.Writer
+	// GiveBackTimeout bounds the give back's read of the version; zero
+	// is DefaultGiveBackTimeout.
+	GiveBackTimeout time.Duration
 }
 
 // Record is a take-over of an item that lasts: the version of its change
@@ -149,12 +157,16 @@ type Service struct {
 	holder   Holder
 	clock    func() time.Time
 	logger   io.Writer
+	timeout  time.Duration
 }
 
 // New returns the service kept in c.Store.
 func New(c Config) *Service {
 	s := &Service{db: c.Store.DB(), log: c.Log, items: c.Items, inbox: c.Inbox, changes: c.Changes, versions: c.Versions,
-		hub: c.Hub, holder: c.Holder, clock: c.Clock, logger: c.Logger}
+		hub: c.Hub, holder: c.Holder, clock: c.Clock, logger: c.Logger, timeout: c.GiveBackTimeout}
+	if s.timeout <= 0 {
+		s.timeout = DefaultGiveBackTimeout
+	}
 	if s.clock == nil {
 		s.clock = time.Now
 	}
