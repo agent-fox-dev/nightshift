@@ -132,6 +132,21 @@ func (s *Scheduler) Pause(n int64) {
 	s.held[n] = true
 }
 
+// Suspend holds the item it and calls what was registered for a pause,
+// as the scheduler does once the item's step has ended.
+func (s *Scheduler) Suspend(ctx context.Context, it item.Item) error {
+	s.Pause(it.Number)
+	s.mu.Lock()
+	fns := slices.Clone(s.pauses)
+	s.mu.Unlock()
+	for _, fn := range fns {
+		if err := fn(ctx, it); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Let lets the item n go and calls nothing, as a daemon does that stops
 // once it cleared the pause.
 func (s *Scheduler) Let(n int64) {

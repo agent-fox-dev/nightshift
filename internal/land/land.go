@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -93,6 +94,9 @@ type Config struct {
 	Changes    Changes
 	Impl       Impl
 	Notifier   inbox.Notifier
+	// Logger is where a pass of Run that fails is written; nowhere when
+	// nil.
+	Logger io.Writer
 	// Now is the clock of what the service stores; time.Now when nil.
 	Now func() time.Time
 	// PollInterval is how often a running land attempt is read, and

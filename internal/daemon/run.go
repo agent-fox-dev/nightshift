@@ -197,6 +197,7 @@ func Run(args []string, env Env) int {
 	d.startHubWatch()
 	d.startImplementation()
 	d.startForkPass()
+	d.startLandPass()
 	d.stopSessionsAtShutdown()
 	d.startScheduler()
 	// Registered after the loops that notify, so that they have stopped
@@ -422,7 +423,7 @@ func (d *Daemon) wireImplementation(st *store.Store, log *event.Log) error {
 func (d *Daemon) wireLanding(st *store.Store) error {
 	d.land = land.New(land.Config{
 		Hub: d.hub, Store: st, Items: d.items, Inbox: d.inbox, Workspaces: d.workspaces, Sessions: d.sched,
-		Changes: d.changes, Impl: d.impl, Notifier: d.notifier, Now: d.clock(),
+		Changes: d.changes, Impl: d.impl, Notifier: d.notifier, Now: d.clock(), Logger: d.stderr,
 	})
 	d.land.RegisterMarkers()
 	// The decisions and their handlers are there with or without the
@@ -456,6 +457,18 @@ func (d *Daemon) startForkPass() {
 		defer ticker.Stop()
 		d.impl.KeepForks(ctx, ticker.C)
 	})
+}
+
+// startLandPass evaluates the conditions of the items whose release
+// check passed at once and then every pass interval, so that the check is
+// withdrawn on the hub when one stops holding, until the shutdown step
+// "landing" stops it. A daemon that lands no item by itself releases
+// none either.
+func (d *Daemon) startLandPass() {
+	if d.env.NoLandSteps {
+		return
+	}
+	d.runUntilShutdown("landing", d.land.Run)
 }
 
 // startInbox runs the inbox's loop: at once the answers a stopped daemon

@@ -186,6 +186,17 @@ func (h *Hub) Approvals(slug string, number int64) []Approval {
 	return slices.Clone(h.detailsOf(c).approvals)
 }
 
+// SetLanded lands the change number of the workspace slug, a draft or an
+// open one, as the commit sha, as a land asked for by another client
+// would: the change answers the state landed with sha as its landed
+// commit.
+func (h *Hub) SetLanded(slug string, number int64, sha string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lands.next++
+	h.settle(slug, number, Attempt{ID: fmt.Sprintf("land-%d", h.lands.next), Status: "landed", LandedSHA: sha})
+}
+
 // SetVersionCreator makes credential, a token's text, the creator of the
 // version of the change number of the workspace slug: a verdict of that
 // credential counts for no version from it on. A version a test made

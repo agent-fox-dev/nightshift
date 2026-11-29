@@ -204,6 +204,8 @@ type fixture struct {
 	clock      *testClock
 	srv        *api.Server
 	svc        *land.Service
+	// path is the store's file.
+	path string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -212,21 +214,38 @@ func newFixture(t *testing.T) *fixture {
 	worker, approver := h.GoodTokens()
 	f := &fixture{
 		hub: h, client: hub.New(h.URL(), worker, approver), worker: worker,
-		sessions: &impltest.Scheduler{}, changes: &fakeChanges{}, notifier: &fakeNotifier{},
+		changes: &fakeChanges{}, notifier: &fakeNotifier{},
 		clock: &testClock{now: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)},
+		path:  storetest.Path(t),
 	}
-	f.impl = &fakeImpl{f: f}
-	f.store = storetest.Open(t)
-	log, err := event.Open(f.store, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.workspaces = workspace.New(f.store, f.client, nil, t.TempDir())
+	f.open(t)
+	t.Cleanup(func() { f.store.Close() })
 	for _, slug := range []string{"demo", "other"} {
 		h.AddWorkspace(t, hubtest.Workspace{Slug: slug})
 		h.SetPolicy(slug, hubtest.Policy{Default: hubtest.Requirement{Checks: policy.Checks, FreshChecks: true}})
 		f.insertWorkspace(t, slug)
 	}
+	return f
+}
+
+// open opens the fixture's store file and builds over it what a daemon
+// builds at its start: the item service, the inbox, the workspace
+// service and the land service, with a new stub scheduler and a new
+// stand-in for the implementation.
+func (f *fixture) open(t *testing.T) {
+	t.Helper()
+	st, err := store.Open(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store = st
+	f.sessions = &impltest.Scheduler{}
+	f.impl = &fakeImpl{f: f}
+	log, err := event.Open(f.store, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.workspaces = workspace.New(f.store, f.client, nil, t.TempDir())
 	f.inbox = inbox.New(f.store, log, time.Now, f.workspaces)
 	f.items = item.New(f.store, f.inbox, log, f.workspaces, time.Now, io.Discard)
 	f.svc = land.New(land.Config{
@@ -244,7 +263,17 @@ func newFixture(t *testing.T) *fixture {
 	f.svc.RegisterSteps()
 	f.srv = api.New(clientToken, api.HubReporterFunc(func() api.HubState { return api.HubState{} }))
 	f.items.Mount(f.srv)
-	return f
+}
+
+// restart closes the store, as a daemon that stops does, and opens it
+// again with new services over it; the hub, the clock, the change
+// service's records and the notifier stay.
+func (f *fixture) restart(t *testing.T) {
+	t.Helper()
+	if err := f.store.Close(); err != nil {
+		t.Fatalf("closing the store: %v", err)
+	}
+	f.open(t)
 }
 
 // insertWorkspace stores the workspace slug as green, without its
@@ -274,6 +303,13 @@ func (f *fixture) setState(t *testing.T, slug string, state workspace.State) {
 // nightshift-gate and nightshift-review passed on version 2.
 func (f *fixture) landingItem(t *testing.T, slug string) item.Item {
 	t.Helper()
+	return f.landingItemFrom(t, slug, "")
+}
+
+// landingItemFrom is landingItem with a change that names the agent
+// session session, none when empty.
+func (f *fixture) landingItemFrom(t *testing.T, slug, session string) item.Item {
+	t.Helper()
 	ctx := context.Background()
 	it, err := f.items.Create(ctx, item.NewItem{Workspace: slug, Text: "Greet the person"})
 	if err != nil {
@@ -295,6 +331,7 @@ func (f *fixture) landingItem(t *testing.T, slug string) item.Item {
 	repo.AddCommitTo(t, branch, map[string]string{file: "package main // hello\n"}, "Greet")
 	ch, err := f.client.OpenChange(ctx, slug, hub.NewChange{
 		Source: hub.ChangeSource{WorkspaceSlug: fork.Workspace.Slug, Branch: branch}, Title: "Greet", Intent: "Because",
+		SessionID: session,
 	})
 	if err != nil {
 		t.Fatalf("OpenChange: %v", err)
@@ -422,6 +459,61 @@ func (f *fixture) landingOf(slug string) []string {
 		}
 	}
 	return out
+}
+
+// entries is the texts of the entries of kind kind of the thread of the
+// item n, in order.
+func (f *fixture) entries(t *testing.T, n int64, kind string) []string {
+	t.Helper()
+	all, err := f.inbox.Entries(context.Background(), f.get(t, n).Thread)
+	if err != nil {
+		t.Fatalf("the entries of item %d: %v", n, err)
+	}
+	var out []string
+	for _, e := range all {
+		if e.Kind == kind {
+			out = append(out, e.Text)
+		}
+	}
+	return out
+}
+
+// landing is what the service keeps of the landing of the item n.
+func (f *fixture) landing(t *testing.T, n int64) land.Record {
+	t.Helper()
+	rec, err := f.svc.Landing(context.Background(), n)
+	if err != nil {
+		t.Fatalf("Landing(%d): %v", n, err)
+	}
+	return rec
+}
+
+// requestsSince is the hub's requests after the first mark of them.
+func (f *fixture) requestsSince(mark int) []hubtest.Request {
+	return f.hub.Requests()[mark:]
+}
+
+// landFails scripts n land answers of the change of the item it: 503
+// land_failed with the attempt's error contention.
+func (f *fixture) landFails(t *testing.T, it int64, n int) {
+	t.Helper()
+	for range n {
+		f.hub.ScriptLand("demo", f.change(t, it), hubtest.LandAnswer{
+			Status: http.StatusServiceUnavailable, Name: "land_failed", Message: "the land failed",
+			Attempt: &hubtest.Attempt{Status: "failed", Error: "contention"},
+		})
+	}
+}
+
+// pendingApproval is a land answer of the hub that the rule nightshift-1
+// lacks one approval.
+func pendingApproval() hubtest.LandAnswer {
+	return hubtest.LandAnswer{
+		Status: http.StatusConflict, Name: "policy_blocked", Message: "the landing policy is not satisfied: pending",
+		Attempt: &hubtest.Attempt{Status: "blocked", Blocked: &hubtest.Blocked{Status: "pending", Requirements: []hubtest.Required{
+			{Rule: "nightshift-1", Paths: []string{"deploy/config.yaml"}, Approvals: 1},
+		}}},
+	}
 }
 
 // eventually waits until ok holds, and fails the test with what when it
