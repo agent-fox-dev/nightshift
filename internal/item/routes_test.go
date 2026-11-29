@@ -280,6 +280,46 @@ func TestGetItem_AnswersItWithItsWholeSource(t *testing.T) {
 	}
 }
 
+func TestItemRoutes_AnswerWhatAnItemsNextSessionWaitsFor(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	free := f.create(t, "demo", "free")
+	held := f.create(t, "demo", "held")
+	f.items.RegisterWaits(func(_ context.Context, it item.Item) string {
+		if it.Number == held.Number {
+			return "package 03 on main"
+		}
+		return ""
+	})
+
+	check := func(t *testing.T, obj itemObject) {
+		t.Helper()
+		switch {
+		case obj.Number == held.Number && (obj.WaitsFor == nil || *obj.WaitsFor != "package 03 on main"):
+			t.Errorf("the held item waits for %v, want package 03 on main", obj.WaitsFor)
+		case obj.Number == free.Number && obj.WaitsFor != nil:
+			t.Errorf("the free item waits for %q, want null", *obj.WaitsFor)
+		}
+	}
+	for _, n := range []int64{free.Number, held.Number} {
+		a := f.do(http.MethodGet, itemPath(n))
+		if a.status != http.StatusOK {
+			t.Fatalf("GET %s answered %d %s", itemPath(n), a.status, a.raw)
+		}
+		check(t, decodeItem(t, []byte(a.raw)))
+	}
+	a := f.do(http.MethodGet, "/api/v1/items")
+	var list struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(a.raw), &list); err != nil || len(list.Items) != 2 {
+		t.Fatalf("GET /api/v1/items answered %d %s, want the two items", a.status, a.raw)
+	}
+	for _, raw := range list.Items {
+		check(t, decodeItem(t, raw))
+	}
+}
+
 func TestItemRoutes_RefuseWhatTheyCannotServe(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

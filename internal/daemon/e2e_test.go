@@ -1552,6 +1552,9 @@ echo '{"type":"result","is_error":false,"result":"done"}'`)
 			t.Errorf("item %d is %s at the limit, want ready", n, it.State)
 		}
 	}
+	if _, shown, _ := r.nightshift("item", "show", "2"); !strings.Contains(shown, "\nwaiting on: nothing\nwaits for: the daily limit\n") {
+		t.Errorf("item show 2 printed %q, want it to wait for the daily limit", shown)
+	}
 	if _, shown, _ := r.nightshift("workspace", "show", "demo"); !strings.Contains(shown, "1200 used today") {
 		t.Errorf("workspace show printed %q, want 1200 used today", shown)
 	}

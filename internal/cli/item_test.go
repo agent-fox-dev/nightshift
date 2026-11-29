@@ -48,7 +48,7 @@ func itemJSON(members string) string {
 		"number": 1, "workspace": "demo", "kind": "change_request", "title": "Add x", "state": "new",
 		"state_since": "2026-11-28T09:00:00Z", "created_at": "2026-11-28T09:00:00Z", "plan_approval": true,
 		"source": map[string]any{"type": "text"}, "parent": nil, "children": []any{},
-		"thread": "/api/v1/threads/30", "waiting_on": nil, "markers": []any{},
+		"thread": "/api/v1/threads/30", "waiting_on": nil, "waits_for": nil, "markers": []any{},
 	}
 	var over map[string]any
 	if err := json.Unmarshal([]byte("{"+members+"}"), &over); err != nil {
@@ -208,6 +208,20 @@ func TestItemListShowAndAbandon_PrintWhatTheDaemonAnswered(t *testing.T) {
 				"waiting on: nothing\n" +
 				"source: text\n" +
 				"thread: /api/v1/threads/30\n",
+		},
+		{
+			name: "show an item whose next session is held back",
+			args: []string{"item", "show", "5"},
+			served: itemJSON(`"number": 5, "kind": "spec", "title": "Greeting", "state": "ready", "thread": "/api/v1/threads/50",
+				"waits_for": "package 03 on main", "source": {"type": "spec", "spec_id": "12", "spec_name": "greeting", "dir": ".specs/12_greeting"}`),
+			wantMethod: http.MethodGet, wantPath: "/api/v1/items/5", wantQuery: url.Values{},
+			want: "item 5 (spec) Greeting\n" +
+				"workspace: demo\n" +
+				"state: ready since 2026-11-28T09:00:00Z\n" +
+				"waiting on: nothing\n" +
+				"waits for: package 03 on main\n" +
+				"source: package 12_greeting\n" +
+				"thread: /api/v1/threads/50\n",
 		},
 		{
 			name: "show an imported package",

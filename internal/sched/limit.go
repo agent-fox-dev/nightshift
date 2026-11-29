@@ -32,11 +32,13 @@ const abandonGrace = 5 * time.Minute
 // the time the limit per item counts from, when one is being abandoned
 // and when one became done or abandoned, from when on none of its steps
 // is called and none of its sessions starts, and report the marker paused
-// of every item a pause flag holds. It is called before the session
+// of every item a pause flag holds and what the first waiting session of
+// an item waits for. It is called before the session
 // service's RegisterWith: an item's step and its waiting requests are
 // ended before its sessions are ended and its directory is removed.
 func (s *Scheduler) RegisterWith(items *item.Service) {
 	items.RegisterMarker(MarkerPaused, func(_ context.Context, it item.Item) bool { return s.held(it) })
+	items.RegisterWaits(func(_ context.Context, it item.Item) string { return s.Waiting(it.Number) })
 	items.OnAbandon("scheduler", func(ctx context.Context, it item.Item) error {
 		s.mu.Lock()
 		s.leaving[it.Number] = s.c.Clock()

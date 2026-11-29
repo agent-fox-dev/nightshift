@@ -165,6 +165,9 @@ type Item struct {
 	// Markers are the names of the registered markers that hold for it, in
 	// the order they were registered.
 	Markers []string
+	// WaitsFor is what its next session waits for, as the function
+	// registered with RegisterWaits says, "" for nothing.
+	WaitsFor string
 }
 
 // NewItem is what Create takes.
@@ -203,12 +206,13 @@ type Service struct {
 	// that a checkout is read before the next one changes it.
 	imports slugLocks
 
-	// mu guards the hooks and the markers.
+	// mu guards the hooks, the markers and waits.
 	mu        sync.RWMutex
 	onCreated []func(ctx context.Context, it Item) error
 	onChange  []func(ctx context.Context, before, after Item) error
 	onAbandon []abandonHook
 	markers   []marker
+	waits     func(ctx context.Context, it Item) string
 }
 
 // marker is a marker registered with RegisterMarker.
@@ -245,6 +249,15 @@ func (s *Service) OnChange(fn func(ctx context.Context, before, after Item) erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onChange = append(s.onChange, fn)
+}
+
+// RegisterWaits makes fn say what the next session of an item waits for
+// when the item is read, "" for nothing, replacing the function
+// registered before.
+func (s *Service) RegisterWaits(fn func(ctx context.Context, it Item) string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.waits = fn
 }
 
 // RegisterMarker makes name a marker of every item for which fn reports
@@ -518,7 +531,8 @@ func childrenOf(ctx context.Context, q querier, where string, args ...any) (map[
 }
 
 // decorate adds to it what is read rather than stored: the oldest open
-// decision of its thread, and its markers.
+// decision of its thread, its markers and what its next session waits
+// for.
 func (s *Service) decorate(ctx context.Context, it Item) (Item, error) {
 	open, err := s.inbox.OpenDecisions(ctx, it.Number)
 	if err != nil {
@@ -530,12 +544,17 @@ func (s *Service) decorate(ctx context.Context, it Item) (Item, error) {
 	}
 	s.mu.RLock()
 	markers := slices.Clone(s.markers)
+	waits := s.waits
 	s.mu.RUnlock()
 	it.Markers = []string{}
 	for _, m := range markers {
 		if m.fn(ctx, it) {
 			it.Markers = append(it.Markers, m.name)
 		}
+	}
+	it.WaitsFor = ""
+	if waits != nil {
+		it.WaitsFor = waits(ctx, it)
 	}
 	return it, nil
 }

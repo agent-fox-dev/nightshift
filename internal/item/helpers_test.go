@@ -352,12 +352,13 @@ type itemObject struct {
 		Kind     string `json:"kind"`
 		Question string `json:"question"`
 	} `json:"waiting_on"`
-	Markers []string `json:"markers"`
+	WaitsFor *string  `json:"waits_for"`
+	Markers  []string `json:"markers"`
 }
 
 // itemMembers are the members of an item object.
 var itemMembers = []string{"children", "created_at", "kind", "markers", "number", "parent", "plan_approval", "source",
-	"state", "state_since", "thread", "title", "waiting_on", "workspace"}
+	"state", "state_since", "thread", "title", "waiting_on", "waits_for", "workspace"}
 
 // decodeItem reads an item object, failing the test unless it has exactly
 // the members of one.

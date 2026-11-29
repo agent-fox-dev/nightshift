@@ -337,7 +337,7 @@ The item object:
  "source": {"type": "issue", "issue": 7, "url": "https://…"},
  "parent": null, "children": [],
  "thread": "/api/v1/threads/31",
- "waiting_on": null, "markers": []}
+ "waiting_on": null, "waits_for": null, "markers": []}
 ```
 
 - `kind`: `spec`, `defect` or `change_request`.
@@ -356,6 +356,12 @@ The item object:
   created from it, by number.
 - `waiting_on`: `{id, kind, question}` of the item's oldest open decision,
   or `null`.
+- `waits_for`: what the item's next session waits for before it starts, as
+  the scheduler holds it back, or `null` when none waits: `package 03 on
+  main` (a dependency of the item's package is not finished on the default
+  branch), `the daily limit`, `the resume` (a pause holds it), `the hub`, `a free
+  session`, `the answer to decision <id>`, `the carrying out of decision
+  <id>`, or the first line of the error of a start guard that failed.
 - `markers`: names other packages report for the item (`paused`, `taken
   over`).
 
