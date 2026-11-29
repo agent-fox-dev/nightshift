@@ -3,7 +3,7 @@
   "spec_id": "10",
   "spec_name": "rules_brief_and_forge",
   "schema_version": 3,
-  "updated_at": "2026-11-29T18:31:41Z",
+  "updated_at": "2026-11-29T18:34:13Z",
   "tasks": [
     {
       "id": 1,
@@ -951,7 +951,48 @@
     },
     {
       "id": 6,
-      "state": "pending"
+      "state": "done",
+      "evidence": [
+        {
+          "covers": "PATH-1",
+          "no_red": "the smoke test was written with task 2 and runs against the finished wiring",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_WritesARecordedAnswerAsARuleThatReachesOrigin",
+              "passed": {
+                "at": "2026-11-29T18:34:09Z",
+                "tree": "b587f89ae8f4fb60531945c8b18a3781196b4231"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-2",
+          "no_red": "the smoke test was written with task 4 and runs against the finished wiring",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_WritesTheMorningsBriefAndAnswersTheNumbers",
+              "passed": {
+                "at": "2026-11-29T18:34:09Z",
+                "tree": "b587f89ae8f4fb60531945c8b18a3781196b4231"
+              }
+            }
+          ]
+        },
+        {
+          "covers": "PATH-3",
+          "no_red": "the smoke test was written with task 5 and runs against the finished wiring",
+          "tests": [
+            {
+              "test": "./internal/daemon:TestDaemon_WritesBackToAnImportedIssueAcrossAForgeOutage",
+              "passed": {
+                "at": "2026-11-29T18:34:09Z",
+                "tree": "b587f89ae8f4fb60531945c8b18a3781196b4231"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

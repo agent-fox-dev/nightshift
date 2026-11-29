@@ -4017,8 +4017,8 @@ func TestDaemon_WritesBackToAnImportedIssueAcrossAForgeOutage(t *testing.T) {
 		is, _ := w.hub.Issue("demo", 7)
 		return len(comments()) == 2 && is.State == "closed"
 	})
-	if got := comments()[1]; !strings.Contains(got, landed.HeadSHA) {
-		t.Errorf("issue 7's second comment is %q, want it to name the landed commit %s", got, landed.HeadSHA)
+	if got := comments()[1]; landed.LandedSHA == "" || got != "nightshift: done. Commit "+landed.LandedSHA+" is on origin." {
+		t.Errorf("issue 7's second comment is %q, want it to name the landed commit %q", got, landed.LandedSHA)
 	}
 	for _, line := range threadLines(t, r, thread) {
 		if strings.HasPrefix(line, forge.EntryForgeFailed) {
