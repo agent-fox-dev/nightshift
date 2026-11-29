@@ -388,7 +388,11 @@ settled: a daemon that stopped after it opened the decision and before the
 plan recorded it left that one. Before `approve` and
 `revise`, not before `abandon`, it calls the functions registered with
 `RegisterPrepare(name, fn)` in order; while one returns an error the step
-returns `prepare <name>: <error>` and the answer waits.
+returns `prepare <name>: <error>` and the answer waits. The approval is
+carried out on the plan as it is after them: `TakeRestored(ctx, item)`
+makes the head of the item's branch the accepted head when the package's
+directory there holds the kept files byte for byte, and changes nothing
+for any other branch.
 
 - `approve`: the activation, the entry `plan_approved` (`package <NN_name>
   activated`) and the move to `ready` (`plan approved`).
@@ -615,7 +619,9 @@ change with the earlier one's title and intent, writes `fork_restored`,
 and moves a `reviewing` or `landing` item to `implementing`; the new
 change has no verdict, so gate and review run again. For an item in
 `awaiting_approval` the branch is one commit of the package text planning
-kept (`plan.Service.Kept`, every file). Each finished step of a restore is
+kept (`plan.Service.Kept`, every file), and the plan is accepted at that
+commit from then on (`plan.Service.TakeRestored`, ADR 06), so that an
+approval activates the package on the new fork. Each finished step of a restore is
 recorded (`impl_restores`), so one that failed part-way goes on from
 there.
 
@@ -738,6 +744,7 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | an item's fork and change on the hub | `Daemon.Changes()`: `EnsureFork(ctx, item)`, `Head`, `OpenDraft(ctx, item, title, intent, sessionID)`, `Get` (a `change.Record` with `Workspace`, `Fork`, `GitURL`, `Branch`, `Generation`, `Change`, `ChangeRef`, `ChangeURL`; `change.ErrNotFound` without a fork), `Abandon(ctx, item, reason)`, and `Forget`, after which `EnsureFork` creates a new fork |
 | an item's plan | `Daemon.Plans()`: `Get` (the `plan.Plan`), `NeedsApproval`, `Number`, `Kept` (the `plan.Package` kept last: `Number`, `Dir`, `Head`, `Files`) |
 | act before an approval or a revision is carried out | `(*plan.Service).RegisterPrepare(name, func(ctx, item) error)`; while it returns an error the answer waits |
+| have a plan accepted at the head of a branch restored from the kept text | `(*plan.Service).TakeRestored(ctx, item)`: nothing for a branch at the accepted head or with another text |
 | a finding of the person, or a plan sent back | `(*plan.Service).AddFinding(ctx, item, text)`, `Revise(ctx, item, comment)` |
 | ask for the plan's approval again | `(*plan.Service).Reopen(ctx, item, reason, []plan.Evidence{…})` |
 | a token for one git fetch or push | `(*hub.Client).WithFetchToken(ctx, slug, fn)`, `WithPushToken(ctx, slug, fn)`: minted for the call and revoked when it returns |

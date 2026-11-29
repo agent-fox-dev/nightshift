@@ -2210,6 +2210,52 @@ func TestDaemon_PlansAChangeRequestHasItReviewedAndActivatesItOnApproval(t *test
 	}
 }
 
+func TestDaemon_ActivatesAnApprovedPlanOnTheForkThatReplacedAnExpiredOne(t *testing.T) {
+	t.Parallel()
+	f := newPlanFlow(t, agrees)
+	// The daemon implements no item, so that the item stays ready, and
+	// restores an expired fork before a plan's answer as one that does.
+	r := f.startWith(t, daemon.Env{NoImplSteps: true, Wire: func(d *daemon.Daemon) {
+		d.Plans().RegisterPrepare(impl.PrepareName, d.Impl().RestoreFork)
+	}})
+	registerWorkspace(t, r, "demo")
+	if code, _, stderr := r.nightshift("item", "new", "demo", "--text", "Add a greeting endpoint"); code != 0 {
+		t.Fatalf("item new exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+	f.planned(t, r, 1)
+	id := planDecision(t, r, 1, "")
+	first, err := r.d.Changes().Get(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := f.packageOn(t, first.Fork, first.Branch, ".specs/02_greeting").PRDBody
+
+	// The fork expires while the person reads the plan.
+	f.hub.ExpireFork(t, first.Fork)
+	if code, _, stderr := r.nightshift("decide", id, "--option", "approve"); code != 0 {
+		t.Fatalf("decide exit code = %d, want 0 (stderr %q)", code, stderr)
+	}
+
+	itemReaches(t, r, 1, item.StateReady)
+	now, err := r.d.Changes().Get(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now.Fork != forkOf(1)+"-2" || now.Change == first.Change {
+		t.Fatalf("the item has the fork %s and the change %d, want the fork %s-2 and a change that is not %d", now.Fork, now.Change, forkOf(1), first.Change)
+	}
+	spec := f.packageOn(t, now.Fork, now.Branch, ".specs/02_greeting")
+	if spec.Status != "active" || spec.IntentHash == nil {
+		t.Errorf("the package at the head of %s of %s has the status %q and the intent hash %v, want it active with one", now.Branch, now.Fork, spec.Status, spec.IntentHash)
+	}
+	if spec.PRDBody != read {
+		t.Errorf("the package activated on %s has the PRD\n%s\nwant the one the person read:\n%s", now.Fork, spec.PRDBody, read)
+	}
+	if open, err := r.d.Inbox().OpenDecisions(t.Context(), 1); err != nil || len(open) != 0 {
+		t.Errorf("the item has the open decisions %+v (%v), want none: the approval was carried out", open, err)
+	}
+}
+
 func TestDaemon_PlansADefectWithoutAnApprovalAndWaitsWithItsSplitPart(t *testing.T) {
 	t.Parallel()
 	f := newPlanFlow(t, objects)

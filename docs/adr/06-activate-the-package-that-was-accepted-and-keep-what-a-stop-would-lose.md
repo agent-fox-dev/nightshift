@@ -54,6 +54,16 @@ drift from the package.
   code 1 is the spec tool's refusal. A time-out, 126, 127 or 2 says
   nothing of the package: it is the step's error, and the step is called
   again.
+- **A fork restored from the kept text is accepted at its branch's head.**
+  The commit a plan was accepted at goes with a fork that expires, and the
+  fork that replaces it holds the kept text as a commit of its own. The
+  restore tells the plan (`plan.Service.TakeRestored`), which takes the
+  branch's head as `Plan.Head` when the package's directory there holds
+  the kept files byte for byte and no other, and keeps the text for that
+  head: the text that is activated is still the text the person approved.
+  A branch with any other text is left alone, and its activation refused
+  as above. The approval is carried out on the plan as it is read after
+  the prepare functions.
 - **A plan keeps the history of its findings beside the last review's.**
   `Plan.Findings` is the last objecting review's, which the decision shows
   as open findings. `Plan.History` is every finding since the rounds were
@@ -95,9 +105,12 @@ Three rules follow from the second principle and are decided with these:
   change is opened, the newest settled decision, and per item the fork of
   its clone; each was added as a migration of the component `plan`.
 - Tests: `TestStepAwaiting_ActivatesNothingOnABranchThatMovedSinceThePlanWasAccepted`,
-  `TestStepAwaiting_ActivatesAnApprovedPackageOnTheItemsBranchOnce` and
-  `TestStepAwaiting_TriesAgainWhenTheActivationDidNotRun`
+  `TestStepAwaiting_ActivatesAnApprovedPackageOnTheItemsBranchOnce`,
+  `TestStepAwaiting_TriesAgainWhenTheActivationDidNotRun` and
+  `TestTakeRestored_AcceptsThePlanAtABranchHeadThatHoldsTheKeptText`
   (`internal/plan/activate_test.go`);
+  `TestDaemon_ActivatesAnApprovedPlanOnTheForkThatReplacedAnExpiredOne`
+  (`internal/daemon/e2e_test.go`);
   `TestStepPlanning_ShowsALaterReviewEveryEarlierFindingWithItsReply`,
   `TestStepPlanning_ShowsAReviewThePersonsFindingAfterThePlanWasSentBack`
   and `TestStepPlanning_TakesARevisionTheBranchHoldsWithoutASecondPlanner`

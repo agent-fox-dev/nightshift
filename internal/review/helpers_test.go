@@ -133,6 +133,10 @@ func (keptPlans) Kept(context.Context, int64) (plan.Package, error) {
 // which no test of the review calls.
 func (keptPlans) RegisterPrepare(string, func(context.Context, int64) error) {}
 
+// TakeRestored is what a restore of an awaiting item's fork tells the
+// plan, which no test of the review reaches.
+func (keptPlans) TakeRestored(context.Context, int64) error { return nil }
+
 // fakeScheduler stands in for the scheduler: it records every session
 // asked for and answers each with the next scripted one, calling the
 // request's Accept before a session completes, as the session service

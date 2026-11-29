@@ -361,6 +361,13 @@ func (s *Service) carryOut(ctx context.Context, it item.Item, p Plan) error {
 		if err := s.prepare(ctx, it.Number); err != nil {
 			return err
 		}
+		// A prepare function that restored the item's fork gave the plan
+		// the head of the restored branch: the approval is of the plan as
+		// it is now.
+		p, err := s.Get(ctx, it.Number)
+		if err != nil {
+			return err
+		}
 		return s.approve(ctx, it, p)
 	case OptionRevise:
 		if err := s.prepare(ctx, it.Number); err != nil {

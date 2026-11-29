@@ -128,8 +128,8 @@ func (s *Service) restoreLock(n int64) func() {
 // one's title and intent, which the thread names. The item's branch is
 // created at the head of the earlier change's last version, which the hub
 // keeps in the workspace; for an item that awaits the approval of its
-// plan it is made of the package text kept for the item (ADR 06). The new
-// change is a draft while the item is planned and open once it is
+// plan it is made of the package text kept for the item, and the plan is
+// accepted at its head from then on (ADR 06). The new change is a draft while the item is planned and open once it is
 // implemented. An item that was reviewing or landing returns to
 // implementing: the new change's version has no verdict, so the gate and
 // the review run again on it. An item that had a fork and no change gets
@@ -227,6 +227,15 @@ func (s *Service) restore(ctx context.Context, n int64, r restore) error {
 			return err
 		}
 		r.step = restoreBranched
+	}
+	if it.State == item.StateAwaitingApproval {
+		// The plan was accepted at a commit of the expired fork, and only
+		// what was accepted is activated (ADR 06): the plan takes the head
+		// of the branch that holds the kept text, at every call until the
+		// restore has ended.
+		if err := s.plans.TakeRestored(ctx, n); err != nil {
+			return err
+		}
 	}
 	if r.step == restoreBranched {
 		if rec, err = s.changes.OpenDraft(ctx, n, r.title, r.intent, ""); err != nil {

@@ -1,10 +1,14 @@
 package plan
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -58,6 +62,68 @@ func (s *Service) Kept(ctx context.Context, n int64) (Package, error) {
 		return Package{}, &failure{is: ErrNotFound, message: fmt.Sprintf("item %d has no kept package", n)}
 	}
 	return pkg, nil
+}
+
+// TakeRestored makes the head of the item n's branch the commit its plan
+// is accepted at, when the package's directory there holds the kept files
+// byte for byte and no other: a fork that replaced an expired one holds
+// the kept text as a commit of its own, and the commit the plan was
+// accepted at went with the fork that expired. The kept text is kept for
+// the new head. A branch at the accepted head, and one whose package is
+// another text, are left as they are with nothing written: what such a
+// branch holds was not accepted, and its activation is refused (ADR 06).
+func (s *Service) TakeRestored(ctx context.Context, n int64) error {
+	kept, err := s.Kept(ctx, n)
+	if err != nil {
+		return err
+	}
+	rec, err := s.changes.Get(ctx, n)
+	if err != nil {
+		return err
+	}
+	head, err := s.changes.Head(ctx, n)
+	if err != nil {
+		return err
+	}
+	if head == kept.Head {
+		return nil
+	}
+	tree, err := s.fork(ctx, rec, head)
+	if err != nil {
+		return fmt.Errorf("%s of %s: %w", rec.Branch, rec.Fork, err)
+	}
+	files, err := readFiles(filepath.Join(tree, filepath.FromSlash(kept.Dir)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("item %d: reading the package %s of %s: %w", n, path.Base(kept.Dir), rec.Fork, err)
+	}
+	if !maps.EqualFunc(files, kept.Files, bytes.Equal) {
+		return nil
+	}
+	it, err := s.items.Get(ctx, n)
+	if err != nil {
+		return err
+	}
+	_, err = s.update(ctx, it, func(tx *event.Tx, p *Plan) error {
+		if p.Head != kept.Head {
+			// The plan was accepted anew meanwhile.
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plan_texts WHERE item = ? AND head = ?`, n, head); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE plan_texts SET head = ? WHERE item = ? AND head = ?`, head, n, kept.Head); err != nil {
+			return err
+		}
+		p.Head = head
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("item %d: taking the head of its restored branch: %w", n, err)
+	}
+	return nil
 }
 
 // keep makes got the accepted package of it, in one transaction: the

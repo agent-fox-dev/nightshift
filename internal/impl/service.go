@@ -47,11 +47,14 @@ type Scheduler interface {
 }
 
 // Plans is what the service asks of the items' plans: the package text
-// kept for an item, whose directory is the item's package, and a call
-// before the answer to a plan's decision is carried out, in which a fork
-// that expired while the item waited is restored.
+// kept for an item, whose directory is the item's package, a call before
+// the answer to a plan's decision is carried out, in which a fork that
+// expired while the item waited is restored, and that the plan of an item
+// is accepted at the head of the branch such a restore made of the kept
+// text.
 type Plans interface {
 	Kept(ctx context.Context, n int64) (plan.Package, error)
+	TakeRestored(ctx context.Context, n int64) error
 	RegisterPrepare(name string, fn func(ctx context.Context, n int64) error)
 }
 
