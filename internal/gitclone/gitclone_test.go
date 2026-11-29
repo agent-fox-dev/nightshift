@@ -2,6 +2,7 @@ package gitclone_test
 
 import (
 	"bytes"
+	"context"
 	"io/fs"
 	"net"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -172,7 +174,10 @@ func TestSync_FailsWithoutLeavingAHalfMadeClone(t *testing.T) {
 		name string
 		// change breaks the options in one way.
 		change func(t *testing.T, h *hubtest.Hub, repo *hubtest.Repository, opts *gitclone.Options)
-		want   string
+		// ctx, when set, is the context of the failing Sync, given the
+		// clone's directory.
+		ctx  func(t *testing.T, dir string) context.Context
+		want string
 	}{
 		{name: "a token the hub does not know", want: "fatal:", change: func(t *testing.T, h *hubtest.Hub, repo *hubtest.Repository, opts *gitclone.Options) {
 			opts.Token = "parley_pat_unknown_secret"
@@ -196,9 +201,12 @@ func TestSync_FailsWithoutLeavingAHalfMadeClone(t *testing.T) {
 			opts.Timeout = 50 * time.Millisecond
 		}},
 		{name: "a look at the directory that does not end in time", want: "timed out", change: func(t *testing.T, h *hubtest.Hub, repo *hubtest.Repository, opts *gitclone.Options) {
-			opts.Runner = slowRunner()
+			opts.Runner = lookRunner(func(line string) string { return "sleep 30; " + line })
 			opts.Timeout = 50 * time.Millisecond
 		}},
+		{name: "a look at the directory cut short after it made the directory", want: "context canceled", change: func(t *testing.T, h *hubtest.Hub, repo *hubtest.Repository, opts *gitclone.Options) {
+			opts.Runner = lookRunner(func(line string) string { return line + "; sleep 30" })
+		}, ctx: cancelOnceMade},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -211,7 +219,11 @@ func TestSync_FailsWithoutLeavingAHalfMadeClone(t *testing.T) {
 			bad := good
 			tt.change(t, h, repo, &bad)
 
-			err := gitclone.Sync(t.Context(), bad)
+			ctx := t.Context()
+			if tt.ctx != nil {
+				ctx = tt.ctx(t, good.Dir)
+			}
+			err := gitclone.Sync(ctx, bad)
 			if err == nil {
 				t.Fatalf("Sync succeeded, want an error")
 			}
@@ -255,16 +267,35 @@ func recordingRunner() (*command.Runner, func() []string) {
 	}
 }
 
-// slowRunner is a runner whose every command sleeps before it starts, far
-// longer than a test's timeout: the first command of a Sync, its look at
-// the directory, is the one that does not end in time.
-func slowRunner() *command.Runner {
+// lookRunner is a runner that rewrites the line of the first command it
+// runs, a Sync's look at the directory, with change, and runs every later
+// command as it is.
+func lookRunner(change func(line string) string) *command.Runner {
+	var looked atomic.Bool
 	runner := &command.Runner{}
 	runner.SetIdentity(func(cmd *exec.Cmd) (func(), error) {
-		cmd.Args[len(cmd.Args)-1] = "sleep 30; " + cmd.Args[len(cmd.Args)-1]
+		if !looked.Swap(true) {
+			cmd.Args[len(cmd.Args)-1] = change(cmd.Args[len(cmd.Args)-1])
+		}
 		return nil, nil
 	})
 	return runner
+}
+
+// cancelOnceMade is a context cancelled as soon as dir exists.
+func cancelOnceMade(t *testing.T, dir string) context.Context {
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(dir); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	return ctx
 }
 
 // git runs git in dir and returns its trimmed output.

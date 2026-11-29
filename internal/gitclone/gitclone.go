@@ -118,6 +118,11 @@ func (s *syncer) prepare(ctx context.Context) (fresh bool, err error) {
 	spec := s.spec(probe)
 	spec.Dir = "/"
 	res, err := s.opts.Runner.Run(ctx, spec)
+	if err != nil || res.TimedOut {
+		// A look cut short may have made the directory already: an empty
+		// one is removed, so that a failed first clone leaves none.
+		s.removeIfEmpty(ctx)
+	}
 	if err != nil {
 		return false, fmt.Errorf("gitclone: %w", err)
 	}
@@ -154,6 +159,16 @@ func (s *syncer) prepare(ctx context.Context) (fresh bool, err error) {
 		return false, fmt.Errorf("gitclone: %s is not a directory", s.opts.Dir)
 	}
 	return false, fmt.Errorf("gitclone: cannot look at %s: %s", s.opts.Dir, state)
+}
+
+// removeIfEmpty removes opts.Dir when it is an empty directory, through
+// the runner, also when ctx has ended; any other directory, or none, is
+// left as it is.
+func (s *syncer) removeIfEmpty(ctx context.Context) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	line := "rmdir -- " + command.Quote(s.opts.Dir) + " 2>/dev/null; true"
+	s.opts.Runner.Run(cleanup, command.Spec{Dir: "/", Line: line, Timeout: time.Minute, TailLines: 1})
 }
 
 func (s *syncer) mkdir(ctx context.Context) error {
