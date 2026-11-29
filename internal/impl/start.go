@@ -25,7 +25,8 @@ const startReason = "implementer session started"
 // ready gets its implementer, an implementing item what it needs next;
 // an item in any other state is left as it is. An answer that was kept
 // while the item was paused, and that its resume did not carry out, is
-// carried out first.
+// carried out first, and then what follows the accept of a session after
+// which the daemon stopped.
 func (s *Service) Step(ctx context.Context, it item.Item) error {
 	carried, err := s.CarryOutKept(ctx, it.Number)
 	if err != nil {
@@ -33,6 +34,15 @@ func (s *Service) Step(ctx context.Context, it item.Item) error {
 	}
 	if carried > 0 {
 		// An answer may have moved the item, or ended it.
+		if it, err = s.items.Get(ctx, it.Number); err != nil {
+			return err
+		}
+	}
+	if it.State == item.StateReady || it.State == item.StateImplementing {
+		if err := s.accepted(ctx, it.Number); err != nil {
+			return err
+		}
+		// A ready item whose session was accepted is implementing now.
 		if it, err = s.items.Get(ctx, it.Number); err != nil {
 			return err
 		}

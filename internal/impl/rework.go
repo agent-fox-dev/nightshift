@@ -95,7 +95,8 @@ func (s *Service) rework(ctx context.Context, it item.Item, rec change.Record, d
 // session: a finding the implementer declined is an answer a person
 // should see. The session counts when the item's change has a version it
 // did not have when the session was asked for; then the findings it was
-// given are the item's history. A session after which the change has no
+// given are the item's history, and its result is kept with them for the
+// step, which links its open items. A session after which the change has no
 // new version is refused, and its findings keep waiting. A rework is asked
 // of a finished package only, so its tasks are not read again.
 func (s *Service) acceptRework(ctx context.Context, it item.Item, ids []string, res session.RunResult) error {
@@ -121,7 +122,7 @@ func (s *Service) acceptRework(ctx context.Context, it item.Item, ids []string, 
 	if st.startChange == rec.Change && ch.Version <= st.startVersion {
 		return errNoNewVersion
 	}
-	return s.settle(ctx, n, ids, res.ID)
+	return s.settle(ctx, n, ids, res.ID, res.ResultFile)
 }
 
 // session asks the scheduler for the session spec of the item n, with the
@@ -151,5 +152,5 @@ func (s *Service) session(ctx context.Context, n int64, dir string, change int64
 	if res.Outcome != session.Completed {
 		return false, nil
 	}
-	return s.implemented(ctx, n, res)
+	return s.implemented(ctx, n)
 }

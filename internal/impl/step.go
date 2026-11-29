@@ -164,24 +164,47 @@ func (s *Service) implement(ctx context.Context, n int64, rec change.Record, dir
 	})
 }
 
-// implemented is what follows an implementer session of the item n that
-// completed, and so was accepted: the open items its result names become
-// linked items, and the version it pushed is evaluated. It reports whether
-// the step goes on. An item whose session completed has had a session
+// accepted does what follows the accept of an implementer session of the
+// item n, while the result document the accept function kept is still
+// there: the open items it names become linked items, and the document is
+// forgotten. It is called by the step that asked for the session, and
+// first of all by the next step where a daemon stopped before that: the
+// session is recorded as completed by then, and nothing else would read
+// its result again. An item whose session was accepted has had a session
 // start, so one that is still ready is moved as the start of its session
-// moves it; the step that follows is the one of an implementing item.
-func (s *Service) implemented(ctx context.Context, n int64, res session.RunResult) (bool, error) {
+// moves it. A document whose open items cannot be read is forgotten with
+// the error: what a session wrote of itself holds no item up.
+func (s *Service) accepted(ctx context.Context, n int64) error {
+	result, kept, err := s.keptResult(ctx, n)
+	if err != nil || !kept {
+		return err
+	}
 	it, err := s.items.Get(ctx, n)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if it.State == item.StateReady {
 		// A move that is refused was made by the event's reader meanwhile.
 		if _, err := s.items.Transition(ctx, n, item.StateImplementing, startReason); err != nil && !errors.Is(err, item.ErrTransition) {
-			return false, err
+			return err
 		}
 	}
-	if err := s.HandleResult(ctx, n, res.ResultFile); err != nil {
+	if err := s.HandleResult(ctx, n, result); err != nil {
+		if errors.Is(err, errOpenItems) {
+			return errors.Join(err, s.forgetResult(ctx, n))
+		}
+		return err
+	}
+	return s.forgetResult(ctx, n)
+}
+
+// implemented is what follows an implementer session of the item n that
+// completed, and so was accepted: the open items its result names become
+// linked items, and the version it pushed is evaluated. It reports whether
+// the step goes on; the step that follows is the one of an implementing
+// item.
+func (s *Service) implemented(ctx context.Context, n int64) (bool, error) {
+	if err := s.accepted(ctx, n); err != nil {
 		return false, err
 	}
 	rec, err := s.changes.Get(ctx, n)
