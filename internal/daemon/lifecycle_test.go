@@ -346,13 +346,28 @@ func TestDaemon_AbandonsAStuckShutdownStep(t *testing.T) {
 	h := hubtest.New(t)
 	worker, approver := h.GoodTokens()
 	f := writeConfig(t, hubLines(h.URL(), worker, approver))
-	r := startDaemon(t, f, daemon.Env{StepDeadline: 100 * time.Millisecond, ExitDeadline: 200 * time.Millisecond})
+	// The deadlines are far apart, and the exit deadline far from what the
+	// rest of a shutdown takes on a loaded machine: what ended the daemon
+	// is read from what it did, not from a clock.
+	const stepDeadline = 500 * time.Millisecond
+	r := startDaemon(t, f, daemon.Env{StepDeadline: stepDeadline, ExitDeadline: time.Minute})
+	var before, after atomic.Int32
+	r.d.OnShutdown("before", func(context.Context) error {
+		before.Add(1)
+		return nil
+	})
+	entered := make(chan struct{})
 	release := make(chan struct{})
 	// The step ignores its context, as a stuck one does; it is let go when
 	// the test ends, so that its goroutine does not outlive the test.
 	t.Cleanup(func() { close(release) })
 	r.d.OnShutdown("stuck", func(context.Context) error {
+		close(entered)
 		<-release
+		return nil
+	})
+	r.d.OnShutdown("after", func(context.Context) error {
+		after.Add(1)
 		return nil
 	})
 
@@ -364,11 +379,29 @@ func TestDaemon_AbandonsAStuckShutdownStep(t *testing.T) {
 	if code != 0 {
 		t.Errorf("exit code = %d, want 0", code)
 	}
-	if elapsed >= 200*time.Millisecond {
-		t.Errorf("the daemon returned %v after the signal, want under 200ms", elapsed)
+	select {
+	case <-entered:
+	default:
+		t.Fatalf("the step \"stuck\" was not started within the step deadline; stderr %q", r.stderr.String())
 	}
-	if got := r.stderr.String(); !strings.Contains(got, `"stuck"`) {
-		t.Errorf("stderr = %q, want a line naming the step \"stuck\"", got)
+	if n := before.Load(); n != 1 {
+		t.Errorf("the step before the stuck one ran %d times, want once", n)
+	}
+	if elapsed < stepDeadline {
+		t.Errorf("the daemon returned %v after the signal, want the stuck step held until its deadline of %v", elapsed, stepDeadline)
+	}
+	stderr := r.stderr.String()
+	if want := `shutdown step "stuck" abandoned`; !strings.Contains(stderr, want) {
+		t.Errorf("stderr = %q, want the line %q", stderr, want)
+	}
+	if n := after.Load(); n != 0 {
+		t.Errorf("the step after the stuck one ran %d times, want it not started", n)
+	}
+	if want := `shutdown step "after" not started`; !strings.Contains(stderr, want) {
+		t.Errorf("stderr = %q, want a line starting %q", stderr, want)
+	}
+	if strings.Contains(stderr, "exit deadline") {
+		t.Errorf("stderr = %q, want the shutdown finished, not cut off at the exit deadline", stderr)
 	}
 }
 
