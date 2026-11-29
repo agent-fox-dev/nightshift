@@ -29,6 +29,7 @@ configuration file; see [cli.md](cli.md) for its flags and environment.
 | `[items] max_sessions` | the implementer and reviewer sessions of one item between two answers of the person, 2 to 100 | `12` |
 | `[limits] daily_tokens` | the daily token limit a workspace gets at its registration | `50000000` |
 | `[gate] timeout` | how long one command of a package's gate (its linter, its tests) may run, a Go duration | `"30m"` |
+| `[brief] at` | the time of day, `HH:MM` on the 24-hour clock in the daemon's time zone, the daily brief is made at (see *Telling the person*); anything else fails the start check `config` with `config: brief.at must be HH:MM` | `"08:00"` |
 
 A leading `~/` in `token_file`, `clones_dir`, `[store] path` and
 `[sessions] dir` is the home directory of the daemon's user. With a session
@@ -150,12 +151,17 @@ diverged from the hub or failed its sixth sync in a row, once while its
 `origin` decision is open), and a
 workspace turns `red` because its health command failed on a landed commit
 or on a tip a sync brought in (`workspace_red`, with the workspace, the
-item where there is one, and its thread, once per failure); a later
-package adds `brief`.
+item where there is one, and its thread, once per failure), and the daily
+brief is written (`brief`, with the brief thread's path and neither a
+workspace nor an item, once a day at `[brief] at` when there is something
+to say).
 
 ```toml
 [notify]
 command = "~/bin/tell-me"
+
+[brief]
+at = "07:30"
 ```
 
 The command gets one JSON document on its standard input, which is then
@@ -224,7 +230,11 @@ Both are personal access tokens of the person's Parley account
   itself. It holds `workspaces:write`, `git:write`, `git:read`,
   `changes:write`, `checks:write`, `tokens:manage`, `forge:write`,
   `sessions:write` and `audit:read`, by these exact names. It is not bound
-  to a workspace and does not hold `changes:approve`.
+  to a workspace and does not hold `changes:approve`. Its `forge:write` is
+  what the write-back to an imported issue uses (its comments and its
+  close); the workspace needs a forge credential on the hub for those to
+  reach the forge, and a write the hub refuses is tried again for a day,
+  then noted in the item's thread.
 - The **approver token** is used only to record the person's approval. It
   holds `changes:read` and `changes:approve`.
 
@@ -251,6 +261,7 @@ listener, no store, no token file.
 | a key the daemon does not know | `config: unknown key "hub.endpont"` |
 | a required key is missing | `config: hub.endpoint is not set` (then `hub.worker_token`, `hub.approver_token`) |
 | a limit out of its range | `config: sessions.max_parallel must be between 1 and 16`, `config: items.max_sessions must be between 2 and 100` |
+| `[brief] at` that is not `HH:MM` from `00:00` to `23:59` | `config: brief.at must be HH:MM` |
 | a limit not above zero | `config: sessions.stall must be greater than 0` (also `sessions.max_tokens`, `limits.daily_tokens`, `gate.timeout`) |
 
 **`hub`** asks `GET <endpoint>/readyz` and fails unless it answers `200`

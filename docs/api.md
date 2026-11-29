@@ -638,6 +638,12 @@ thread unread. The events are `session.started`, whose data is `session`
 `session.ended`, whose data has these and `outcome` (`completed`, `failed`
 or `interrupted`), `reason` (left out when empty) and `tokens`.
 
+A session that belongs to no item, a rule's (see *The kind `rule`*), is
+asked with a scope: a workspace, a thread and a key (`rule-<decision id>`).
+It is recorded on the hub on the scope's workspace with `{"scope": <key>}`
+as `metadata`, its entries go to the scope's thread, its events carry
+`item` 0, and its tokens count toward the workspace's daily limit.
+
 When a workspace's count of the day reaches its daily limit, the
 workspace's thread gets one entry of the kind `daily_limit` per day,
 unread: `daily limit reached: <count> of <limit> tokens`.
@@ -650,6 +656,123 @@ the session's token; for a running session, the lines so far. A session nightshi
 `404 not_found` with `no session <id>`; a stream removed 30 days after the
 session ended is `404 not_found` with `the stream of session <id> is no
 longer kept`.
+
+## Outcome numbers
+
+### `GET /api/v1/stats`
+
+The outcome numbers of each registered workspace in order of slug, or of
+the one `workspace=<slug>` names, over the `days=<N>` times 24 hours before
+the request (`N` from 1 to 365, 30 when absent). `200`:
+
+```json
+{"days": 30, "workspaces": [{"workspace": "demo", "done": 2, "abandoned": 1,
+  "first_pass": 50, "sessions_per_item": 4, "reverted": 1, "taken_over": 1,
+  "decisions_per_done_item": 1.5, "decision_wait_seconds": 7200,
+  "creation_to_done_seconds": 50400, "tokens_per_done_item": 1175}]}
+```
+
+The done items are the workspace's items in `done` whose state began in
+that time; for one workspace:
+
+| Member | Counted as |
+|---|---|
+| `done`, `abandoned` | the items in that state whose state began in that time |
+| `first_pass` | the share of the done items, in whole percent rounded to the nearest, for which no implementer session started after the end of the item's first implementer session that `completed` (an item without one counts) |
+| `sessions_per_item` | the median, over the done items, of the sessions recorded for the item, of every role and outcome |
+| `reverted` | the items whose thread holds, in that time, an entry `state` whose text begins `verifying -> awaiting_approval`, each once |
+| `taken_over` | the items whose thread holds, in that time, an entry `taken_over`, each once |
+| `decisions_per_done_item` | the answered decisions of the done items' threads divided by the number of done items, to one decimal |
+| `decision_wait_seconds` | the median, over the decisions of the workspace's threads (its items' and its own) answered in that time, of the seconds from opening to answer |
+| `creation_to_done_seconds` | the median, over the done items, of the seconds from creation to `done` |
+| `tokens_per_done_item` | the median, over the done items, of the input, cache-creation and output tokens of the item's sessions |
+
+A median of an even number of values is the mean of the two in the middle.
+The four counts are `0` when nothing is counted; the six other members are
+`null` when there is no done item, and `decision_wait_seconds` when no
+decision was answered. A `days` that is not a decimal integer from 1 to
+365 is `400 invalid_request`; a workspace that is not registered, `404
+not_found`.
+
+## The daily brief
+
+Once a day, when the time in the daemon's time zone reaches `[brief].at`
+(`08:00` unless configured) and no brief was made for that day, nightshift
+looks back from that moment to the time of the brief thread's last `brief`
+entry, or 24 hours when there is none. When an item of any workspace was
+created or changed its state in that period, or a decision is open, it
+appends the brief as one entry of the kind `brief` to the brief thread,
+marking it unread, and runs the notification command with the event
+`brief` and the brief thread's path; otherwise it writes nothing. Either
+way the day is recorded as made, and no later check that day makes one. A
+brief whose time passed while the daemon was stopped is made at the next
+start on that day; a day that passed entirely is not made up.
+
+The text has one block per registered workspace, in order of slug; a list
+with nothing in it is left out with its heading, while `tokens` and the
+closing numbers are always there:
+
+```text
+brief 2026-11-27T07:00:00Z to 2026-11-28T07:00:00Z
+
+demo
+  done:
+    #12 Add a greeting endpoint: change 41 is on origin as 7c1e9a2; 54200 tokens spent
+      outside the plan: docs/api.md, internal/api/server.go
+  reverted:
+    #13 Cache the greeting
+  abandoned:
+    #14 Rename the endpoint
+  decisions open:
+    5 plan 1d 3h: Approve the plan for item 15?
+  waiting:
+    #15 awaiting_approval: decision 5 (plan)
+    #16 ready: the daily limit
+  tokens: planner 1200, implementer 50000, reviewer 3000, total 54200 of 50000000 a day
+  last 30 days:
+    done 4, abandoned 1
+    first pass 75%, sessions per item 3
+    reverted 0, taken over 1
+    decisions per done item 1.5, decision wait 2h 10m
+    creation to done 5h 3m
+    tokens per done item 1200000
+```
+
+- `done:` the items that reached `done` in the period, each with the text
+  of its last `published` entry and, on a line of its own, the files of its
+  last evaluated version outside its plan, where there are any; `reverted:`
+  the items whose thread holds, in the period, a `state` entry beginning
+  `verifying -> awaiting_approval`; `abandoned:` the items that became
+  `abandoned` in it; each list by item number.
+- `decisions open:` every open decision of the workspace's threads, oldest
+  first, with its age at the end of the period.
+- `waiting:` every item neither `done` nor `abandoned` that waits: for its
+  oldest open decision, else `taken over`, else `paused`, else what the
+  scheduler reports (`a free session`, `the hub`, `the daily limit`, a
+  start guard's reason).
+- `tokens:` the tokens of the workspace's sessions that ended in the
+  period, per role and in total, beside its daily limit; `last 30 days:`
+  the outcome numbers as `nightshift stats` prints them.
+- A duration is `<d>d <h>h` from 24 hours on, `<h>h <m>m` from one hour on,
+  else `<m>m`, rounded down; the times of the first line are RFC 3339 UTC.
+
+### `GET /api/v1/brief`
+
+The brief of the time from the brief thread's last `brief` entry (24 hours
+back without one) to the request, also when the daily brief would be left
+out; it stores no entry, records no day and sends no notification. `200`:
+
+```json
+{"since": "…", "until": "…", "text": "brief … to …\n\ndemo\n…",
+ "workspaces": [{"workspace": "demo",
+   "done": [{"item": 12, "title": "…", "published": "change 41 is on origin as 7c1e9a2; 54200 tokens spent",
+             "outside_plan": ["docs/api.md"]}],
+   "reverted": [{"item": 13, "title": "…"}], "abandoned": [{"item": 14, "title": "…"}],
+   "decisions": [{"id": 5, "kind": "plan", "question": "…", "opened_at": "…", "age_seconds": 97200}],
+   "waiting": [{"item": 15, "state": "awaiting_approval", "waits_for": "decision 5 (plan)"}],
+   "tokens": {"planner": 1200, "implementer": 50000, "reviewer": 3000, "total": 54200, "daily_limit": 50000000},
+   "outcomes": {"workspace": "demo", "done": 4, "…": "as GET /api/v1/stats"}}]}
+```
 
 ## Threads
 
@@ -1176,6 +1299,97 @@ output tokens of every session of the item and of the repair items of its
 incidents. `push` and `published` are written before the item moves to
 `done`.
 
+### The kind `rule`
+
+An answer given with `"record": true` to a decision of any kind but `rule`,
+of a workspace's or an item's thread, is kept as a **rule** of that
+workspace: one per decision, found when `decision.answered` is appended and
+again at every start. nightshift creates the fork `<slug>--rule-<decision
+id>` (`auto_change: false`; one there already is taken), chooses the
+rule's target once from the fork's default branch (`adr` where
+`docs/adr/` holds an entry, else `steering` where `.specs/steering.md`
+exists, else `decisions`) and starts a planner session of the scope
+`rule-<decision id>` on the branch `rule-<decision id>-<n>`, given the
+input `rule` (`{decision, kind, question, answer, comment, target}`). The
+session is started after the sessions of `ready` items, and not while the
+hub is unavailable, the workspace is paused or its daily limit is reached.
+
+When the session completed, the hub's diff of the branch against the
+fork's default branch must hold exactly one file: for `adr` one added
+directly in `docs/adr/`, for `steering` `.specs/steering.md` modified with
+no line removed and no unchanged line after the first added one, for
+`decisions` one added under `docs/decisions/`. Then nightshift opens the
+change (`Rule: <question>`, intent `Recorded from decision <id>:
+<question>`) and the decision of the kind `rule` in the thread of the
+decision it came from:
+
+- question `Add this rule to <slug>?`; evidence `rule` (the added lines),
+  `file` (the path) and `change` (`<slug>#<number>`); recommended
+  `approve`; it blocks `nothing`, and an open `rule` decision holds no
+  item: it is not the item's `waiting_on`, and abandoning the item, a note
+  or a give back does not close it (ADR 12).
+
+| Option | `does` | Comment |
+|---|---|---|
+| `approve` | `lands the rule's change` | |
+| `revise` | `has the rule written again with the comment` | required |
+| `discard` | `abandons the rule's change` | |
+
+A session that failed, or a branch whose diff holds no file (`no rule
+written`), another file (`rule change touches <path>`) or the allowed file
+in another form (`rule change alters <path>`), opens no change, and the
+session is started once more, on a new branch while the rule has no
+change; the second failure in a row ends the rule, abandons its change
+where it has one and writes `rule_failed`. An interrupted session is
+started again and counts as no failure. A `rule` decision answered with
+`--record` starts no further rule.
+
+`approve` lands the rule when its workspace is `green` and not paused, the
+hub is available and the sync from origin before the landing passed; until
+then it waits and reports nothing. nightshift then reports
+`nightshift-gate`, `nightshift-review` and `nightshift-release` as
+`passed` on the change's current version with the summary `rule approved
+by the owner` and asks the hub to land that version. Once landed, the
+health command runs on the landed commit and, when it passed, the default
+branch is pushed to origin once; a failure of either leaves the rule
+landed, and its commit reaches origin with the next push of the branch.
+Any other answer of the land fails the rule and abandons its change.
+`revise` has the session write the rule again on the change's branch with
+the comment, and a new `rule` decision opens for the new version.
+`discard`, or a `rule` decision closed unanswered, abandons the change.
+
+The entries of a rule, in the thread of the decision it came from:
+
+| Kind | Text | Unread |
+|---|---|---|
+| `rule_landed` | `rule for decision <id> landed as <commit>` | no |
+| `rule_published` | `rule for decision <id> is on origin` | no |
+| `rule_discarded` | `rule for decision <id> discarded` | no |
+| `rule_failed` | `rule for decision <id> not written: <reason>; <reason>`, or `rule for decision <id> not landed: <kind>[: <reason>]` (the land's outcome: `conflict`, `pending_approval`, `pending`, `blocked`, `version_mismatch`, `failed`, or `change abandoned`) | yes |
+
+### Writing back to the issue
+
+For an item imported from an issue, and no other, nightshift writes to that
+issue through the hub's forge routes, with the worker token:
+
+| When | Comment |
+|---|---|
+| the item becomes `ready` from `planning` or `awaiting_approval` | `nightshift: the plan is approved. The work is change <number> of <slug> on <hub endpoint>.` |
+| the item becomes `done` | `nightshift: done. Commit <landed commit> is on origin.`, then the issue is closed |
+| the item moves from `verifying` to `awaiting_approval` | `nightshift: the change was reverted after a failed health command.` |
+| the item becomes `abandoned` | `nightshift: the item was abandoned.` |
+
+Each write is stored when the item moves and sent afterwards, its comment
+with the `Idempotency-Key` `nightshift-forge-<write id>`, the close without
+a body once the comment was taken; the writes of one item go in the order
+they arose. A call that fails, or cannot be sent while the hub is
+unavailable, is tried again every 10 minutes and never holds the item
+back; one that still fails 24 hours after its first try is given up with
+the entry `forge_failed` (`could not write to issue #<N>: <error_type>:
+<message>`, not marking the thread unread). At a start, a `done` or
+`abandoned` item of an issue with no write for that state gets one. No
+labels are written.
+
 ### The option `take_over`
 
 The kinds `session_failed`, `session_limit`, `review_disagreement`,
@@ -1214,7 +1428,8 @@ invalid_request`.
 ### `POST /api/v1/decisions/{id}/answer`
 
 `{"option", "comment"?, "record"?}` answers an open decision; `200` answers
-the decision, `answered`. The refusals, which change nothing:
+the decision, `answered`. `record: true` keeps the answer as a rule of the
+workspace (see *The kind `rule`*). The refusals, which change nothing:
 
 | Status | `error_type` | When |
 |---|---|---|
