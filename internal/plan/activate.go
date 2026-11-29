@@ -29,8 +29,8 @@ const (
 	// and after its activation.
 	statusDraft  = "draft"
 	statusActive = "active"
-	// activateTimeout bounds the activation command and each git command
-	// of an activation.
+	// activateTimeout bounds each git command of an activation, and the
+	// activation command where the service was given no time-out for it.
 	activateTimeout = 10 * time.Minute
 	// activateTail is how many of the last lines of a refused activation
 	// the person is shown.
@@ -161,13 +161,13 @@ func (s *Service) activateOnBranch(ctx context.Context, it item.Item, p Plan) (A
 		}
 	}
 	res, err := s.runner.Run(ctx, command.Spec{Dir: clone, Line: command.Quote(exe) + " " + ActivateArg + " " + dir,
-		Timeout: activateTimeout, TailLines: activateTail})
+		Timeout: s.activation, TailLines: activateTail})
 	if err != nil {
 		return act, fmt.Errorf("item %d: activating the package %s: %w", it.Number, act.Package, err)
 	}
 	switch {
 	case res.TimedOut:
-		return act, fmt.Errorf("item %d: activating the package %s: timed out after %v", it.Number, act.Package, activateTimeout)
+		return act, fmt.Errorf("item %d: activating the package %s: timed out after %v", it.Number, act.Package, s.activation)
 	case res.ExitCode == refusedExit:
 		act.Refused, act.Output = true, res.Tail
 		if len(act.Output) == 0 {
