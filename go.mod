@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/agent-fox-dev/agentkit-go v0.11.0
-	github.com/agent-fox-dev/spec v1.6.1
+	github.com/agent-fox-dev/spec v1.6.2
 	modernc.org/sqlite v1.63.0
 )
 
