@@ -10,8 +10,8 @@ github.com/OpenRouterTeam/go-sdk v0.9.143 h1:+iMbEaDBoq0ZGoYtGvgIXOoWAnnFPp6p22y
 github.com/OpenRouterTeam/go-sdk v0.9.143/go.mod h1:4a0ze9dCIvO81DQGO5ZmCZsHLCmglMwwp8pZfKkEicE=
 github.com/agent-fox-dev/agentkit-go v0.11.0 h1:S3QGH3SGL1k9vOtA0v+Pq3cj9quVhi9miKGIEc6CdBc=
 github.com/agent-fox-dev/agentkit-go v0.11.0/go.mod h1:5pDOULAggGq1z0q1PczzvH5HKJtiW01l7GHKG3f0DJ0=
-github.com/agent-fox-dev/spec v1.6.1 h1:nX0PcqscAbr5b04JZJlUd9s2ZKRcB67UhspYMyoLPQE=
-github.com/agent-fox-dev/spec v1.6.1/go.mod h1:kAp5UGd6y6mQHjPXgp2UtXDHoFznR0ezXfiEFTMj2eE=
+github.com/agent-fox-dev/spec v1.6.2 h1:GXY6nglDJltrx2J+K8JIr1IkB8/h3yJIOR78xDyqEoY=
+github.com/agent-fox-dev/spec v1.6.2/go.mod h1:uzoF9rXeiNMvgx5z3ZWZ0bEz7Qj07T6TphGiY6WbW3c=
 github.com/anthropics/anthropic-sdk-go v1.84.0 h1:mnAhggc5H5A98JYmhQELT+j4J89PYBFKnnSvUTNwNd8=
 github.com/anthropics/anthropic-sdk-go v1.84.0/go.mod h1:GThfYqPJoaQ/6pmibCI98Cr4y5su2FXMUHn3NrSSnIc=
 github.com/aws/aws-sdk-go-v2 v1.48.2 h1:TDS0/5Z/UjdvmB0jg+8j6a80n5OCRyvrn3aOtZ6z0M4=
