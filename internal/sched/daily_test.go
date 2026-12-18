@@ -10,6 +10,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
@@ -22,7 +23,7 @@ type dailyFixture struct {
 	lim  *limits
 }
 
-func newDailyFixture(t *testing.T, c *clock, lim *limits) *dailyFixture {
+func newDailyFixture(t *testing.T, c *statstest.Clock, lim *limits) *dailyFixture {
 	t.Helper()
 	d := &dailyFixture{path: storetest.Path(t), lim: lim}
 	d.open(t, c)
@@ -30,7 +31,7 @@ func newDailyFixture(t *testing.T, c *clock, lim *limits) *dailyFixture {
 }
 
 // open opens the store file and builds the fixture over it.
-func (d *dailyFixture) open(t *testing.T, c *clock) {
+func (d *dailyFixture) open(t *testing.T, c *statstest.Clock) {
 	t.Helper()
 	st, err := store.Open(d.path)
 	if err != nil {
@@ -61,7 +62,7 @@ func TestObserveUsage_CountsAWorkspacesTokensByLocalDay(t *testing.T) {
 	east := time.FixedZone("UTC+2", 2*60*60)
 	lateEvening := time.Date(2026, 11, 28, 23, 59, 0, 0, east)
 	afterMidnight := time.Date(2026, 11, 29, 0, 1, 0, 0, east)
-	f := newDailyFixture(t, &clock{now: lateEvening}, &limits{})
+	f := newDailyFixture(t, statstest.NewClock(lateEvening), &limits{})
 
 	f.observe("demo", 100)
 	f.clock.Set(afterMidnight)
@@ -113,7 +114,7 @@ func TestRunSession_HoldsAWorkspacesSessionsAtItsDailyLimit(t *testing.T) {
 			lim := &limits{}
 			lim.set("demo", 1000)
 			lim.set("other", 1000)
-			f := newDailyFixture(t, &clock{now: t0}, lim)
+			f := newDailyFixture(t, statstest.NewClock(t0), lim)
 			steps := &counter{}
 			f.sched.RegisterStep(item.StatePlanning, func(_ context.Context, it item.Item) error {
 				steps.add(it.Number)
@@ -168,7 +169,7 @@ func TestObserveUsage_WritesTheDailyLimitReachedOncePerDay(t *testing.T) {
 	ctx := context.Background()
 	lim := &limits{}
 	lim.set("demo", 1000)
-	f := newDailyFixture(t, &clock{now: t0}, lim)
+	f := newDailyFixture(t, statstest.NewClock(t0), lim)
 	reached := func(t *testing.T) ([]string, bool) {
 		t.Helper()
 		th, err := f.inbox.WorkspaceThread(ctx, "demo")
@@ -232,7 +233,7 @@ func TestPass_WritesTheDailyLimitReachedThatWasNotWritten(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	lim := &limits{}
-	f := newDailyFixture(t, &clock{now: t0}, lim)
+	f := newDailyFixture(t, statstest.NewClock(t0), lim)
 	// The count is above the limit with the day's entry unwritten, as
 	// after a failure between the two.
 	f.observe("demo", 700)

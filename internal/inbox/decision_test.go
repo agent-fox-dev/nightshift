@@ -13,6 +13,7 @@ import (
 
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
@@ -216,7 +217,7 @@ func TestAnswer_HasTheHandlerCarryItOut(t *testing.T) {
 
 	t.Run("at the next start", func(t *testing.T) {
 		t.Parallel()
-		path, c := storetest.Path(t), &clock{now: t0}
+		path, c := storetest.Path(t), statstest.NewClock(t0)
 		first := openFixture(t, path, c)
 		th := first.itemThread(t, 12)
 		first.declareTest(t)

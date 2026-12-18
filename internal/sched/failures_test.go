@@ -12,6 +12,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
@@ -262,7 +263,7 @@ func TestRunSession_LeavesTheFailuresAsTheyWereAtAnInterruption(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			path := storetest.Path(t)
-			f := newFixtureAt(t, path, &clock{now: t0}, 3)
+			f := newFixtureAt(t, path, statstest.NewClock(t0), 3)
 			f.items.OnAbandon("sessions", func(ctx context.Context, it item.Item) error { return f.runner.Interrupt(ctx, it.Number) })
 			newStepper(f, []action{{step: "implement", result: failed("a", "/streams/a.jsonl")}, {step: "implement", result: blocks}})
 			n := f.in(t, item.StateImplementing).Number

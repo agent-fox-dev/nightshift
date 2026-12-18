@@ -20,12 +20,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/spec/afspec"
+
 	"github.com/agent-fox-dev/nightshift/internal/api"
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
@@ -33,8 +36,6 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
-	"github.com/agent-fox-dev/nightshift/internal/workspace"
-	"github.com/agent-fox-dev/spec/afspec"
 )
 
 const clientToken = "client-token"
@@ -47,24 +48,6 @@ func TestMain(m *testing.M) {
 		os.Exit(plan.ActivateMain(os.Args[2:], os.Stderr))
 	}
 	os.Exit(m.Run())
-}
-
-// registered is a workspace source holding the slugs it lists.
-type registered []string
-
-func (r registered) Get(_ context.Context, slug string) (workspace.Workspace, error) {
-	if !slices.Contains(r, slug) {
-		return workspace.Workspace{}, fmt.Errorf("workspace %s: %w", slug, workspace.ErrNotFound)
-	}
-	return workspace.Workspace{Slug: slug}, nil
-}
-
-func (r registered) List(context.Context) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, len(r))
-	for i, slug := range r {
-		out[i] = workspace.Workspace{Slug: slug}
-	}
-	return out, nil
 }
 
 // fakeSessions stands in for the scheduler's RunSession: it records every
@@ -351,7 +334,7 @@ func (f *fixture) start(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.log = log
-	ws := registered{"demo", "other"}
+	ws := impltest.Registered{"demo", "other"}
 	f.inbox = inbox.New(st, log, time.Now, ws)
 	f.items = item.New(st, f.inbox, log, ws, time.Now, io.Discard, item.WithHub(f.client),
 		item.WithCheckout(func(context.Context, string) (string, error) { return packageTree(t), nil }))

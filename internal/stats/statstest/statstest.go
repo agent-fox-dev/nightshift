@@ -20,11 +20,15 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/store"
 )
 
-// Clock is a time the test moves by hand.
+// Clock is a time the test moves by hand, safe for concurrent use. The
+// tests of other packages share it as their settable clock.
 type Clock struct {
 	mu  sync.Mutex
 	now time.Time
 }
+
+// NewClock is a clock at t.
+func NewClock(t time.Time) *Clock { return &Clock{now: t} }
 
 // Now is the clock's time.
 func (c *Clock) Now() time.Time {
@@ -38,6 +42,13 @@ func (c *Clock) Set(t time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = t
+}
+
+// Add moves the clock on by d.
+func (c *Clock) Add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
 }
 
 // Seed is the real item service, inbox and session records over a store,
@@ -58,7 +69,7 @@ type Seed struct {
 // the decision kind test, whose one option is yes, declared.
 func New(t *testing.T, st *store.Store, ws inbox.Workspaces, start time.Time) *Seed {
 	t.Helper()
-	c := &Clock{now: start}
+	c := NewClock(start)
 	log, err := event.Open(st, c.Now)
 	if err != nil {
 		t.Fatal(err)

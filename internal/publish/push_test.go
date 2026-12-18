@@ -215,7 +215,7 @@ func TestPublishStep_TriesAFailedPushAgainAMinuteApartAndThenHolds(t *testing.T)
 
 			at := t0
 			for try := 1; try <= tc.retries+1; try++ {
-				f.clock.set(at)
+				f.clock.Set(at)
 				f.step(t, it.Number)
 				if got := len(f.pushes()); got != try {
 					t.Fatalf("at %s the hub saw %d pushes, want %d", at.Sub(t0), got, try)
@@ -228,7 +228,7 @@ func TestPublishStep_TriesAFailedPushAgainAMinuteApartAndThenHolds(t *testing.T)
 						try, got, len(f.decisions(t)))
 				}
 				for _, early := range []time.Duration{time.Second, tc.interval - time.Second} {
-					f.clock.set(at.Add(early))
+					f.clock.Set(at.Add(early))
 					f.step(t, it.Number)
 				}
 				if got := len(f.pushes()); got != try {
@@ -273,19 +273,19 @@ func TestPublishStep_KeepsTheCountOfFailedPushesAcrossARestart(t *testing.T) {
 			it, _, _ := f.publishingItem(t)
 			f.hub.ScriptPush("demo", timeout, timeout, timeout)
 			for i := range 3 {
-				f.clock.set(t0.Add(time.Duration(i) * time.Minute))
+				f.clock.Set(t0.Add(time.Duration(i) * time.Minute))
 				f.step(t, it.Number)
 			}
 
 			f.restart(t)
-			f.clock.set(t0.Add(2*time.Minute + 30*time.Second))
+			f.clock.Set(t0.Add(2*time.Minute + 30*time.Second))
 			f.step(t, it.Number)
 			if got := len(f.pushes()); got != 3 {
 				t.Fatalf("before the time of the next try the hub saw %d pushes after the restart, want 3", got)
 			}
 			f.hub.ScriptPush("demo", tc.after...)
 			for i := range max(1, len(tc.after)) {
-				f.clock.set(t0.Add(time.Duration(3+i) * time.Minute))
+				f.clock.Set(t0.Add(time.Duration(3+i) * time.Minute))
 				f.step(t, it.Number)
 			}
 

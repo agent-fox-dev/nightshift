@@ -26,6 +26,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/policy"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
@@ -33,25 +34,6 @@ import (
 
 // clientToken is the token of the fixture's API server.
 const clientToken = "test-client-token"
-
-// testClock is a clock a test moves.
-type testClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *testClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-// advance moves the clock on by d.
-func (c *testClock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
 
 // call is one call of a function of the implementation the service made.
 type call struct {
@@ -312,7 +294,7 @@ type fixture struct {
 	changes    *fakeChanges
 	impl       *fakeImpl
 	notifier   *fakeNotifier
-	clock      *testClock
+	clock      *statstest.Clock
 	logs       *logBuffer
 	srv        *api.Server
 	svc        *land.Service
@@ -344,7 +326,7 @@ func buildFixture(t *testing.T, keeps bool) *fixture {
 	f := &fixture{
 		hub: h, client: hub.New(h.URL(), worker, approver), worker: worker, approver: approver,
 		changes: &fakeChanges{}, notifier: &fakeNotifier{}, logs: &logBuffer{},
-		clock: &testClock{now: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)},
+		clock: statstest.NewClock(time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)),
 		path:  storetest.Path(t), keeps: keeps,
 	}
 	f.open(t)

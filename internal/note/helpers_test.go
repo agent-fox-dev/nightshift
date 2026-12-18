@@ -23,6 +23,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/note"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
@@ -34,24 +35,6 @@ var t0 = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 
 // greeting is the package a spec item is imported from.
 var greeting = impltest.Package{ID: "12", Name: "greeting"}
-
-// clock is a time the test moves by hand.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) Add(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
 
 // added is a call of AddFinding.
 type added struct {
@@ -240,7 +223,7 @@ func (h *hubState) Available(hub.Credential) bool { return !h.down.Load() }
 // and recording stubs of the planner, the implementer and the lander,
 // mounted on an API server.
 type fixture struct {
-	clock       *clock
+	clock       *statstest.Clock
 	path        string
 	store       *store.Store
 	log         *event.Log
@@ -258,7 +241,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	tr := &trace{}
-	f := &fixture{clock: &clock{now: t0}, path: storetest.Path(t), planner: &planner{}, implementer: &implementer{trace: tr},
+	f := &fixture{clock: statstest.NewClock(t0), path: storetest.Path(t), planner: &planner{}, implementer: &implementer{trace: tr},
 		lander: &lander{trace: tr}, hub: &hubState{}, trace: tr}
 	tr.stored = func() int {
 		var n int

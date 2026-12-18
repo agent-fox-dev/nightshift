@@ -17,59 +17,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/spec/afspec"
+
 	"github.com/agent-fox-dev/nightshift/internal/api"
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
-	"github.com/agent-fox-dev/spec/afspec"
 )
 
 const clientToken = "client-token"
 
 // t0 is the first time of the fixture's clock.
 var t0 = time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
-
-// clock is a time the test moves by hand.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) Add(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
-
-// registered is a workspace source holding the slugs it lists.
-type registered []string
-
-func (r registered) Get(_ context.Context, slug string) (workspace.Workspace, error) {
-	if !slices.Contains(r, slug) {
-		return workspace.Workspace{}, fmt.Errorf("workspace %s: %w", slug, workspace.ErrNotFound)
-	}
-	return workspace.Workspace{Slug: slug}, nil
-}
-
-func (r registered) List(context.Context) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, len(r))
-	for i, slug := range r {
-		out[i] = workspace.Workspace{Slug: slug}
-	}
-	return out, nil
-}
 
 // syncBuffer is the log the service writes to while the test reads it.
 type syncBuffer struct {
@@ -96,7 +63,7 @@ type change struct{ before, after item.Item }
 // template, with the workspaces demo and other registered, both mounted on
 // one API server, and hooks that record every creation and transition.
 type fixture struct {
-	clock  *clock
+	clock  *statstest.Clock
 	store  *store.Store
 	log    *event.Log
 	inbox  *inbox.Inbox
@@ -111,15 +78,15 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	return openFixture(t, storetest.Path(t), &clock{now: t0})
+	return openFixture(t, storetest.Path(t), statstest.NewClock(t0))
 }
 
 // openFixture is the fixture over the store file at path, closed when the
 // test ends if the test has not closed it, so that a test can open one
 // file twice as a restart does.
-func openFixture(t *testing.T, path string, c *clock) *fixture {
+func openFixture(t *testing.T, path string, c *statstest.Clock) *fixture {
 	t.Helper()
-	return buildFixture(t, openStore(t, path), c, registered{"demo", "other"})
+	return buildFixture(t, openStore(t, path), c, impltest.Registered{"demo", "other"})
 }
 
 // openStore opens the store file at path, closed when the test ends if the
@@ -136,7 +103,7 @@ func openStore(t *testing.T, path string) *store.Store {
 
 // buildFixture is the fixture over st, with the workspaces ws knows and
 // the item service built with opts.
-func buildFixture(t *testing.T, st *store.Store, c *clock, ws item.Workspaces, opts ...item.Option) *fixture {
+func buildFixture(t *testing.T, st *store.Store, c *statstest.Clock, ws item.Workspaces, opts ...item.Option) *fixture {
 	t.Helper()
 	log, err := event.Open(st, c.Now)
 	if err != nil {
@@ -420,7 +387,7 @@ func newHubFixture(t *testing.T) *hubFixture {
 	worker, approver := h.GoodTokens()
 	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
 	hf := &hubFixture{hub: h, hc: hub.New(h.URL(), worker, approver), worker: worker, tree: specTree(t)}
-	hf.fixture = buildFixture(t, openStore(t, storetest.Path(t)), &clock{now: t0}, registered{"demo", "other"},
+	hf.fixture = buildFixture(t, openStore(t, storetest.Path(t)), statstest.NewClock(t0), impltest.Registered{"demo", "other"},
 		item.WithHub(hf.hc), item.WithCheckout(hf.checkout))
 	return hf
 }
@@ -497,7 +464,7 @@ func newWorkspaceFixture(t *testing.T) *workspaceFixture {
 			t.Fatalf("registering %s: %v", slug, err)
 		}
 	}
-	wf.fixture = buildFixture(t, st, &clock{now: t0}, wf.workspaces,
+	wf.fixture = buildFixture(t, st, statstest.NewClock(t0), wf.workspaces,
 		item.WithHub(hc), item.WithCheckout(item.HubCheckout(hc, wf.workspaces, runner, wf.clones)))
 	wf.items.RegisterWith(wf.workspaces)
 	wf.workspaces.Mount(wf.srv)

@@ -16,10 +16,12 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/api"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
@@ -34,46 +36,6 @@ func at(n int) time.Time { return t0.Add(time.Duration(n) * time.Minute) }
 
 // waitTimeout bounds how long a test waits for the scheduler's goroutines.
 const waitTimeout = 5 * time.Second
-
-// clock is a time the test sets by hand.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) Set(t time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = t
-}
-
-// registered is a workspace source holding the slugs it lists.
-type registered []string
-
-func (r registered) Get(_ context.Context, slug string) (workspace.Workspace, error) {
-	if !slices.Contains(r, slug) {
-		return workspace.Workspace{}, fmt.Errorf("workspace %s: %w", slug, workspace.ErrNotFound)
-	}
-	return workspace.Workspace{Slug: slug}, nil
-}
-
-func (r registered) Object(w workspace.Workspace) map[string]any {
-	return map[string]any{"slug": w.Slug}
-}
-
-func (r registered) List(context.Context) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, len(r))
-	for i, slug := range r {
-		out[i] = workspace.Workspace{Slug: slug}
-	}
-	return out, nil
-}
 
 // syncBuffer is the log the scheduler writes to while the test reads it.
 type syncBuffer struct {
@@ -322,7 +284,7 @@ func (l *limits) set(slug string, n int64) {
 // scheduler's routes mounted. The scheduler is told when an item becomes
 // ready, and is stopped when the test ends.
 type fixture struct {
-	clock  *clock
+	clock  *statstest.Clock
 	store  *store.Store
 	log    *event.Log
 	inbox  *inbox.Inbox
@@ -339,17 +301,17 @@ type fixture struct {
 // by opts.
 func newFixture(t *testing.T, maxParallel int, opts ...func(*sched.Config)) *fixture {
 	t.Helper()
-	return newFixtureOn(t, storetest.Open(t), &clock{now: t0}, maxParallel, opts...)
+	return newFixtureOn(t, storetest.Open(t), statstest.NewClock(t0), maxParallel, opts...)
 }
 
 // newFixtureOn is a fixture over the store st with the clock c.
-func newFixtureOn(t *testing.T, st *store.Store, c *clock, maxParallel int, opts ...func(*sched.Config)) *fixture {
+func newFixtureOn(t *testing.T, st *store.Store, c *statstest.Clock, maxParallel int, opts ...func(*sched.Config)) *fixture {
 	t.Helper()
 	log, err := event.Open(st, c.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws := registered{"demo", "other"}
+	ws := impltest.Registered{"demo", "other"}
 	f := &fixture{clock: c, store: st, log: log, runner: &fakeRunner{clock: c.Now, workspaces: map[int64]string{}},
 		hub: &hubStub{}, logged: &syncBuffer{}}
 	f.inbox = inbox.New(st, log, c.Now, ws)
@@ -385,7 +347,7 @@ func newFixtureOn(t *testing.T, st *store.Store, c *clock, maxParallel int, opts
 
 // newFixtureAt is a fixture over the store file at path, opened for it and
 // closed when the test ends.
-func newFixtureAt(t *testing.T, path string, c *clock, maxParallel int, opts ...func(*sched.Config)) *fixture {
+func newFixtureAt(t *testing.T, path string, c *statstest.Clock, maxParallel int, opts ...func(*sched.Config)) *fixture {
 	t.Helper()
 	st, err := store.Open(path)
 	if err != nil {

@@ -23,6 +23,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/publish"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
@@ -30,25 +31,6 @@ import (
 
 // t0 is the time the fixture's clock starts at.
 var t0 = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
-
-// testClock is a clock a test moves.
-type testClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *testClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-// set moves the clock to at.
-func (c *testClock) set(at time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = at
-}
 
 // fakeWorkspaces stands in for the workspace service: every workspace is
 // in the state it was last set to, green at first, and every SetState and
@@ -345,7 +327,7 @@ type fixture struct {
 	changes  *fakeChanges
 	health   *fakeHealth
 	notifier *fakeNotifier
-	clock    *testClock
+	clock    *statstest.Clock
 	timers   *fakeTimers
 	sched    *impltest.Scheduler
 	real     bool
@@ -373,7 +355,7 @@ func build(t *testing.T, real bool, cfg ...func(*publish.Config)) *fixture {
 	f := &fixture{
 		hub: h, repo: h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"}), path: storetest.Path(t),
 		ws: &fakeWorkspaces{states: map[string]workspace.State{}}, changes: &fakeChanges{records: map[int64]change.Record{}},
-		health: &fakeHealth{pending: map[string]bool{}, passed: map[string]bool{}, repairs: map[int64][]int64{}}, notifier: &fakeNotifier{}, clock: &testClock{now: t0},
+		health: &fakeHealth{pending: map[string]bool{}, passed: map[string]bool{}, repairs: map[int64][]int64{}}, notifier: &fakeNotifier{}, clock: statstest.NewClock(t0),
 		timers: &fakeTimers{}, sched: &impltest.Scheduler{}, real: real, cfg: func(*publish.Config) {},
 	}
 	if len(cfg) > 0 {

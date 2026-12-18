@@ -26,6 +26,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
@@ -119,25 +120,6 @@ func (k *keptPlans) prepare(name string) func(ctx context.Context, n int64) erro
 	return k.prepares[name]
 }
 
-// testClock is a clock a test moves.
-type testClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *testClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-// advance moves the clock on by d.
-func (c *testClock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
-
 // lockedBuffer is a buffer the service's goroutines and the test share.
 type lockedBuffer struct {
 	mu  sync.Mutex
@@ -177,7 +159,7 @@ type fixture struct {
 	changes  *change.Service
 	plans    *keptPlans
 	sessions *impltest.Scheduler
-	clock    *testClock
+	clock    *statstest.Clock
 	logs     *lockedBuffer
 	svc      *impl.Service
 	worker   string
@@ -199,7 +181,7 @@ func newFixture(t *testing.T) *fixture {
 	worker, approver := h.GoodTokens()
 	f := &fixture{
 		hub: h, client: hub.New(h.URL(), worker, approver), plans: &keptPlans{}, sessions: &impltest.Scheduler{},
-		clock: &testClock{now: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}, logs: &lockedBuffer{},
+		clock: statstest.NewClock(time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)), logs: &lockedBuffer{},
 		worker: worker, speca: gatetest.WriteSpeca(t, t.TempDir()), dir: t.TempDir(),
 	}
 	f.runner = f.speca.Runner(t)

@@ -20,27 +20,10 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/land"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
-
-// clock is a time the test moves by hand.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) Add(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
 
 // fixture is a writer over a copy of the store template with the real
 // item service and inbox, the fake hub holding the workspace demo with the
@@ -48,7 +31,7 @@ func (c *clock) Add(d time.Duration) {
 type fixture struct {
 	st     *store.Store
 	log    *event.Log
-	clock  *clock
+	clock  *statstest.Clock
 	inbox  *inbox.Inbox
 	items  *item.Service
 	hub    *hubtest.Hub
@@ -66,7 +49,7 @@ type fixture struct {
 func newFixture(t *testing.T, hooked bool) *fixture {
 	t.Helper()
 	st := storetest.Open(t)
-	c := &clock{now: time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)}
+	c := statstest.NewClock(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
 	log, err := event.Open(st, c.Now)
 	if err != nil {
 		t.Fatal(err)

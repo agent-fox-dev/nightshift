@@ -19,6 +19,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/rule"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
@@ -40,25 +41,6 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
-}
-
-// clock is the service's time, which a test moves by hand; it starts at
-// the wall clock's.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) Add(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
 }
 
 // fakeScopes records the scopes whose directory was removed.
@@ -175,7 +157,7 @@ type fixture struct {
 	log    *event.Log
 	inbox  *inbox.Inbox
 	sched  *impltest.Scheduler
-	clock  *clock
+	clock  *statstest.Clock
 	scopes *fakeScopes
 	out    *outside
 	logged *syncBuffer
@@ -188,7 +170,7 @@ func newFixture(t *testing.T) *fixture {
 	worker, approver := h.GoodTokens()
 	f := &fixture{
 		hub: h, client: hub.New(h.URL(), worker, approver), repo: h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"}),
-		path: storetest.Path(t), sched: &impltest.Scheduler{}, clock: &clock{now: time.Now()}, scopes: &fakeScopes{}, out: &outside{},
+		path: storetest.Path(t), sched: &impltest.Scheduler{}, clock: statstest.NewClock(time.Now()), scopes: &fakeScopes{}, out: &outside{},
 	}
 	f.out.real = land.New(land.Config{Hub: f.client}).LandChange
 	f.open(t)

@@ -133,7 +133,7 @@ func TestDependencyGuard_ReadsTheDefaultBranchOnceInThirtySeconds(t *testing.T) 
 	f.repo.AddCommit(t, beta.Finished().Files(t), "Finish the package 03")
 	seen := len(f.hub.Requests())
 
-	f.clock.advance(10 * time.Second)
+	f.clock.Add(10 * time.Second)
 	if allowed, reason := ask(); allowed || reason != "package 03 on main" {
 		t.Errorf("after 10s the guard answered (%v, %q), want what it read before", allowed, reason)
 	}
@@ -141,7 +141,7 @@ func TestDependencyGuard_ReadsTheDefaultBranchOnceInThirtySeconds(t *testing.T) 
 		t.Errorf("after 10s the guard sent the hub %d requests, want none", got)
 	}
 
-	f.clock.advance(30 * time.Second)
+	f.clock.Add(30 * time.Second)
 	if allowed, reason := ask(); !allowed || reason != "" {
 		t.Errorf("at the first read after the dependency is finished the guard answered (%v, %q), want (true, \"\")", allowed, reason)
 	}
@@ -151,7 +151,7 @@ func TestDependencyGuard_ReadsTheDefaultBranchOnceInThirtySeconds(t *testing.T) 
 	// The same head is not read twice: one request says that it is the
 	// head still.
 	seen = len(f.hub.Requests())
-	f.clock.advance(30 * time.Second)
+	f.clock.Add(30 * time.Second)
 	if allowed, _ := ask(); !allowed {
 		t.Error("the guard refuses an item whose dependency is finished")
 	}
