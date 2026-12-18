@@ -472,17 +472,7 @@ func specTree(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("building the package tree: %v", err)
 	}
-	root := t.TempDir()
-	for name, content := range files {
-		path := filepath.Join(root, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return root
+	return impltest.WriteTree(t, files)
 }
 
 // buildSpecFiles builds the package tree through afspec, once per test

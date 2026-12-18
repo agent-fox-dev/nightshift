@@ -124,6 +124,31 @@ func Tree(t testing.TB, pkgs ...Package) map[string]string {
 	return files
 }
 
+// WriteFiles writes files, by slash-separated path, under dir.
+func WriteFiles(dir string, files map[string]string) error {
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WriteTree writes files, by slash-separated path, into a directory of the
+// test's own and returns it.
+func WriteTree(t testing.TB, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := WriteFiles(dir, files); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // build saves the package through afspec and reads the tree it wrote.
 func (p Package) build() (map[string]string, error) {
 	root, err := os.MkdirTemp("", "impltest-package-")

@@ -165,17 +165,7 @@ func (ft *forkTrees) pushed(t *testing.T, fork, commit string, files map[string]
 		ft.files[fork] = map[string]string{}
 	}
 	maps.Copy(ft.files[fork], files)
-	dir := t.TempDir()
-	for name, content := range ft.files[fork] {
-		file := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ft.dirs[commit] = dir
+	ft.dirs[commit] = impltest.WriteTree(t, ft.files[fork])
 }
 
 func (ft *forkTrees) read(_ context.Context, rec change.Record, commit string) (string, error) {
@@ -599,17 +589,7 @@ func packageTree(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("building the package tree: %v", err)
 	}
-	root := t.TempDir()
-	for name, content := range files {
-		path := filepath.Join(root, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return root
+	return impltest.WriteTree(t, files)
 }
 
 // writePackage saves in dir a draft package with one requirement, one

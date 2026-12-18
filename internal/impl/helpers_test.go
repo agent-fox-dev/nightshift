@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -208,16 +206,7 @@ func (f *fixture) open(t *testing.T) {
 	f.items = item.New(st, f.inbox, log, ws, time.Now, f.logs, item.WithHub(f.client),
 		item.WithCheckout(func(context.Context, string) (string, error) {
 			root := t.TempDir()
-			for name, content := range greeting.Files(t) {
-				path := filepath.Join(root, filepath.FromSlash(name))
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					return "", err
-				}
-				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-					return "", err
-				}
-			}
-			return root, nil
+			return root, impltest.WriteFiles(root, greeting.Files(t))
 		}))
 	f.changes = change.New(st, log, f.client, f.items, f.inbox)
 	f.changes.RegisterWith(f.items)

@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -64,16 +62,7 @@ func newFixture(t *testing.T, hooked bool) *fixture {
 		changes: map[int64]int64{}, landed: map[int64]string{}}
 	ws := impltest.Registered{"demo"}
 	f.inbox = inbox.New(st, log, c.Now, ws)
-	tree := t.TempDir()
-	for path, content := range impltest.Tree(t, impltest.Package{ID: "03", Name: "greeting"}) {
-		file := filepath.Join(tree, filepath.FromSlash(path))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tree := impltest.WriteTree(t, impltest.Tree(t, impltest.Package{ID: "03", Name: "greeting"}))
 	f.items = item.New(st, f.inbox, log, ws, c.Now, io.Discard, item.WithHub(f.client),
 		item.WithCheckout(func(context.Context, string) (string, error) { return tree, nil }))
 	f.w = f.newWriter()
