@@ -149,9 +149,6 @@ func changeKey(slug string, number int64) string { return slug + "#" + strconv.F
 func (h *Hub) ScriptLand(slug string, number int64, answers ...LandAnswer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.lands.scripts == nil {
-		h.lands.scripts = map[string][]LandAnswer{}
-	}
 	key := changeKey(slug, number)
 	for _, a := range answers {
 		if a.Attempt != nil {
@@ -407,9 +404,6 @@ func (h *Hub) hold(slug string, number int64, a Attempt, then []Attempt) Attempt
 		a.ID = fmt.Sprintf("land-%d", h.lands.next)
 	}
 	a = h.settle(slug, number, a)
-	if h.lands.attempts == nil {
-		h.lands.attempts = map[string]*heldAttempt{}
-	}
 	h.lands.attempts[a.ID] = &heldAttempt{slug: slug, number: number, attempt: a, then: then}
 	return a
 }

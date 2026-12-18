@@ -81,9 +81,6 @@ func (h *Hub) serveRepository(org, slug, root string) error {
 		},
 	}
 	h.mu.Lock()
-	if h.repos == nil {
-		h.repos = map[string]*Repository{}
-	}
 	h.repos[r.Path()] = r
 	h.mu.Unlock()
 	return nil

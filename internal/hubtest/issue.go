@@ -89,9 +89,6 @@ func (h *Hub) AddIssue(slug string, is Issue) {
 	is.posted, is.answered = nil, nil
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.issues == nil {
-		h.issues = map[string]map[int64]*Issue{}
-	}
 	if h.issues[slug] == nil {
 		h.issues[slug] = map[int64]*Issue{}
 	}
