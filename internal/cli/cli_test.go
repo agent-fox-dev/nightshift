@@ -460,21 +460,6 @@ func TestSessionLog_PrintsTheStreamOrTheRefusal(t *testing.T) {
 			}
 		})
 	}
-	t.Run("no session id", func(t *testing.T) {
-		t.Parallel()
-		d := newFakeDaemon(t, http.StatusOK, stream)
-		c := newClient(t)
-		c.vars["NIGHTSHIFT_ADDR"] = d.addr()
-
-		code, stdout, stderr := c.run("session", "log")
-
-		if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: nightshift session log") {
-			t.Errorf("exit code, stdout, stderr = %d, %q, %q; want 2, nothing and the usage of session log", code, stdout, stderr)
-		}
-		if got := d.seen(); len(got) != 0 {
-			t.Errorf("the daemon saw %v, want no request", got)
-		}
-	})
 }
 
 func TestItemNote_PrintsTheNoteOrTheRefusal(t *testing.T) {
@@ -515,36 +500,6 @@ func TestItemNote_PrintsTheNoteOrTheRefusal(t *testing.T) {
 	}
 }
 
-func TestItemNote_RefusesAWrongCommandLine(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		args []string
-	}{
-		{"no argument", []string{"item", "note"}},
-		{"no text", []string{"item", "note", "7"}},
-		{"a third argument", []string{"item", "note", "7", "a", "b"}},
-		{"a number that is not one", []string{"item", "note", "x", "a"}},
-		{"an empty text", []string{"item", "note", "7", ""}},
-		{"a text of 20,001 code points", []string{"item", "note", "7", strings.Repeat("é", 20_001)}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			d := newFakeDaemon(t, 201, `{}`)
-
-			code, stdout, stderr := newClient(t).run(append(tt.args, "--addr", d.addr())...)
-
-			if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: nightshift item note") {
-				t.Errorf("exit code, stdout, stderr = %d, %q, %q; want 2, nothing and the usage of item note", code, stdout, stderr)
-			}
-			if got := d.seen(); len(got) != 0 {
-				t.Errorf("the daemon saw %v, want no request", got)
-			}
-		})
-	}
-}
-
 func TestItemTakeOver_PrintsWhereToPushOrTheRefusal(t *testing.T) {
 	t.Parallel()
 	const answer = `{"item":{"number":7,"workspace":"demo","state":"implementing","markers":["paused","taken over"]},` +
@@ -575,33 +530,6 @@ func TestItemTakeOver_PrintsWhereToPushOrTheRefusal(t *testing.T) {
 			}
 			if got := d.seen(); len(got) != 1 || got[0].method != http.MethodPost || got[0].path != "/api/v1/items/7/take-over" {
 				t.Errorf("the daemon saw %+v, want one POST /api/v1/items/7/take-over", got)
-			}
-		})
-	}
-}
-
-func TestItemTakeOver_RefusesAWrongCommandLine(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		args []string
-	}{
-		{"no argument", []string{"item", "take-over"}},
-		{"a number that is not one", []string{"item", "take-over", "x"}},
-		{"a second argument", []string{"item", "take-over", "7", "8"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			d := newFakeDaemon(t, 200, `{}`)
-
-			code, stdout, stderr := newClient(t).run(append(tt.args, "--addr", d.addr())...)
-
-			if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: nightshift item take-over") {
-				t.Errorf("exit code, stdout, stderr = %d, %q, %q; want 2, nothing and the usage of item take-over", code, stdout, stderr)
-			}
-			if got := d.seen(); len(got) != 0 {
-				t.Errorf("the daemon saw %v, want no request", got)
 			}
 		})
 	}
@@ -716,36 +644,6 @@ func TestStats_PrintsTheNumbersOfEachWorkspace(t *testing.T) {
 	}
 }
 
-func TestStats_RefusesAWrongCommandLine(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		args []string
-	}{
-		{"no days", []string{"stats", "--days", "0"}},
-		{"more days than a year", []string{"stats", "--days", "366"}},
-		{"days that are no number", []string{"stats", "--days", "x"}},
-		{"days with a fraction", []string{"stats", "demo", "--days", "1.5"}},
-		{"a second slug", []string{"stats", "a", "b"}},
-		{"an unknown flag", []string{"stats", "--weeks", "2"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			d := newFakeDaemon(t, 200, `{"days":30,"workspaces":[]}`)
-
-			code, stdout, stderr := newClient(t).run(append(tt.args, "--addr", d.addr())...)
-
-			if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: nightshift stats") {
-				t.Errorf("exit code, stdout, stderr = %d, %q, %q; want 2, nothing and the usage of stats", code, stdout, stderr)
-			}
-			if got := d.seen(); len(got) != 0 {
-				t.Errorf("the daemon saw %v, want no request", got)
-			}
-		})
-	}
-}
-
 func TestBrief_PrintsTheServedBrief(t *testing.T) {
 	t.Parallel()
 	const body = `{"since":"2026-11-27T07:00:00Z","until":"2026-11-28T07:00:00Z",` +
@@ -774,19 +672,5 @@ func TestBrief_PrintsTheServedBrief(t *testing.T) {
 				t.Errorf("the daemon saw %+v, want one GET /api/v1/brief", got)
 			}
 		})
-	}
-}
-
-func TestBrief_RefusesAnArgument(t *testing.T) {
-	t.Parallel()
-	d := newFakeDaemon(t, 200, `{"text":"brief"}`)
-
-	code, stdout, stderr := newClient(t).run("brief", "extra", "--addr", d.addr())
-
-	if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: nightshift brief") {
-		t.Errorf("exit code, stdout, stderr = %d, %q, %q; want 2, nothing and the usage of brief", code, stdout, stderr)
-	}
-	if got := d.seen(); len(got) != 0 {
-		t.Errorf("the daemon saw %v, want no request", got)
 	}
 }

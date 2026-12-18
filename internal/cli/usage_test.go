@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestItemAndInboxCommands_RefuseAWrongCommandLine(t *testing.T) {
+func TestCommands_RefuseAWrongCommandLine(t *testing.T) {
 	t.Parallel()
 	tooLong := strings.Repeat("é", 20_001)
 	tests := []struct {
@@ -64,6 +64,45 @@ func TestItemAndInboxCommands_RefuseAWrongCommandLine(t *testing.T) {
 		{"thread with an unknown command", []string{"thread", "frob"}, "usage: nightshift thread <command>"},
 		{"decision with no command", []string{"decision"}, "usage: nightshift decision <command>"},
 		{"decision with an unknown command", []string{"decision", "frob"}, "usage: nightshift decision <command>"},
+		{"item note with no argument", []string{"item", "note"}, "usage: nightshift item note"},
+		{"item note with no text", []string{"item", "note", "7"}, "usage: nightshift item note"},
+		{"item note with a third argument", []string{"item", "note", "7", "a", "b"}, "usage: nightshift item note"},
+		{"item note of x", []string{"item", "note", "x", "a"}, "usage: nightshift item note"},
+		{"item note with an empty text", []string{"item", "note", "7", ""}, "usage: nightshift item note"},
+		{"item note with a text too long", []string{"item", "note", "7", tooLong}, "usage: nightshift item note"},
+		{"item take-over without a number", []string{"item", "take-over"}, "usage: nightshift item take-over"},
+		{"item take-over of x", []string{"item", "take-over", "x"}, "usage: nightshift item take-over"},
+		{"item take-over of two numbers", []string{"item", "take-over", "7", "8"}, "usage: nightshift item take-over"},
+		{"session log without an id", []string{"session", "log"}, "usage: nightshift session log"},
+		{"stats of no days", []string{"stats", "--days", "0"}, "usage: nightshift stats"},
+		{"stats of more days than a year", []string{"stats", "--days", "366"}, "usage: nightshift stats"},
+		{"stats of days that are no number", []string{"stats", "--days", "x"}, "usage: nightshift stats"},
+		{"stats of days with a fraction", []string{"stats", "demo", "--days", "1.5"}, "usage: nightshift stats"},
+		{"stats of two slugs", []string{"stats", "a", "b"}, "usage: nightshift stats"},
+		{"stats with an unknown flag", []string{"stats", "--weeks", "2"}, "usage: nightshift stats"},
+		{"brief with an argument", []string{"brief", "extra"}, "usage: nightshift brief"},
+		{"workspace", []string{"workspace"}, "usage: nightshift workspace <command>"},
+		{"workspace frob", []string{"workspace", "frob"}, "usage: nightshift workspace <command>"},
+		{"workspace add", []string{"workspace", "add"}, "usage: nightshift workspace add"},
+		{"workspace add demo", []string{"workspace", "add", "demo"}, "usage: nightshift workspace add"},
+		{"workspace add demo --health x --health-timeout soon", []string{"workspace", "add", "demo", "--health", "x", "--health-timeout", "soon"}, "usage: nightshift workspace add"},
+		{"workspace add demo --health x --daily-tokens many", []string{"workspace", "add", "demo", "--health", "x", "--daily-tokens", "many"}, "usage: nightshift workspace add"},
+		{"workspace add demo extra --health x", []string{"workspace", "add", "demo", "extra", "--health", "x"}, "usage: nightshift workspace add"},
+		{"workspace protect", []string{"workspace", "protect"}, "usage: nightshift workspace protect"},
+		{"workspace protect demo", []string{"workspace", "protect", "demo"}, "usage: nightshift workspace protect"},
+		{"workspace protect demo x/** --nope", []string{"workspace", "protect", "demo", "x/**", "--nope"}, "usage: nightshift workspace protect"},
+		{"workspace unprotect demo", []string{"workspace", "unprotect", "demo"}, "usage: nightshift workspace unprotect"},
+		{"workspace unprotect demo a b", []string{"workspace", "unprotect", "demo", "a", "b"}, "usage: nightshift workspace unprotect"},
+		{"workspace set demo", []string{"workspace", "set", "demo"}, "usage: nightshift workspace set"},
+		{"workspace show", []string{"workspace", "show"}, "usage: nightshift workspace show"},
+		{"workspace show a b", []string{"workspace", "show", "a", "b"}, "usage: nightshift workspace show"},
+		{"workspace list x", []string{"workspace", "list", "x"}, "usage: nightshift workspace list"},
+		{"workspace remove", []string{"workspace", "remove"}, "usage: nightshift workspace remove"},
+		{"workspace list --nope", []string{"workspace", "list", "--nope"}, "usage: nightshift workspace list"},
+		{"workspace pause", []string{"workspace", "pause"}, "usage: nightshift workspace pause"},
+		{"workspace pause a b", []string{"workspace", "pause", "a", "b"}, "usage: nightshift workspace pause"},
+		{"workspace resume", []string{"workspace", "resume"}, "usage: nightshift workspace resume"},
+		{"workspace resume a b", []string{"workspace", "resume", "a", "b"}, "usage: nightshift workspace resume"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
