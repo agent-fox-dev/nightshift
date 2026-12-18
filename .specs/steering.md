@@ -275,12 +275,15 @@ grepping for declarations.
     `Env`).
   - `internal/store/storetest`: `storetest.Path(t)` and `storetest.Open(t)`
     give a copy of a store migrated once per test process with every
-    registered migration.
+    registered migration; `OpenAt(t, path)` opens one at a path and closes
+    it when the test ends, and `StopAt(t, st, on, when)` refuses a
+    statement as a stop of the daemon there would, until it is resumed.
   - `internal/stats/statstest`: what the tests of `internal/stats` and
     `internal/brief` seed, at a time each call gives: `New(t, st, ws,
     start)` (the real item service, inbox and session records on a
     settable `Clock`, the kind `test` declared), `Create`, `Walk`, `Move`,
-    `Entry`, `Open`, `Answer` and `Session`.
+    `Entry`, `Open`, `Answer` and `Session`. `NewClock(t)` is the
+    settable clock (`Now`, `Set`, `Add`) every package's tests use.
   - `startDaemon` in `internal/daemon/e2e_test.go`: the daemon run in-process
     on port 0 against a fake hub in a temporary directory, with `status`,
     `nightshift` (any client command against it), `signal`, `stop`,
@@ -324,8 +327,10 @@ grepping for declarations.
     `Step`, `Guard`, `Woken`, `Suspend` (a pause that calls the functions
     registered with `OnPause`), `PauseWorkspace(slug, workspaceOf)` (a
     workspace's pause, for the items the lookup places in it), and `OnRequest`, `OnPaused` and `OpenWith`
-    for a test's hooks); `Registered` is a workspace source of slugs. Use
-    them rather than building a package or stubbing the scheduler again.
+    for a test's hooks); `Registered` is a workspace source of slugs;
+    `WriteFiles(dir, files)` and `WriteTree(t, files)` write files by
+    path. Use them rather than building a package or stubbing the
+    scheduler again.
   - `internal/impl/helpers_test.go` and `internal/review/helpers_test.go`:
     the impl or review service over a store copy with the real item
     service, inbox, change service and the fake hub, with the stub
