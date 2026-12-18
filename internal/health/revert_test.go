@@ -19,6 +19,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
@@ -507,7 +508,7 @@ func TestVerifyStep_ClosesAnIncidentWhoseItemsLeftVerifying(t *testing.T) {
 			f.walk(t, r, item.StateImplementing, item.StateReviewing, item.StateLanding, item.StateVerifying)
 			f.hub.LandOnDefault(t, "demo", f.openChange(t, r))
 			f.ws.answer(command.Result{ExitCode: 0}, nil)
-			resume := f.stopAt(t, "UPDATE OF phase ON health_incidents", "NEW.phase = 'closed'")
+			resume := storetest.StopAt(t, f.store, "UPDATE OF phase ON health_incidents", "NEW.phase = 'closed'")
 			if err := f.svc.VerifyStep(context.Background(), f.get(t, r)); err == nil {
 				t.Fatal("VerifyStep of the repair item = nil with a close the store refused, want its error")
 			}

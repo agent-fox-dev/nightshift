@@ -14,6 +14,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
@@ -168,7 +169,7 @@ func TestAnswer_HoldsTheAnswerOfAPausedItemUntilItsResume(t *testing.T) {
 			t.Parallel()
 			path := storetest.Path(t)
 			limit := func(c *sched.Config) { c.MaxSessions = 2 }
-			f := newFixtureAt(t, path, &clock{now: t0}, 3, limit)
+			f := newFixtureAt(t, path, statstest.NewClock(t0), 3, limit)
 			var actions []action
 			if tc.kind == sched.KindSessionFailed {
 				actions = []action{{step: "implement", result: failed("a", "")}, {step: "implement", result: failed("b", "")}}
@@ -389,7 +390,7 @@ func TestPass_CarriesOutTheHeldAnswersAResumeLeft(t *testing.T) {
 			t.Parallel()
 			path := storetest.Path(t)
 			var items *hookedItems
-			f := newFixtureAt(t, path, &clock{now: t0}, 3, withHooks(&items))
+			f := newFixtureAt(t, path, statstest.NewClock(t0), 3, withHooks(&items))
 			n, d := heldDecision(t, f)
 			f.clock.Set(at(1))
 			f.answer(t, d.ID, "abandon")

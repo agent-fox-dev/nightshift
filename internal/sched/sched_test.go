@@ -16,6 +16,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
@@ -406,7 +407,7 @@ func TestRunSession_StartsNothingForAnItemThatIsAbandonedOrDone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			path := storetest.Path(t)
-			f := newFixtureAt(t, path, &clock{now: t0}, 1)
+			f := newFixtureAt(t, path, statstest.NewClock(t0), 1)
 			other := f.in(t, item.StateNew).Number
 			f.ask(t, ctx, other, sched.ClassItem)
 			f.passUntil(t, "the other item's session runs", func() bool { return len(f.runner.started()) == 1 })

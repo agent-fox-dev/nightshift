@@ -61,9 +61,6 @@ type sessionState struct {
 func (h *Hub) SetError(route string, a *ErrorAnswer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.sess.errors == nil {
-		h.sess.errors = map[string]ErrorAnswer{}
-	}
 	if a == nil {
 		delete(h.sess.errors, route)
 		return
@@ -79,9 +76,6 @@ func (h *Hub) SetError(route string, a *ErrorAnswer) {
 func (h *Hub) FailNext(route string, a ErrorAnswer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.sess.failNext == nil {
-		h.sess.failNext = map[string][]ErrorAnswer{}
-	}
 	h.sess.failNext[route] = append(h.sess.failNext[route], a)
 }
 
@@ -269,9 +263,6 @@ func (h *Hub) reportUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.ID == "" {
 		body.ID = newUUID()
-	}
-	if h.sess.usage == nil {
-		h.sess.usage = map[string][]Usage{}
 	}
 	for _, u := range h.sess.usage[id] {
 		if u.ID == body.ID {

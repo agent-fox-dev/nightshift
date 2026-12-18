@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/spec/afspec"
+
 	"github.com/agent-fox-dev/nightshift/internal/buildinfo"
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/cli"
@@ -47,7 +49,6 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
-	"github.com/agent-fox-dev/spec/afspec"
 )
 
 // startTimeout bounds how long startDaemon waits for the daemon to listen
@@ -1989,14 +1990,8 @@ func newPlanFlow(t *testing.T, first sessiontest.Turn) planFlow {
 		if key == "01" {
 			continue
 		}
-		for name, content := range files {
-			file := filepath.Join(f.dir, "fix", filepath.FromSlash(key), filepath.FromSlash(name))
-			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
-				t.Fatal(err)
-			}
+		if err := impltest.WriteFiles(filepath.Join(f.dir, "fix", filepath.FromSlash(key)), files); err != nil {
+			t.Fatal(err)
 		}
 	}
 	faux := strings.TrimPrefix(f.faux.Env(), sessiontest.FauxEnv+"=")

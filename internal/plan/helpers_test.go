@@ -20,12 +20,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/spec/afspec"
+
 	"github.com/agent-fox-dev/nightshift/internal/api"
 	"github.com/agent-fox-dev/nightshift/internal/change"
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
@@ -33,8 +36,6 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
-	"github.com/agent-fox-dev/nightshift/internal/workspace"
-	"github.com/agent-fox-dev/spec/afspec"
 )
 
 const clientToken = "client-token"
@@ -47,24 +48,6 @@ func TestMain(m *testing.M) {
 		os.Exit(plan.ActivateMain(os.Args[2:], os.Stderr))
 	}
 	os.Exit(m.Run())
-}
-
-// registered is a workspace source holding the slugs it lists.
-type registered []string
-
-func (r registered) Get(_ context.Context, slug string) (workspace.Workspace, error) {
-	if !slices.Contains(r, slug) {
-		return workspace.Workspace{}, fmt.Errorf("workspace %s: %w", slug, workspace.ErrNotFound)
-	}
-	return workspace.Workspace{Slug: slug}, nil
-}
-
-func (r registered) List(context.Context) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, len(r))
-	for i, slug := range r {
-		out[i] = workspace.Workspace{Slug: slug}
-	}
-	return out, nil
 }
 
 // fakeSessions stands in for the scheduler's RunSession: it records every
@@ -182,17 +165,7 @@ func (ft *forkTrees) pushed(t *testing.T, fork, commit string, files map[string]
 		ft.files[fork] = map[string]string{}
 	}
 	maps.Copy(ft.files[fork], files)
-	dir := t.TempDir()
-	for name, content := range ft.files[fork] {
-		file := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ft.dirs[commit] = dir
+	ft.dirs[commit] = impltest.WriteTree(t, ft.files[fork])
 }
 
 func (ft *forkTrees) read(_ context.Context, rec change.Record, commit string) (string, error) {
@@ -340,18 +313,14 @@ func newFixture(t *testing.T, opts ...func(*plan.Config)) *fixture {
 // daemon does at its start.
 func (f *fixture) start(t *testing.T) {
 	t.Helper()
-	st, err := store.Open(f.path)
-	if err != nil {
-		t.Fatalf("opening the store: %v", err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.OpenAt(t, f.path)
 	f.client = hub.New(f.hub.URL(), f.worker, f.approver)
 	log, err := event.Open(st, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.log = log
-	ws := registered{"demo", "other"}
+	ws := impltest.Registered{"demo", "other"}
 	f.inbox = inbox.New(st, log, time.Now, ws)
 	f.items = item.New(st, f.inbox, log, ws, time.Now, io.Discard, item.WithHub(f.client),
 		item.WithCheckout(func(context.Context, string) (string, error) { return packageTree(t), nil }))
@@ -620,17 +589,7 @@ func packageTree(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("building the package tree: %v", err)
 	}
-	root := t.TempDir()
-	for name, content := range files {
-		path := filepath.Join(root, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return root
+	return impltest.WriteTree(t, files)
 }
 
 // writePackage saves in dir a draft package with one requirement, one
@@ -1198,23 +1157,4 @@ func (f *fixture) all(t *testing.T, n int64) []inbox.Entry {
 		t.Fatalf("the entries of item %d's thread: %v", n, err)
 	}
 	return entries
-}
-
-// stopAt makes the store refuse the statement a trigger of the test's
-// names, as a daemon that stops right before it leaves the statement
-// undone: on is the trigger's event and table, such as "UPDATE OF state
-// ON items", and when its condition. The statement is refused until the
-// function returned is called.
-func (f *fixture) stopAt(t *testing.T, on, when string) (resume func()) {
-	t.Helper()
-	if _, err := f.store.DB().Exec(`CREATE TRIGGER stopped BEFORE ` + on + ` WHEN ` + when + `
-		BEGIN SELECT RAISE(ABORT, 'the daemon stopped here'); END`); err != nil {
-		t.Fatalf("making the store stop at %s: %v", on, err)
-	}
-	return func() {
-		t.Helper()
-		if _, err := f.store.DB().Exec(`DROP TRIGGER stopped`); err != nil {
-			t.Fatalf("letting the store go on: %v", err)
-		}
-	}
 }

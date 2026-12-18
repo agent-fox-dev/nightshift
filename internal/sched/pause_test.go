@@ -14,6 +14,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
@@ -117,7 +118,7 @@ func TestPass_HoldsAPausedItem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	path := storetest.Path(t)
-	f := newFixtureAt(t, path, &clock{now: t0}, 3)
+	f := newFixtureAt(t, path, statstest.NewClock(t0), 3)
 	var calls counter
 	count := func(_ context.Context, it item.Item) error {
 		calls.add(it.Number)
@@ -628,7 +629,7 @@ func TestPause_FlagIsClearedWithWhatItHeld(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			path := storetest.Path(t)
-			f := newFixtureAt(t, path, &clock{now: t0}, 3)
+			f := newFixtureAt(t, path, statstest.NewClock(t0), 3)
 			n := f.in(t, item.StateImplementing).Number
 
 			if tc.gone(t, f, n) {

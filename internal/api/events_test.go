@@ -9,12 +9,12 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/api"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
@@ -23,36 +23,18 @@ const frameTimeout = 2 * time.Second
 
 var day0 = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 
-// testClock is a time the test moves by hand.
-type testClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *testClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *testClock) Set(t time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = t
-}
-
 // eventServer is an API server with the event stream of a real log over a
 // store of the test's own.
 type eventServer struct {
 	api   *api.Server
 	url   string
 	log   *event.Log
-	clock *testClock
+	clock *statstest.Clock
 }
 
 func newEventServer(t *testing.T) *eventServer {
 	t.Helper()
-	c := &testClock{now: day0}
+	c := statstest.NewClock(day0)
 	l, err := event.Open(storetest.Open(t), c.Now)
 	if err != nil {
 		t.Fatalf("event.Open: %v", err)

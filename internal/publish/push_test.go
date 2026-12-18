@@ -19,6 +19,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/publish"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
@@ -215,7 +216,7 @@ func TestPublishStep_TriesAFailedPushAgainAMinuteApartAndThenHolds(t *testing.T)
 
 			at := t0
 			for try := 1; try <= tc.retries+1; try++ {
-				f.clock.set(at)
+				f.clock.Set(at)
 				f.step(t, it.Number)
 				if got := len(f.pushes()); got != try {
 					t.Fatalf("at %s the hub saw %d pushes, want %d", at.Sub(t0), got, try)
@@ -228,7 +229,7 @@ func TestPublishStep_TriesAFailedPushAgainAMinuteApartAndThenHolds(t *testing.T)
 						try, got, len(f.decisions(t)))
 				}
 				for _, early := range []time.Duration{time.Second, tc.interval - time.Second} {
-					f.clock.set(at.Add(early))
+					f.clock.Set(at.Add(early))
 					f.step(t, it.Number)
 				}
 				if got := len(f.pushes()); got != try {
@@ -273,19 +274,19 @@ func TestPublishStep_KeepsTheCountOfFailedPushesAcrossARestart(t *testing.T) {
 			it, _, _ := f.publishingItem(t)
 			f.hub.ScriptPush("demo", timeout, timeout, timeout)
 			for i := range 3 {
-				f.clock.set(t0.Add(time.Duration(i) * time.Minute))
+				f.clock.Set(t0.Add(time.Duration(i) * time.Minute))
 				f.step(t, it.Number)
 			}
 
 			f.restart(t)
-			f.clock.set(t0.Add(2*time.Minute + 30*time.Second))
+			f.clock.Set(t0.Add(2*time.Minute + 30*time.Second))
 			f.step(t, it.Number)
 			if got := len(f.pushes()); got != 3 {
 				t.Fatalf("before the time of the next try the hub saw %d pushes after the restart, want 3", got)
 			}
 			f.hub.ScriptPush("demo", tc.after...)
 			for i := range max(1, len(tc.after)) {
-				f.clock.set(t0.Add(time.Duration(3+i) * time.Minute))
+				f.clock.Set(t0.Add(time.Duration(3+i) * time.Minute))
 				f.step(t, it.Number)
 			}
 
@@ -479,7 +480,7 @@ func TestPublishStep_FinishesAnItemOnceAfterAStop(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			it, number, landed := f.publishingItem(t, 700)
-			resume := f.stopAt(t, tc.on, tc.when)
+			resume := storetest.StopAt(t, f.store, tc.on, tc.when)
 			if err := f.svc.PublishStep(context.Background(), it); err == nil {
 				t.Fatal("PublishStep = nil with a write the store refused, want its error")
 			}
@@ -522,7 +523,7 @@ func TestPublishStep_ReturnsTheErrorOfASyncThatSaysNothingOfOrigin(t *testing.T)
 		}},
 		{"the store does not keep the count of the failed sync", func(t *testing.T, f *fixture) {
 			f.hub.UpdateWorkspace("demo", func(w *hubtest.Workspace) { w.Branches = []hubtest.SyncBranch{{Name: "main", Result: "reset"}} })
-			f.stopAt(t, "UPDATE ON publish_workspaces", "NEW.sync_failures > 0")
+			storetest.StopAt(t, f.store, "UPDATE ON publish_workspaces", "NEW.sync_failures > 0")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -356,9 +356,6 @@ func (h *Hub) openChange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if h.changes == nil {
-		h.changes = map[string][]*Change{}
-	}
 	number := int64(len(h.changes[target.Slug]) + 1)
 	c := &Change{
 		WorkspaceSlug: target.Slug, Number: number, Ref: target.Slug + "#" + strconv.FormatInt(number, 10), State: state,
@@ -482,9 +479,6 @@ func (d *changeDetails) creator(version int) string {
 // detailsOf is the details of the change c, with its first version. The
 // caller holds h.mu.
 func (h *Hub) detailsOf(c *Change) *changeDetails {
-	if h.details == nil {
-		h.details = map[*Change]*changeDetails{}
-	}
 	d, ok := h.details[c]
 	if !ok {
 		// The head the change was opened at is its first version.
@@ -739,9 +733,6 @@ func (h *Hub) answerChange(w http.ResponseWriter, r *http.Request, target Worksp
 func (h *Hub) OnChangeGet(slug string, fn func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.onChangeGet == nil {
-		h.onChangeGet = map[string]func(){}
-	}
 	h.onChangeGet[slug] = fn
 }
 

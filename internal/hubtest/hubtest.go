@@ -151,7 +151,21 @@ func New(t testing.TB) *Hub {
 	if err != nil {
 		t.Fatalf("hubtest: %v", err)
 	}
-	h := &Hub{addr: ln.Addr().String(), dir: t.TempDir(), ready: []int{http.StatusOK}, tokens: map[string]*Token{}}
+	h := &Hub{
+		addr: ln.Addr().String(), dir: t.TempDir(), ready: []int{http.StatusOK},
+		tokens:      map[string]*Token{},
+		repos:       map[string]*Repository{},
+		policies:    map[string]*policyState{},
+		workspaces:  map[string]*Workspace{},
+		issues:      map[string]map[int64]*Issue{},
+		sess:        sessionState{usage: map[string][]Usage{}, errors: map[string]ErrorAnswer{}, failNext: map[string][]ErrorAnswer{}},
+		lands:       landState{scripts: map[string][]LandAnswer{}, attempts: map[string]*heldAttempt{}},
+		origins:     map[[2]string]string{},
+		pushScripts: map[string][]PushAnswer{},
+		changes:     map[string][]*Change{},
+		details:     map[*Change]*changeDetails{},
+		onChangeGet: map[string]func(){},
+	}
 	h.serve(ln)
 	t.Cleanup(h.Stop)
 	return h

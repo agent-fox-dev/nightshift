@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,13 +21,14 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/session/sessiontest"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
-	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
 // t0 is the first time of the fixture's clock.
@@ -39,42 +39,6 @@ var roles = config.RolesConfig{
 	Planner:     config.ModelRole{Model: "m-plan"},
 	Implementer: config.ModelRole{Model: "m-impl"},
 	Reviewer:    config.ReviewerRole{Provider: "anthropic", Model: "m-review"},
-}
-
-// clock is a time the test moves by hand.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) Set(t time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = t
-}
-
-// registered is a workspace source holding the slugs it lists.
-type registered []string
-
-func (r registered) Get(_ context.Context, slug string) (workspace.Workspace, error) {
-	if !slices.Contains(r, slug) {
-		return workspace.Workspace{}, fmt.Errorf("workspace %s: %w", slug, workspace.ErrNotFound)
-	}
-	return workspace.Workspace{Slug: slug}, nil
-}
-
-func (r registered) List(context.Context) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, len(r))
-	for i, slug := range r {
-		out[i] = workspace.Workspace{Slug: slug}
-	}
-	return out, nil
 }
 
 // syncBuffer is the log the service writes to while the test reads it.
@@ -114,7 +78,7 @@ type fixture struct {
 	faux     *sessiontest.Faux
 	svc      *session.Service
 	dir      string
-	clock    *clock
+	clock    *statstest.Clock
 	logged   *syncBuffer
 }
 
@@ -128,17 +92,13 @@ func newFixture(t *testing.T, opts ...func(*session.Deps)) *fixture {
 	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
 
 	path := storetest.Path(t)
-	st, err := store.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	c := &clock{now: t0}
+	st := storetest.OpenAt(t, path)
+	c := statstest.NewClock(t0)
 	log, err := event.Open(st, c.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws := registered{"demo"}
+	ws := impltest.Registered{"demo"}
 	in := inbox.New(st, log, c.Now, ws)
 	items := item.New(st, in, log, ws, c.Now, &syncBuffer{})
 	it, err := items.Create(ctx, item.NewItem{Workspace: "demo", Text: "Greet the reader"})

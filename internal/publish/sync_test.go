@@ -18,6 +18,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/publish"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
@@ -299,7 +300,7 @@ func TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds(t *testing.T) 
 			t.Errorf("the store counts %d failed syncs, want 1", got)
 		}
 		for try := 1; try <= 5; try++ {
-			f.clock.set(t0.Add(time.Duration(try) * time.Minute))
+			f.clock.Set(t0.Add(time.Duration(try) * time.Minute))
 			f.timers.fire(t)
 			if got := len(f.syncs()); got != try {
 				t.Fatalf("after try %d the hub saw %d syncs, want %d", try, got, try)
@@ -337,10 +338,10 @@ func TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds(t *testing.T) 
 		if err := f.svc.HandleSync(ctx, failure); err == nil {
 			t.Error("HandleSync = nil for a failed sync, want an error")
 		}
-		f.clock.set(t0.Add(time.Minute))
+		f.clock.Set(t0.Add(time.Minute))
 		f.timers.fire(t)
 		f.hub.UpdateWorkspace("demo", func(w *hubtest.Workspace) { w.SyncError = nil })
-		f.clock.set(t0.Add(2 * time.Minute))
+		f.clock.Set(t0.Add(2 * time.Minute))
 		f.timers.fire(t)
 
 		if got := len(f.syncs()); got != 2 {
@@ -369,8 +370,8 @@ func TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds(t *testing.T) 
 		if err := f.svc.HandleSync(ctx, failure); err == nil {
 			t.Error("HandleSync = nil for a failed sync, want an error")
 		}
-		resume := f.stopAt(t, "UPDATE ON publish_workspaces", "NEW.sync_failures = 2")
-		f.clock.set(t0.Add(time.Minute))
+		resume := storetest.StopAt(t, f.store, "UPDATE ON publish_workspaces", "NEW.sync_failures = 2")
+		f.clock.Set(t0.Add(time.Minute))
 		f.timers.fire(t)
 		resume()
 
@@ -380,7 +381,7 @@ func TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds(t *testing.T) 
 		if got := logged.String(); !strings.Contains(got, "demo") || !strings.Contains(got, "the daemon stopped here") {
 			t.Errorf("the logger holds %q, want the try's error", got)
 		}
-		f.clock.set(t0.Add(2 * time.Minute))
+		f.clock.Set(t0.Add(2 * time.Minute))
 		f.timers.fire(t)
 		if got := f.failedSyncs(t); got != 2 {
 			t.Errorf("after the next try the store counts %d failed syncs, want 2", got)
@@ -395,7 +396,7 @@ func TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds(t *testing.T) 
 		if err := f.svc.HandleSync(ctx, failure); err == nil {
 			t.Error("HandleSync = nil for a failed sync, want an error")
 		}
-		f.clock.set(t0.Add(time.Minute))
+		f.clock.Set(t0.Add(time.Minute))
 		f.timers.fire(t)
 
 		if err := f.svc.StopSyncs(ctx); err != nil {
@@ -405,7 +406,7 @@ func TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds(t *testing.T) 
 			t.Errorf("after the stop tries are pending in %v, want none", p)
 		}
 		f.restart(t)
-		f.clock.set(t0.Add(time.Minute + 20*time.Second))
+		f.clock.Set(t0.Add(time.Minute + 20*time.Second))
 		if err := f.svc.ResumeSyncs(ctx); err != nil {
 			t.Fatalf("ResumeSyncs: %v", err)
 		}
@@ -415,7 +416,7 @@ func TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds(t *testing.T) 
 		if got := f.failedSyncs(t); got != 2 {
 			t.Errorf("the store counts %d failed syncs, want 2", got)
 		}
-		f.clock.set(t0.Add(2 * time.Minute))
+		f.clock.Set(t0.Add(2 * time.Minute))
 		f.timers.fire(t)
 		if got := len(f.syncs()); got != 2 {
 			t.Errorf("the hub saw %d syncs, want 2", got)
