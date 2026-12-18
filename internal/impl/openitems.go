@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/runes"
 )
 
 // openItem is one thing an implementation left open, as a session's
@@ -56,15 +57,7 @@ func (o openItem) text() string {
 	if closes := textOf(o.Closes); closes != "" {
 		parts = append(parts, "closes: "+closes)
 	}
-	return cutRunes(strings.Join(parts, "\n\n"), item.MaxText)
-}
-
-// cutRunes is text cut to at most n code points.
-func cutRunes(text string, n int) string {
-	if r := []rune(text); len(r) > n {
-		return string(r[:n])
-	}
-	return text
+	return runes.Cut(strings.Join(parts, "\n\n"), item.MaxText)
 }
 
 // errOpenItems is the error of a result document whose open items cannot

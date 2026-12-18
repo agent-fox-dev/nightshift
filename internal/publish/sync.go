@@ -11,6 +11,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/land"
+	"github.com/agent-fox-dev/nightshift/internal/store"
 )
 
 // Timer is a timer AfterFunc started, which Stop stops before it fires.
@@ -85,7 +86,7 @@ func (s *Service) handle(ctx context.Context, r land.SyncResult) error {
 	case r.Err != nil && (!errors.As(r.Err, &he) || he.Status == http.StatusUnauthorized):
 		return s.unanswered(ctx, slug, fmt.Errorf("sync of %s from origin: %w", slug, r.Err))
 	case r.Err != nil:
-		return s.syncFailed(ctx, slug, nameOf(he)+": "+he.Message, fmt.Errorf("sync of %s from origin: %w", slug, r.Err))
+		return s.syncFailed(ctx, slug, he.Reason(), fmt.Errorf("sync of %s from origin: %w", slug, r.Err))
 	case r.Result == "":
 		reason := "sync did not report " + r.Branch
 		return s.syncFailed(ctx, slug, reason, errors.New(reason))
@@ -334,13 +335,9 @@ func (s *Service) StopSyncs(ctx context.Context) error {
 // setSyncs stores the count of failed syncs in a row of the workspace slug
 // and the time of the next try, the zero time for none.
 func (s *Service) setSyncs(ctx context.Context, slug string, failures int, next time.Time) error {
-	at := ""
-	if !next.IsZero() {
-		at = next.UTC().Format(time.RFC3339Nano)
-	}
 	_, err := s.cfg.Store.DB().ExecContext(ctx, `INSERT INTO publish_workspaces (workspace, sync_failures, sync_next) VALUES (?, ?, ?)
 		ON CONFLICT (workspace) DO UPDATE SET sync_failures = excluded.sync_failures, sync_next = excluded.sync_next`,
-		slug, failures, at)
+		slug, failures, store.FormatTime(next))
 	if err != nil {
 		return fmt.Errorf("storing the failed syncs of %s: %w", slug, err)
 	}

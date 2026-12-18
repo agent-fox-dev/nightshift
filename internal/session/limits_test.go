@@ -84,8 +84,8 @@ while [ $i -lt 18 ]; do echo working >&2; sleep 0.15; i=$((i+1)); done
 			if res.Outcome != tt.outcome || res.Reason != tt.reason {
 				t.Errorf("outcome = %s, %q; want %s, %q", res.Outcome, res.Reason, tt.outcome, tt.reason)
 			}
-			if tt.tokens >= 0 && res.Tokens != tt.tokens {
-				t.Errorf("tokens = %d, want %d", res.Tokens, tt.tokens)
+			if tt.tokens >= 0 && res.Usage.Tokens() != tt.tokens {
+				t.Errorf("tokens = %d, want %d", res.Usage.Tokens(), tt.tokens)
 			}
 			if tt.pid {
 				if pid := recordedPID(t, f.claude.Calls(t)[0]); !gone(pid) {

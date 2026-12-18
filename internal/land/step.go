@@ -15,6 +15,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/review"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
+	"github.com/agent-fox-dev/nightshift/internal/store"
 )
 
 // ReleaseCheck is the check nightshift reports passed on a version at the
@@ -277,7 +278,7 @@ func (s *Service) failed(ctx context.Context, it item.Item, v int, stored Record
 	if err != nil {
 		return err
 	}
-	next := formatTime(s.cfg.Now().Add(s.cfg.RetryInterval))
+	next := store.FormatTime(s.cfg.Now().Add(s.cfg.RetryInterval))
 	if err := s.updateItem(ctx, it.Number, `land_sent = 0, failed_lands = ?, failure_reasons = ?, next_land_at = ?`, len(reasons), string(text), next); err != nil {
 		return err
 	}

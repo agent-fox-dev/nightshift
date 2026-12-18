@@ -17,6 +17,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/review"
+	"github.com/agent-fox-dev/nightshift/internal/runes"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
@@ -422,8 +423,7 @@ func repairText(ref, commit string, output []string) string {
 			return text
 		}
 		if len(output) <= 1 {
-			r := []rune(text)
-			return string(r[:item.MaxText])
+			return runes.Cut(text, item.MaxText)
 		}
 		output = output[1:]
 	}

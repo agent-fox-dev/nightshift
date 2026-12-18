@@ -233,7 +233,7 @@ func (s *Service) block(ctx context.Context, ws workspace.Workspace, items []ite
 			w.Done = append(w.Done, d)
 		case it.State == item.StateAbandoned && in(it.StateSince):
 			w.Abandoned = append(w.Abandoned, Listed{Item: it.Number, Title: it.Title})
-		case it.State != item.StateDone && it.State != item.StateAbandoned:
+		case !item.Ended(it.State):
 			if why := waitsFor(it); why != "" {
 				w.Waiting = append(w.Waiting, Waiting{Item: it.Number, State: it.State, WaitsFor: why})
 			}

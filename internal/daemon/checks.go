@@ -116,5 +116,5 @@ func (d *Daemon) checkSessions(ctx context.Context) error {
 		User:       d.cfg.Sessions.User,
 		Unisolated: d.cfg.Sessions.Unisolated,
 		Files:      []string{configPath, d.cfg.TokenFile, d.cfg.Store.Path},
-	}, session.CheckDeps{Lookup: d.env.LookupUser, Run: d.users.Run, Timeout: d.env.ClaudeTimeout})
+	}, session.CheckDeps{Lookup: d.env.LookupUser, Run: d.users.Run})
 }

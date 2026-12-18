@@ -8,6 +8,7 @@ import (
 
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/store"
 )
 
 // ErrLanded is the error of a withdrawal of the release check of an item
@@ -48,23 +49,10 @@ func (s *Service) Run(ctx context.Context) {
 // nothing, since it is the sync of the next landing. A store that cannot
 // be read for an item is the pass's error, and withdraws nothing for it.
 func (s *Service) Pass(ctx context.Context) error {
-	rows, err := s.cfg.Store.DB().QueryContext(ctx, `SELECT item FROM land_items
+	numbers, err := store.Int64s(ctx, s.cfg.Store.DB(), `SELECT item FROM land_items
 		WHERE release_status IN (?, ?) AND landed_sha = '' ORDER BY item`, hub.CheckPassed, releaseReporting)
 	if err != nil {
 		return fmt.Errorf("reading the released items: %w", err)
-	}
-	var numbers []int64
-	for rows.Next() {
-		var n int64
-		if err := rows.Scan(&n); err != nil {
-			rows.Close()
-			return err
-		}
-		numbers = append(numbers, n)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
 	}
 	var errs []error
 	for _, n := range numbers {

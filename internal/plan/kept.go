@@ -184,7 +184,7 @@ func (s *Service) keep(ctx context.Context, it item.Item, got *accepted, round f
 // abandoned are removed: nothing reads them after that.
 func (s *Service) RegisterWith(items *item.Service) {
 	items.OnChange(func(ctx context.Context, _, after item.Item) error {
-		if after.State != item.StateDone && after.State != item.StateAbandoned {
+		if !item.Ended(after.State) {
 			return nil
 		}
 		// The item has ended whatever becomes of the caller's context.

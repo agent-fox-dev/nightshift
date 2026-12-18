@@ -10,6 +10,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/policy"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
+	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
@@ -143,7 +144,7 @@ func (s *Service) hubWait(ctx context.Context, n int64) (Condition, error) {
 // waitForHub has the hub asked nothing for the item n for the retry
 // interval, after an error it answered.
 func (s *Service) waitForHub(ctx context.Context, n int64) error {
-	return s.updateItem(ctx, n, `hub_wait_until = ?`, formatTime(s.cfg.Now().Add(s.cfg.RetryInterval)))
+	return s.updateItem(ctx, n, `hub_wait_until = ?`, store.FormatTime(s.cfg.Now().Add(s.cfg.RetryInterval)))
 }
 
 // online is the first of the conditions that need the hub that does not
@@ -242,9 +243,11 @@ func (s *Service) waiting(ctx context.Context, it item.Item, paused bool) (Condi
 // before these: they take the pause from it, since the scheduler's Paused
 // reads the item, and with it its markers, again.
 func (s *Service) RegisterMarkers() {
-	for _, c := range []Condition{CondWorkspaceRed, CondWorkspaceHeld, CondOriginSync} {
-		s.cfg.Items.RegisterMarker(string(c), func(ctx context.Context, it item.Item) bool {
-			return s.shown(ctx, it, slices.Contains(it.Markers, sched.MarkerPaused)) == c
-		})
-	}
+	s.cfg.Items.RegisterMarkerFunc(func(ctx context.Context, it item.Item) string {
+		switch c := s.shown(ctx, it, slices.Contains(it.Markers, sched.MarkerPaused)); c {
+		case CondWorkspaceRed, CondWorkspaceHeld, CondOriginSync:
+			return string(c)
+		}
+		return ""
+	})
 }

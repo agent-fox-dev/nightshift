@@ -9,6 +9,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/runes"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 )
@@ -238,7 +239,7 @@ func (s *Service) settle(ctx context.Context, it item.Item) error {
 		if strings.TrimSpace(text) == "" {
 			text = part.Summary
 		}
-		text = cut(text, item.MaxText)
+		text = runes.Cut(text, item.MaxText)
 		child, err := s.childFrom(ctx, it.Number, text, p.Parts)
 		if err != nil {
 			return err
@@ -324,12 +325,4 @@ func textOf(it item.Item) string {
 		parts = append(parts, "## Comment by "+c.Author, c.Body)
 	}
 	return strings.Join(parts, "\n\n")
-}
-
-// cut is s cut to its first n code points.
-func cut(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return string(r[:n])
-	}
-	return s
 }

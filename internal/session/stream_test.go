@@ -285,8 +285,8 @@ func TestRun_PassesALineOverTheLimitThroughUnread(t *testing.T) {
 
 	res := f.run(t, f.spec(t, session.RoleImplementer))
 
-	if res.Outcome != session.Completed || res.Tokens != 600 {
-		t.Errorf("the session = %s, %q with %d tokens; want completed with the 600 of the line within the limit", res.Outcome, res.Reason, res.Tokens)
+	if res.Outcome != session.Completed || res.Usage.Tokens() != 600 {
+		t.Errorf("the session = %s, %q with %d tokens; want completed with the 600 of the line within the limit", res.Outcome, res.Reason, res.Usage.Tokens())
 	}
 	data, err := os.ReadFile(res.StreamPath)
 	if err != nil {
@@ -331,8 +331,8 @@ func TestRun_CountsTheTokensOfARecordedClaudeStream(t *testing.T) {
 		t.Fatalf("outcome = %s, %q; want completed", res.Outcome, res.Reason)
 	}
 	want := session.Usage{InputTokens: 6, OutputTokens: 212, CacheCreationTokens: 24700, CacheReadTokens: 46663}
-	if res.Usage != want || res.Tokens != 24918 {
-		t.Errorf("usage = %+v, %d tokens; want %+v, 24918 tokens", res.Usage, res.Tokens, want)
+	if res.Usage != want || res.Usage.Tokens() != 24918 {
+		t.Errorf("usage = %+v, %d tokens; want %+v, 24918 tokens", res.Usage, res.Usage.Tokens(), want)
 	}
 	// While it ran, the count was that of the messages, each once.
 	mu.Lock()

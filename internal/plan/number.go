@@ -51,7 +51,7 @@ func (s *Service) Number(ctx context.Context, n int64) (string, error) {
 	}
 	open := map[int64]bool{}
 	for _, other := range items {
-		open[other.Number] = other.State != item.StateDone && other.State != item.StateAbandoned
+		open[other.Number] = !item.Ended(other.State)
 	}
 	// The numbers held are read in the transaction that stores this one:
 	// the store has one writer, so none is given between the two.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/command"
+	"github.com/agent-fox-dev/nightshift/internal/runes"
 )
 
 // CheckName is the name of the check a gate's verdict is reported to the
@@ -156,7 +157,7 @@ func Run(ctx context.Context, o Options) (Verdict, error) {
 		return failed(notRun+"no verdict in speca's output", said), nil
 	}
 	if env.Result.Gate.Verdict == "pass" {
-		return Verdict{Passed: true, Summary: cut(env.Summary, summaryLength)}, nil
+		return Verdict{Passed: true, Summary: runes.Cut(env.Summary, summaryLength)}, nil
 	}
 	lines := []string{env.Summary}
 	if reason := env.Result.Gate.Reason; reason != "" && !strings.Contains(env.Summary, reason) {
@@ -183,7 +184,7 @@ func Run(ctx context.Context, o Options) (Verdict, error) {
 // failed is the verdict of a gate that did not pass, with summary cut to
 // the length the hub takes and tail as the end of what failed.
 func failed(summary, tail string) Verdict {
-	return Verdict{Summary: cut(summary, summaryLength), Tail: tail}
+	return Verdict{Summary: runes.Cut(summary, summaryLength), Tail: tail}
 }
 
 // tailOf is the tail of a command in speca's answer, which is a text or
@@ -204,12 +205,4 @@ func tailOf(raw json.RawMessage) string {
 func firstLine(text string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
 	return line
-}
-
-// cut is text cut to its first n characters.
-func cut(text string, n int) string {
-	if r := []rune(text); len(r) > n {
-		return string(r[:n])
-	}
-	return text
 }

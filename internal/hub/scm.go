@@ -41,7 +41,7 @@ func (c *Client) File(ctx context.Context, slug, ref, path string) ([]byte, erro
 	if err != nil {
 		return nil, fmt.Errorf("reading %s of %s at %s: %w", path, slug, ref, err)
 	}
-	defer resp.Body.Close()
+	defer drain(resp.Body)
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFile+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading %s of %s at %s: %w", path, slug, ref, err)

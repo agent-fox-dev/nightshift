@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/store"
 )
 
 // The kinds of thread.
@@ -336,21 +337,8 @@ type threadRemoved struct {
 // belongs to no workspace and stays.
 func (i *Inbox) RemoveWorkspace(tx *event.Tx, slug string) error {
 	ctx := tx.Context()
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM threads WHERE workspace = ? ORDER BY id`, slug)
+	ids, err := store.Int64s(ctx, tx, `SELECT id FROM threads WHERE workspace = ? ORDER BY id`, slug)
 	if err != nil {
-		return err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	for _, id := range ids {

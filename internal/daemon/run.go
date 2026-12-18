@@ -152,9 +152,6 @@ type Env struct {
 	// SessionGrace is how long the helper waits after SIGTERM before it
 	// kills what remains of a command; zero means 10 seconds.
 	SessionGrace time.Duration
-	// ClaudeTimeout bounds claude --version in the sessions start check;
-	// zero means 30 seconds.
-	ClaudeTimeout time.Duration
 	// HelperOptions are given to the session helper when Run runs as one,
 	// so that a test runs its reviews on a scripted provider.
 	HelperOptions []session.HelperOption

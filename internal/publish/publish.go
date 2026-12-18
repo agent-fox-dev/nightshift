@@ -319,15 +319,11 @@ func (s *Service) row(ctx context.Context, slug string) (workspaceRow, error) {
 	if err != nil {
 		return workspaceRow{}, fmt.Errorf("the publishing of %s: %w", slug, err)
 	}
-	if pushNext != "" {
-		if r.pushNext, err = time.Parse(time.RFC3339Nano, pushNext); err != nil {
-			return workspaceRow{}, fmt.Errorf("the time of the next push of %s: %w", slug, err)
-		}
+	if r.pushNext, err = store.ParseTime(pushNext); err != nil {
+		return workspaceRow{}, fmt.Errorf("the time of the next push of %s: %w", slug, err)
 	}
-	if syncNext != "" {
-		if r.syncNext, err = time.Parse(time.RFC3339Nano, syncNext); err != nil {
-			return workspaceRow{}, fmt.Errorf("the time of the next sync of %s: %w", slug, err)
-		}
+	if r.syncNext, err = store.ParseTime(syncNext); err != nil {
+		return workspaceRow{}, fmt.Errorf("the time of the next sync of %s: %w", slug, err)
 	}
 	return r, nil
 }
@@ -335,13 +331,9 @@ func (s *Service) row(ctx context.Context, slug string) (workspaceRow, error) {
 // setPushes stores the count of failed pushes in a row of the workspace
 // slug and the time the next may be asked, the zero time for at once.
 func (s *Service) setPushes(ctx context.Context, slug string, failures int, next time.Time) error {
-	at := ""
-	if !next.IsZero() {
-		at = next.UTC().Format(time.RFC3339Nano)
-	}
 	_, err := s.cfg.Store.DB().ExecContext(ctx, `INSERT INTO publish_workspaces (workspace, push_failures, push_next) VALUES (?, ?, ?)
 		ON CONFLICT (workspace) DO UPDATE SET push_failures = excluded.push_failures, push_next = excluded.push_next`,
-		slug, failures, at)
+		slug, failures, store.FormatTime(next))
 	return err
 }
 

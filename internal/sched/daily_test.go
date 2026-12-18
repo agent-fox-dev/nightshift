@@ -87,7 +87,7 @@ func TestObserveUsage_CountsAWorkspacesTokensByLocalDay(t *testing.T) {
 	it := f.in(t, "implementing")
 	repair := f.ask(t, context.Background(), it.Number, sched.ClassRepair)
 	f.passUntil(t, "the repair session starts", func() bool { return len(f.runner.started()) == 1 })
-	f.runner.session(t, 0).end <- session.RunResult{Outcome: session.Completed, Tokens: 5}
+	f.runner.session(t, 0).end <- session.RunResult{Outcome: session.Completed, Usage: session.Usage{OutputTokens: 5}}
 	if err := <-repair; err != nil {
 		t.Fatal(err)
 	}

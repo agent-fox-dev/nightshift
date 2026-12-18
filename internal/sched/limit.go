@@ -47,7 +47,7 @@ func (s *Scheduler) RegisterWith(items *item.Service) {
 		return nil
 	})
 	items.OnChange(func(ctx context.Context, before, after item.Item) error {
-		if ended(after) && !ended(before) {
+		if item.Ended(after.State) && !item.Ended(before.State) {
 			return s.itemEnded(ctx, after.Number)
 		}
 		if after.State != item.StateReady || before.State == item.StateReady {

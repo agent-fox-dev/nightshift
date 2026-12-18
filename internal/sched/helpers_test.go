@@ -175,14 +175,14 @@ func (r *fakeRunner) Run(ctx context.Context, spec session.Spec) (session.RunRes
 			res = session.RunResult{Outcome: session.Interrupted, Reason: "interrupted"}
 		}
 	}
-	if observe != nil && res.Tokens > 0 {
+	if observe != nil && res.Usage.Tokens() > 0 {
 		observe(session.UsageChange{Session: s.record.ID, Item: spec.Item, Workspace: ws, Role: spec.Role,
-			Tokens: res.Tokens, Delta: res.Tokens})
+			Tokens: res.Usage.Tokens(), Delta: res.Usage.Tokens()})
 	}
 	res.ID = s.record.ID
 	r.mu.Lock()
 	r.running--
-	s.record.Outcome, s.record.Reason, s.record.Tokens = res.Outcome, res.Reason, res.Tokens
+	s.record.Outcome, s.record.Reason, s.record.Tokens = res.Outcome, res.Reason, res.Usage.Tokens()
 	r.mu.Unlock()
 	return res, nil
 }

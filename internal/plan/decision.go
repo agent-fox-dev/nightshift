@@ -568,8 +568,7 @@ func (s *Service) sendBack(ctx context.Context, it item.Item, comment string, ca
 			if p.Answer != nil && !carrying {
 				return answered(it.Number)
 			}
-			p.PersonFindings++
-			p.Pending = append(p.Pending, Finding{ID: fmt.Sprintf("p%d", p.PersonFindings), Source: SourcePerson, Text: comment})
+			p.addPersonFinding(comment)
 			p.Findings, p.History, p.Round, p.Phase = nil, nil, 0, PhaseRevise
 			return nil
 		}))

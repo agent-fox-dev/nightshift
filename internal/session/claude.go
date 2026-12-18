@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/agent-fox-dev/nightshift/internal/gitclone"
 )
 
 // gitTimeout bounds bringing the item's clone to its branch.
@@ -62,28 +63,6 @@ func expandPrompt(prompt, runDir string, inputs map[string]string) (string, erro
 		return filepath.Join(runDir, name)
 	})
 	return out, unknown
-}
-
-// basicHeader is the HTTP header that gives git the token as the Basic
-// password, as Parley's git endpoint takes it.
-func basicHeader(token string) string {
-	return "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x:"+token))
-}
-
-// secretForms are the texts in which the token could appear.
-func secretForms(token string) []string {
-	return []string{token, strings.TrimPrefix(basicHeader(token), "Authorization: Basic ")}
-}
-
-// gitConfig is git configuration given through the environment, which
-// takes precedence over every configuration file and leaves nothing in
-// the clone.
-func gitConfig(pairs ...[2]string) []string {
-	env := []string{"GIT_CONFIG_COUNT=" + strconv.Itoa(len(pairs))}
-	for i, kv := range pairs {
-		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, kv[1]))
-	}
-	return append(env, "GIT_TERMINAL_PROMPT=0")
 }
 
 // originOf is the scheme and host of a git remote, the URL its HTTP
@@ -148,8 +127,8 @@ func (r *run) bringClone(ctx context.Context) (string, error) {
 	}
 	// git as nightshift runs it in the clone takes no hook, file-system
 	// monitor or credential helper of the clone's: the session wrote it.
-	env := gitConfig(
-		[2]string{"http." + origin + ".extraHeader", basicHeader(r.token.Secret)},
+	env := gitclone.Config(
+		[2]string{"http." + origin + ".extraHeader", gitclone.BasicHeader(r.token.Secret)},
 		[2]string{"credential.helper", ""},
 		[2]string{"core.hooksPath", os.DevNull},
 		[2]string{"core.fsmonitor", "false"},
@@ -213,15 +192,15 @@ func (r *run) runClaude(ctx context.Context) (outcome, reason string) {
 		return Failed, r.reasonOf(err)
 	}
 	argv := append([]string{"claude", "-p", r.prompt, "--model", r.model}, claudeFlags...)
-	env := append(gitConfig(
-		[2]string{"http." + origin + ".extraHeader", basicHeader(r.token.Secret)},
+	env := append(gitclone.Config(
+		[2]string{"http." + origin + ".extraHeader", gitclone.BasicHeader(r.token.Secret)},
 		[2]string{"push.pushOption", "parley.session=" + r.id},
 	), "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="+strconv.FormatInt(s.d.Stall.Milliseconds(), 10))
 	p, err := s.d.Users.Start(ctx, Command{Argv: argv, Dir: r.clone(), Env: env})
 	if err != nil {
 		return Failed, r.reasonOf(err)
 	}
-	st, err := s.follow(p, r.id, secretForms(r.token.Secret), r.observe)
+	st, err := s.follow(p, r.id, gitclone.SecretForms(r.token.Secret), r.observe)
 	if err != nil {
 		return Failed, r.reasonOf(err)
 	}
@@ -263,8 +242,7 @@ func (r *run) accept(ctx context.Context) (outcome, reason string) {
 	return Completed, ""
 }
 
-// fillResult gives the result the session's tokens.
+// fillResult gives the result the session's usage.
 func (r *run) fillResult() {
 	r.res.Usage = r.usage
-	r.res.Tokens = r.usage.Tokens()
 }

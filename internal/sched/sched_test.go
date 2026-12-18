@@ -801,7 +801,7 @@ func scopeTokensCounted(t *testing.T, ctx context.Context, f *fixture, _ *limits
 	f.runner.observe = f.sched.ObserveUsage
 	before := f.sched.TokensToday("demo")
 	f.runner.mu.Lock()
-	f.runner.script = []session.RunResult{{Outcome: session.Completed, Tokens: 500}}
+	f.runner.script = []session.RunResult{{Outcome: session.Completed, Usage: session.Usage{OutputTokens: 500}}}
 	f.runner.mu.Unlock()
 	f.runner.endSession(t, 0)
 	if err := f.returns(t, "the scope's session returns", f.askScope(t, ctx, "demo", "rule-1")); err != nil {

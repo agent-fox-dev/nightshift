@@ -136,10 +136,10 @@ func (s *Service) Landing(ctx context.Context, n int64) (Record, error) {
 			return Record{}, fmt.Errorf("the stored conflict of item %d: %w", n, err)
 		}
 	}
-	if rec.NextLand, err = parseTime(nextLand); err != nil {
+	if rec.NextLand, err = store.ParseTime(nextLand); err != nil {
 		return Record{}, fmt.Errorf("the stored next land of item %d: %w", n, err)
 	}
-	if rec.HubWaitUntil, err = parseTime(hubWait); err != nil {
+	if rec.HubWaitUntil, err = store.ParseTime(hubWait); err != nil {
 		return Record{}, fmt.Errorf("the stored wait of item %d: %w", n, err)
 	}
 	return rec, nil
@@ -173,29 +173,15 @@ func (s *Service) syncWait(ctx context.Context, slug string) (time.Time, error) 
 	if err != nil {
 		return time.Time{}, fmt.Errorf("reading the sync of %s: %w", slug, err)
 	}
-	return parseTime(until)
+	return store.ParseTime(until)
 }
 
 // setSyncWait stores until as the time before which the workspace slug
 // is not synced again.
 func (s *Service) setSyncWait(ctx context.Context, slug string, until time.Time) error {
 	_, err := s.cfg.Store.DB().ExecContext(ctx, `INSERT INTO land_workspaces (slug, sync_wait_until) VALUES (?, ?)
-		ON CONFLICT (slug) DO UPDATE SET sync_wait_until = excluded.sync_wait_until`, slug, formatTime(until))
+		ON CONFLICT (slug) DO UPDATE SET sync_wait_until = excluded.sync_wait_until`, slug, store.FormatTime(until))
 	return err
-}
-
-func formatTime(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339Nano)
-}
-
-func parseTime(s string) (time.Time, error) {
-	if s == "" {
-		return time.Time{}, nil
-	}
-	return time.Parse(time.RFC3339Nano, s)
 }
 
 // policyDecision is the id of the policy decision opened last for the
@@ -301,22 +287,13 @@ func (s *Service) approvalOf(ctx context.Context, id int64) (approvalRow, bool, 
 // approvalsFor is the approval decisions kept for the version of the
 // change of the workspace slug on the item n for owner, newest first.
 func (s *Service) approvalsFor(ctx context.Context, n int64, slug string, change int64, version int, owner string) ([]int64, error) {
-	rows, err := s.cfg.Store.DB().QueryContext(ctx, `SELECT decision FROM land_approvals
+	ids, err := store.Int64s(ctx, s.cfg.Store.DB(), `SELECT decision FROM land_approvals
 		WHERE item = ? AND workspace = ? AND change_number = ? AND version = ? AND owner = ? ORDER BY decision DESC`,
 		n, slug, change, version, owner)
 	if err != nil {
 		return nil, fmt.Errorf("reading the approval decisions of item %d: %w", n, err)
 	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return ids, nil
 }
 
 // setReworked stores that the rework of the rejection of the approval

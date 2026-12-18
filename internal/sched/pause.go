@@ -11,6 +11,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
@@ -151,10 +152,6 @@ func (s *Scheduler) pausedCheck(_ context.Context, _ *request, it item.Item) (st
 	return "", nil
 }
 
-// ended reports whether the item is done or abandoned, which no pause
-// changes.
-func ended(it item.Item) bool { return it.State == item.StateDone || it.State == item.StateAbandoned }
-
 // PauseItem sets the item n's pause flag and appends item.updated, then
 // cancels its running step, ends its running sessions as interrupted and
 // calls the OnPause hooks; its state is kept. It returns the item as it
@@ -206,7 +203,7 @@ func (s *Scheduler) pauseItem(ctx context.Context, n int64, hold bool, with func
 	own := s.pausedItems[n]
 	s.mu.Unlock()
 	switch {
-	case ended(it):
+	case item.Ended(it.State):
 		return conflict("item %d is %s", n, it.State)
 	case hold && own && with == nil:
 		return nil
@@ -352,7 +349,7 @@ func (s *Scheduler) setWorkspacePaused(ctx context.Context, slug string, paused 
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return slices.DeleteFunc(items, func(it item.Item) bool { return ended(it) || s.pausedItems[it.Number] })
+		return slices.DeleteFunc(items, func(it item.Item) bool { return item.Ended(it.State) || s.pausedItems[it.Number] })
 	}
 	if paused {
 		locked = false
@@ -427,19 +424,10 @@ func (s *Scheduler) carryOutLeft(ctx context.Context) {
 		return
 	}
 	defer s.pausing.Unlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT item FROM sched_held_answers ORDER BY item`)
+	numbers, err := store.Int64s(ctx, s.db, `SELECT DISTINCT item FROM sched_held_answers ORDER BY item`)
 	if err != nil {
 		return
 	}
-	var numbers []int64
-	for rows.Next() {
-		var n int64
-		if err := rows.Scan(&n); err != nil {
-			break
-		}
-		numbers = append(numbers, n)
-	}
-	rows.Close()
 	for _, n := range numbers {
 		it, err := s.c.Items.Get(ctx, n)
 		switch {

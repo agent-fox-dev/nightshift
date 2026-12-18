@@ -28,6 +28,10 @@ const (
 var states = []string{StateNew, StatePlanning, StateAwaitingApproval, StateReady, StateImplementing, StateReviewing,
 	StateLanding, StateVerifying, StatePublishing, StateDone, StateAbandoned}
 
+// Ended reports whether state is done or abandoned, the states an item
+// does not leave.
+func Ended(state string) bool { return state == StateDone || state == StateAbandoned }
+
 // transitions are the moves an item may make, by the state it is in: by
 // the state alone, whatever the item's kind. A move to the state an item
 // is in is not one of them. verifying to awaiting_approval is the revert,
@@ -115,7 +119,7 @@ func (s *Service) transition(ctx context.Context, number int64, from, to, reason
 		if reason != "" {
 			text += ": " + reason
 		}
-		unread := to == StateDone || to == StateAbandoned
+		unread := Ended(to)
 		if _, err := s.inbox.AppendTx(tx, before.Thread, inbox.Entry{Kind: "state", Text: text, Unread: unread}); err != nil {
 			return err
 		}

@@ -278,21 +278,8 @@ func (s *Service) TakeOver(ctx context.Context, n int64, via string) (Result, er
 // next start. An item that is done or abandoned is not held; the errors
 // of the others are returned together, each of the rest held.
 func (s *Service) Recover(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT item FROM takeovers WHERE ended IS NULL ORDER BY item`)
+	numbers, err := store.Int64s(ctx, s.db, `SELECT item FROM takeovers WHERE ended IS NULL ORDER BY item`)
 	if err != nil {
-		return fmt.Errorf("reading the take-overs: %w", err)
-	}
-	var numbers []int64
-	for rows.Next() {
-		var n int64
-		if err := rows.Scan(&n); err != nil {
-			rows.Close()
-			return fmt.Errorf("reading the take-overs: %w", err)
-		}
-		numbers = append(numbers, n)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return fmt.Errorf("reading the take-overs: %w", err)
 	}
 	var errs []error
@@ -304,7 +291,7 @@ func (s *Service) Recover(ctx context.Context) error {
 		case err != nil:
 			errs = append(errs, err)
 			continue
-		case it.State == item.StateDone || it.State == item.StateAbandoned:
+		case item.Ended(it.State):
 			continue
 		}
 		if err := s.holder.HoldItem(ctx, n, nil); err != nil {

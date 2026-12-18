@@ -19,7 +19,7 @@ import (
 
 func TestAnswer_CarriesOutTheSchedulersDecisions(t *testing.T) {
 	t.Parallel()
-	completed := session.RunResult{Outcome: session.Completed, Tokens: 10}
+	completed := session.RunResult{Outcome: session.Completed, Usage: session.Usage{OutputTokens: 10}}
 	for _, tc := range []struct {
 		name, kind, option string
 	}{
