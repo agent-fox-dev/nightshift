@@ -194,11 +194,7 @@ func newFixture(t *testing.T) *fixture {
 // open opens the fixture's store and makes the services over it.
 func (f *fixture) open(t *testing.T) {
 	t.Helper()
-	st, err := store.Open(f.path)
-	if err != nil {
-		t.Fatalf("opening the store: %v", err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.OpenAt(t, f.path)
 	f.store = st
 	log, err := event.Open(st, time.Now)
 	if err != nil {

@@ -323,11 +323,7 @@ func newFixture(t *testing.T, opts ...func(*plan.Config)) *fixture {
 // daemon does at its start.
 func (f *fixture) start(t *testing.T) {
 	t.Helper()
-	st, err := store.Open(f.path)
-	if err != nil {
-		t.Fatalf("opening the store: %v", err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.OpenAt(t, f.path)
 	f.client = hub.New(f.hub.URL(), f.worker, f.approver)
 	log, err := event.Open(st, time.Now)
 	if err != nil {
@@ -1181,23 +1177,4 @@ func (f *fixture) all(t *testing.T, n int64) []inbox.Entry {
 		t.Fatalf("the entries of item %d's thread: %v", n, err)
 	}
 	return entries
-}
-
-// stopAt makes the store refuse the statement a trigger of the test's
-// names, as a daemon that stops right before it leaves the statement
-// undone: on is the trigger's event and table, such as "UPDATE OF state
-// ON items", and when its condition. The statement is refused until the
-// function returned is called.
-func (f *fixture) stopAt(t *testing.T, on, when string) (resume func()) {
-	t.Helper()
-	if _, err := f.store.DB().Exec(`CREATE TRIGGER stopped BEFORE ` + on + ` WHEN ` + when + `
-		BEGIN SELECT RAISE(ABORT, 'the daemon stopped here'); END`); err != nil {
-		t.Fatalf("making the store stop at %s: %v", on, err)
-	}
-	return func() {
-		t.Helper()
-		if _, err := f.store.DB().Exec(`DROP TRIGGER stopped`); err != nil {
-			t.Fatalf("letting the store go on: %v", err)
-		}
-	}
 }

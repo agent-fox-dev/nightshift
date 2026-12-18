@@ -18,6 +18,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/land"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/publish"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
@@ -369,7 +370,7 @@ func TestHandleSync_TriesAFailedSyncAgainAMinuteApartAndThenHolds(t *testing.T) 
 		if err := f.svc.HandleSync(ctx, failure); err == nil {
 			t.Error("HandleSync = nil for a failed sync, want an error")
 		}
-		resume := f.stopAt(t, "UPDATE ON publish_workspaces", "NEW.sync_failures = 2")
+		resume := storetest.StopAt(t, f.store, "UPDATE ON publish_workspaces", "NEW.sync_failures = 2")
 		f.clock.Set(t0.Add(time.Minute))
 		f.timers.fire(t)
 		resume()

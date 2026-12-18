@@ -92,11 +92,7 @@ func newFixture(t *testing.T, opts ...func(*session.Deps)) *fixture {
 	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
 
 	path := storetest.Path(t)
-	st, err := store.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.OpenAt(t, path)
 	c := statstest.NewClock(t0)
 	log, err := event.Open(st, c.Now)
 	if err != nil {

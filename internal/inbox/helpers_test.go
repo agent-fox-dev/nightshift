@@ -48,11 +48,7 @@ func newFixture(t *testing.T, settings ...inbox.Setting) *fixture {
 // file twice as a restart does.
 func openFixture(t *testing.T, path string, c *statstest.Clock, settings ...inbox.Setting) *fixture {
 	t.Helper()
-	st, err := store.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.OpenAt(t, path)
 	log, err := event.Open(st, c.Now)
 	if err != nil {
 		t.Fatal(err)

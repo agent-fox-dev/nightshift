@@ -19,6 +19,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 	"github.com/agent-fox-dev/nightshift/internal/publish"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
@@ -479,7 +480,7 @@ func TestPublishStep_FinishesAnItemOnceAfterAStop(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			it, number, landed := f.publishingItem(t, 700)
-			resume := f.stopAt(t, tc.on, tc.when)
+			resume := storetest.StopAt(t, f.store, tc.on, tc.when)
 			if err := f.svc.PublishStep(context.Background(), it); err == nil {
 				t.Fatal("PublishStep = nil with a write the store refused, want its error")
 			}
@@ -522,7 +523,7 @@ func TestPublishStep_ReturnsTheErrorOfASyncThatSaysNothingOfOrigin(t *testing.T)
 		}},
 		{"the store does not keep the count of the failed sync", func(t *testing.T, f *fixture) {
 			f.hub.UpdateWorkspace("demo", func(w *hubtest.Workspace) { w.Branches = []hubtest.SyncBranch{{Name: "main", Result: "reset"}} })
-			f.stopAt(t, "UPDATE ON publish_workspaces", "NEW.sync_failures > 0")
+			storetest.StopAt(t, f.store, "UPDATE ON publish_workspaces", "NEW.sync_failures > 0")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

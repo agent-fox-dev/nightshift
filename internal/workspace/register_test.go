@@ -89,11 +89,7 @@ func newFixture(t *testing.T, edit func(*hubtest.Workspace)) *fixture {
 // on a new API server, as a start of the daemon does.
 func (f *fixture) open(t *testing.T) {
 	t.Helper()
-	st, err := store.Open(f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.OpenAt(t, f.path)
 	f.st = st
 	f.runner = &command.Runner{}
 	f.svc = workspace.New(st, hub.New(f.hub.URL(), f.worker, f.approver), f.runner, f.clones)

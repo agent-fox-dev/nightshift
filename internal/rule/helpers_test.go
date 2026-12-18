@@ -186,11 +186,7 @@ func newFixture(t *testing.T) *fixture {
 // store file, as a start of the daemon does.
 func (f *fixture) open(t *testing.T) {
 	t.Helper()
-	st, err := store.Open(f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.OpenAt(t, f.path)
 	log, err := event.Open(st, time.Now)
 	if err != nil {
 		t.Fatal(err)

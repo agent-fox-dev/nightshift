@@ -11,7 +11,6 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
-	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
@@ -33,11 +32,7 @@ func newDailyFixture(t *testing.T, c *statstest.Clock, lim *limits) *dailyFixtur
 // open opens the store file and builds the fixture over it.
 func (d *dailyFixture) open(t *testing.T, c *statstest.Clock) {
 	t.Helper()
-	st, err := store.Open(d.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.OpenAt(t, d.path)
 	d.fixture = newFixtureOn(t, st, c, 5, func(cfg *sched.Config) { cfg.Workspaces = d.lim })
 }
 

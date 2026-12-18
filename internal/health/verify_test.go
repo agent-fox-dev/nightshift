@@ -14,6 +14,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
@@ -65,7 +66,7 @@ func TestVerifyStep_PassesOnceWhenTheMoveToPublishingIsAskedAgain(t *testing.T) 
 	f := newFixture(t)
 	ctx := context.Background()
 	it, landed := f.verifyingItem(t)
-	resume := f.stopAt(t, "UPDATE OF state ON items", "NEW.state = 'publishing'")
+	resume := storetest.StopAt(t, f.store, "UPDATE OF state ON items", "NEW.state = 'publishing'")
 	if err := f.svc.VerifyStep(ctx, it); err == nil {
 		t.Fatal("VerifyStep = nil with a move to publishing the store refused, want its error")
 	}

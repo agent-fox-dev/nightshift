@@ -11,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/spec/afspec"
+
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/session"
-	"github.com/agent-fox-dev/spec/afspec"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
 // rendered is the package of files under greetingDir as one document.
@@ -460,7 +462,7 @@ func TestStepAwaiting_KeepsAnAnswerUntilItCanBeCarriedOut(t *testing.T) {
 
 	// The inbox calls the handler of approve, loses the mark of that call,
 	// as a daemon that stops right after it does, and calls it again.
-	marked := f.stopAt(t, "UPDATE OF carried_out ON decisions", "NEW.carried_out = 1")
+	marked := storetest.StopAt(t, f.store, "UPDATE OF carried_out ON decisions", "NEW.carried_out = 1")
 	if err := f.inbox.Dispatch(ctx); err == nil {
 		t.Fatal("Dispatch = nil while the store refuses the mark of the handler's call, want the store's error")
 	}
@@ -578,7 +580,7 @@ func TestStepAwaiting_CarriesOutTheAnswerOfADecisionThePlanDidNotRecord(t *testi
 	n := it.Number
 	// The daemon stops after the decision was opened and before the plan
 	// recorded it.
-	recorded := a.stopAt(t, "UPDATE OF decision ON plans", "NEW.decision <> 0")
+	recorded := storetest.StopAt(t, a.store, "UPDATE OF decision ON plans", "NEW.decision <> 0")
 	if err := a.await(t, n); err == nil {
 		t.Fatal("StepAwaiting = nil while the store refuses the plan's record of its decision, want the store's error")
 	}
@@ -640,7 +642,7 @@ func TestRevise_LeavesNoOpenDecisionWhoseAnswerNothingTakes(t *testing.T) {
 			it, _ := f.awaiting(t, pkgGreeting)
 			n := it.Number
 			if r.unrecorded {
-				recorded := f.stopAt(t, "UPDATE OF decision ON plans", "NEW.decision <> 0")
+				recorded := storetest.StopAt(t, f.store, "UPDATE OF decision ON plans", "NEW.decision <> 0")
 				if err := f.await(t, n); err == nil {
 					t.Fatal("StepAwaiting = nil while the store refuses the plan's record of its decision, want the store's error")
 				}
@@ -651,7 +653,7 @@ func TestRevise_LeavesNoOpenDecisionWhoseAnswerNothingTakes(t *testing.T) {
 			d := f.open(t, n)[0]
 			resume := func() {}
 			if r.on != "" {
-				resume = f.stopAt(t, r.on, r.when)
+				resume = storetest.StopAt(t, f.store, r.on, r.when)
 			}
 
 			err := f.svc.Revise(ctx, n, "Use the existing router")

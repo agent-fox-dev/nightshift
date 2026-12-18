@@ -86,19 +86,7 @@ func newFixture(t *testing.T) *fixture {
 // file twice as a restart does.
 func openFixture(t *testing.T, path string, c *statstest.Clock) *fixture {
 	t.Helper()
-	return buildFixture(t, openStore(t, path), c, impltest.Registered{"demo", "other"})
-}
-
-// openStore opens the store file at path, closed when the test ends if the
-// test has not closed it.
-func openStore(t *testing.T, path string) *store.Store {
-	t.Helper()
-	st, err := store.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	return st
+	return buildFixture(t, storetest.OpenAt(t, path), c, impltest.Registered{"demo", "other"})
 }
 
 // buildFixture is the fixture over st, with the workspaces ws knows and
@@ -387,7 +375,7 @@ func newHubFixture(t *testing.T) *hubFixture {
 	worker, approver := h.GoodTokens()
 	h.AddWorkspace(t, hubtest.Workspace{Slug: "demo"})
 	hf := &hubFixture{hub: h, hc: hub.New(h.URL(), worker, approver), worker: worker, tree: specTree(t)}
-	hf.fixture = buildFixture(t, openStore(t, storetest.Path(t)), statstest.NewClock(t0), impltest.Registered{"demo", "other"},
+	hf.fixture = buildFixture(t, storetest.Open(t), statstest.NewClock(t0), impltest.Registered{"demo", "other"},
 		item.WithHub(hf.hc), item.WithCheckout(hf.checkout))
 	return hf
 }
@@ -455,7 +443,7 @@ func newWorkspaceFixture(t *testing.T) *workspaceFixture {
 	runner := &command.Runner{}
 	wf := &workspaceFixture{hub: h, repos: map[string]*hubtest.Repository{}, clones: filepath.Join(t.TempDir(), "clones"),
 		worker: worker, runner: runner}
-	st := openStore(t, storetest.Path(t))
+	st := storetest.Open(t)
 	hc := hub.New(h.URL(), worker, approver)
 	wf.workspaces = workspace.New(st, hc, runner, wf.clones)
 	for _, slug := range []string{"demo", "other"} {

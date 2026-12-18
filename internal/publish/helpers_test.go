@@ -371,11 +371,7 @@ func build(t *testing.T, real bool, cfg ...func(*publish.Config)) *fixture {
 // fixture's store file, as a start of the daemon does.
 func (f *fixture) open(t *testing.T) {
 	t.Helper()
-	st, err := store.Open(f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.OpenAt(t, f.path)
 	if f.worker == "" {
 		f.worker, f.approver = f.hub.GoodTokens()
 	}
@@ -615,21 +611,3 @@ func (f *fixture) failedSyncs(t *testing.T) int {
 
 // threadPath is the API path of the thread id.
 func threadPath(id int64) string { return fmt.Sprintf("/api/v1/threads/%d", id) }
-
-// stopAt makes the store refuse a statement, as a stop of the daemon
-// there leaves it undone: on is the trigger's event and table, such as
-// "UPDATE OF state ON items", and when its condition. The statement is
-// refused until the function returned is called.
-func (f *fixture) stopAt(t *testing.T, on, when string) (resume func()) {
-	t.Helper()
-	if _, err := f.store.DB().Exec(`CREATE TRIGGER stopped BEFORE ` + on + ` WHEN ` + when + `
-		BEGIN SELECT RAISE(ABORT, 'the daemon stopped here'); END`); err != nil {
-		t.Fatalf("making the store stop at %s: %v", on, err)
-	}
-	return func() {
-		t.Helper()
-		if _, err := f.store.DB().Exec(`DROP TRIGGER stopped`); err != nil {
-			t.Fatalf("letting the store go on: %v", err)
-		}
-	}
-}

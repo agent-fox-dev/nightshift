@@ -37,12 +37,37 @@ func Path(t testing.TB) string {
 // test ends.
 func Open(t testing.TB) *store.Store {
 	t.Helper()
-	s, err := store.Open(Path(t))
+	return OpenAt(t, Path(t))
+}
+
+// OpenAt opens the store at path, a copy from Path the test may open again,
+// and closes it when the test ends.
+func OpenAt(t testing.TB, path string) *store.Store {
+	t.Helper()
+	s, err := store.Open(path)
 	if err != nil {
 		t.Fatalf("storetest: %v", err)
 	}
 	t.Cleanup(func() { s.Close() })
 	return s
+}
+
+// StopAt makes st refuse a statement, as a stop of the daemon there leaves
+// it undone: on is the trigger's event and table, such as "UPDATE OF state
+// ON items", and when its condition. The statement is refused until the
+// function returned is called.
+func StopAt(t testing.TB, st *store.Store, on, when string) (resume func()) {
+	t.Helper()
+	if _, err := st.DB().Exec(`CREATE TRIGGER stopped BEFORE ` + on + ` WHEN ` + when + `
+		BEGIN SELECT RAISE(ABORT, 'the daemon stopped here'); END`); err != nil {
+		t.Fatalf("making the store stop at %s: %v", on, err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := st.DB().Exec(`DROP TRIGGER stopped`); err != nil {
+			t.Fatalf("letting the store go on: %v", err)
+		}
+	}
 }
 
 // build migrates a store in a scratch directory and keeps its bytes, so

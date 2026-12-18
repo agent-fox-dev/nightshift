@@ -13,11 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/spec/afspec"
+
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
-	"github.com/agent-fox-dev/spec/afspec"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
 // forkGit runs git in the hub's repository of item n's fork and returns
@@ -71,7 +73,7 @@ func TestStepAwaiting_ActivatesAnApprovedPackageOnTheItemsBranchOnce(t *testing.
 
 	// The daemon stops between the push of the activation and the item's
 	// move, and carries the approval out again at its next start.
-	moved := f.stopAt(t, "UPDATE OF state ON items", "NEW.state = 'ready'")
+	moved := storetest.StopAt(t, f.store, "UPDATE OF state ON items", "NEW.state = 'ready'")
 	if err := f.await(t, n); err == nil {
 		t.Fatal("StepAwaiting = nil while the store refuses the item's move, want the store's error")
 	}

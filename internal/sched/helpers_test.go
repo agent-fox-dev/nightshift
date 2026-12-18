@@ -349,11 +349,7 @@ func newFixtureOn(t *testing.T, st *store.Store, c *statstest.Clock, maxParallel
 // closed when the test ends.
 func newFixtureAt(t *testing.T, path string, c *statstest.Clock, maxParallel int, opts ...func(*sched.Config)) *fixture {
 	t.Helper()
-	st, err := store.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.OpenAt(t, path)
 	return newFixtureOn(t, st, c, maxParallel, opts...)
 }
 
