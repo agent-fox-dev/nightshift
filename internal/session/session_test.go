@@ -539,8 +539,8 @@ func TestRun_ReportsTheSessionsEndToTheHub(t *testing.T) {
 			if res.Outcome != tt.status {
 				t.Fatalf("outcome = %s, %q; want %s", res.Outcome, res.Reason, tt.status)
 			}
-			if res.Tokens != 170 {
-				t.Errorf("tokens = %d, want 170", res.Tokens)
+			if res.Usage.Tokens() != 170 {
+				t.Errorf("tokens = %d, want 170", res.Usage.Tokens())
 			}
 			usage := f.hub.Usage(res.ID)
 			if len(usage) != 1 || usage[0].Model != "m-impl" || usage[0].InputTokens != 100 ||
@@ -932,8 +932,8 @@ func TestRun_GivesAnObserverThatPanickedTheGrowthAgain(t *testing.T) {
 
 	res := f.run(t, f.spec(t, session.RoleImplementer))
 
-	if res.Outcome != session.Completed || res.Tokens != 750 {
-		t.Fatalf("the session = %s, %q with %d tokens; want completed with 750", res.Outcome, res.Reason, res.Tokens)
+	if res.Outcome != session.Completed || res.Usage.Tokens() != 750 {
+		t.Fatalf("the session = %s, %q with %d tokens; want completed with 750", res.Outcome, res.Reason, res.Usage.Tokens())
 	}
 	mu.Lock()
 	defer mu.Unlock()

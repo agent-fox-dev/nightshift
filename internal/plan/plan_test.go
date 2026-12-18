@@ -17,6 +17,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
 func TestSteps_ReadyAnAgreedPlanThatNeedsNoApprovalAndAskThePersonOtherwise(t *testing.T) {
@@ -185,7 +186,7 @@ func TestSteps_RecordAFailedActivationOnceWhenTheDaemonStopsBeforeTheItemMoves(t
 	a.steps(t, n, 1)
 	// The daemon stops after it recorded the failure and before the item
 	// moved before the person.
-	moved := a.stopAt(t, "UPDATE OF state ON items", "NEW.state = 'awaiting_approval'")
+	moved := storetest.StopAt(t, a.store, "UPDATE OF state ON items", "NEW.state = 'awaiting_approval'")
 	if err := a.step(t, n); err == nil {
 		t.Fatal("StepPlanning = nil while the store refuses the item's move, want the store's error")
 	}

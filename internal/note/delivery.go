@@ -107,7 +107,7 @@ func (s *Service) carry(ctx context.Context, n int64, id string) error {
 // planner once the planner holds no finding of the person as waiting, to
 // its carrier.
 func (s *Service) deliver(ctx context.Context, n int64, implementer string) error {
-	pending, err := s.rows(ctx, n, "")
+	pending, err := s.rows(ctx, n)
 	if err != nil || len(pending) == 0 {
 		return err
 	}

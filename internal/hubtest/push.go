@@ -25,9 +25,6 @@ type PushAnswer struct {
 func (h *Hub) ScriptPush(slug string, answers ...PushAnswer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.pushScripts == nil {
-		h.pushScripts = map[string][]PushAnswer{}
-	}
 	h.pushScripts[slug] = append(h.pushScripts[slug], answers...)
 }
 
@@ -56,9 +53,6 @@ func (h *Hub) SetOriginHead(slug, sha string) {
 // setOrigin makes sha the commit origin holds for the branch of the
 // workspace slug. The caller holds h.mu.
 func (h *Hub) setOrigin(slug, branch, sha string) {
-	if h.origins == nil {
-		h.origins = map[[2]string]string{}
-	}
 	h.origins[[2]string{slug, branch}] = sha
 }
 

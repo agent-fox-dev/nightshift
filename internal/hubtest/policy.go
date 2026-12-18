@@ -80,9 +80,6 @@ var ruleName = regexp.MustCompile(`^[a-z0-9_-]{1,63}$`)
 // policyOf is the policy state of slug, made at revision 0 on first use.
 // The caller holds h.mu.
 func (h *Hub) policyOf(slug string) *policyState {
-	if h.policies == nil {
-		h.policies = map[string]*policyState{}
-	}
 	st, ok := h.policies[slug]
 	if !ok {
 		st = &policyState{policy: normalize(Policy{})}

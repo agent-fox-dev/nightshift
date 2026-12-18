@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,11 +13,12 @@ import (
 
 	"github.com/agent-fox-dev/nightshift/internal/api"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
-	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
 const clientToken = "client-token"
@@ -28,46 +28,10 @@ var t0 = time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 
 func at(n int) time.Time { return t0.Add(time.Duration(n) * time.Minute) }
 
-// clock is a time the test moves by hand.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) Set(t time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = t
-}
-
-// registered is a workspace source holding the slugs it lists.
-type registered []string
-
-func (r registered) Get(_ context.Context, slug string) (workspace.Workspace, error) {
-	if !slices.Contains(r, slug) {
-		return workspace.Workspace{}, fmt.Errorf("workspace %s: %w", slug, workspace.ErrNotFound)
-	}
-	return workspace.Workspace{Slug: slug}, nil
-}
-
-func (r registered) List(context.Context) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, len(r))
-	for i, slug := range r {
-		out[i] = workspace.Workspace{Slug: slug}
-	}
-	return out, nil
-}
-
 // fixture is an inbox over a copy of the store template, with the
 // workspaces demo and other registered, mounted on an API server.
 type fixture struct {
-	clock *clock
+	clock *statstest.Clock
 	store *store.Store
 	log   *event.Log
 	inbox *inbox.Inbox
@@ -76,24 +40,20 @@ type fixture struct {
 
 func newFixture(t *testing.T, settings ...inbox.Setting) *fixture {
 	t.Helper()
-	return openFixture(t, storetest.Path(t), &clock{now: t0}, settings...)
+	return openFixture(t, storetest.Path(t), statstest.NewClock(t0), settings...)
 }
 
 // openFixture is the fixture over the store file at path, closed when the
 // test ends if the test has not closed it, so that a test can open one
 // file twice as a restart does.
-func openFixture(t *testing.T, path string, c *clock, settings ...inbox.Setting) *fixture {
+func openFixture(t *testing.T, path string, c *statstest.Clock, settings ...inbox.Setting) *fixture {
 	t.Helper()
-	st, err := store.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.OpenAt(t, path)
 	log, err := event.Open(st, c.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{clock: c, store: st, log: log, inbox: inbox.New(st, log, c.Now, registered{"demo", "other"}, settings...)}
+	f := &fixture{clock: c, store: st, log: log, inbox: inbox.New(st, log, c.Now, impltest.Registered{"demo", "other"}, settings...)}
 	f.srv = api.New(clientToken, api.HubReporterFunc(func() api.HubState { return api.HubState{} }))
 	f.inbox.Mount(f.srv)
 	return f

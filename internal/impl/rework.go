@@ -11,6 +11,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/runes"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 )
@@ -36,7 +37,7 @@ type reply struct {
 // entry is the thread entry of the reply. It does not mark the thread
 // unread: a reply is read with the version it comes with.
 func (r reply) entry() inbox.Entry {
-	return inbox.Entry{Kind: replyKind, Text: cutRunes(fmt.Sprintf("%s %s: %s", r.ID, r.Action, r.Text), replyLength)}
+	return inbox.Entry{Kind: replyKind, Text: runes.Cut(fmt.Sprintf("%s %s: %s", r.ID, r.Action, r.Text), replyLength)}
 }
 
 // repliesOf is the replies the result document of a rework session lists,

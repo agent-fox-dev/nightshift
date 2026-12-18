@@ -112,7 +112,7 @@ func (c *Client) CommentIssue(ctx context.Context, slug string, number int64, bo
 	if err != nil {
 		return "", fmt.Errorf("commenting on the issue #%d of %s: %w", number, slug, err)
 	}
-	defer resp.Body.Close()
+	defer drain(resp.Body)
 	var answer struct {
 		URL string `json:"url"`
 	}

@@ -114,7 +114,7 @@ func TestRunSession_RefusesASessionAtTheLimitPerItem(t *testing.T) {
 				for _, r := range sessions {
 					f.clock.Set(at(minute))
 					minute++
-					if err := f.runOne(t, n, r.role, session.RunResult{Outcome: r.outcome, Tokens: r.tokens}); err != nil {
+					if err := f.runOne(t, n, r.role, session.RunResult{Outcome: r.outcome, Usage: session.Usage{OutputTokens: r.tokens}}); err != nil {
 						t.Fatalf("the %s session %d: %v, want it started", r.role, minute-1, err)
 					}
 				}

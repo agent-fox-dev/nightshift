@@ -27,6 +27,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/review"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/takeover"
@@ -36,24 +37,6 @@ const clientToken = "client-token"
 
 // t0 is the time of the fixture's clock when it starts.
 var t0 = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
-
-// clock is a time the test moves on.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *clock) time() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
 
 // kinds are the decision kinds that offer the take-over, with the options
 // their packages declare them with, and the kinds test and approval,
@@ -308,7 +291,7 @@ func (c *counter) get(n int64) int {
 type fixture struct {
 	path      string
 	scheduled bool
-	clock     *clock
+	clock     *statstest.Clock
 	store     *store.Store
 	log       *event.Log
 	inbox     *inbox.Inbox
@@ -347,7 +330,7 @@ func (l *logs) String() string {
 
 func newFixture(t *testing.T, scheduled bool) *fixture {
 	t.Helper()
-	f := &fixture{path: storetest.Path(t), scheduled: scheduled, clock: &clock{now: t0}, changes: &changes{}, versions: &versions{number: 3},
+	f := &fixture{path: storetest.Path(t), scheduled: scheduled, clock: statstest.NewClock(t0), changes: &changes{}, versions: &versions{number: 3},
 		hub: &hubState{}, runner: &runner{}, steps: &counter{}, logs: &logs{}}
 	f.open(t)
 	return f
@@ -357,26 +340,22 @@ func newFixture(t *testing.T, scheduled bool) *fixture {
 // as a start of the daemon does.
 func (f *fixture) open(t *testing.T) {
 	t.Helper()
-	st, err := store.Open(f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	log, err := event.Open(st, f.clock.time)
+	st := storetest.OpenAt(t, f.path)
+	log, err := event.Open(st, f.clock.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ws := impltest.Registered{"demo"}
 	f.store, f.log = st, log
 	f.srv = api.New(clientToken, api.HubReporterFunc(func() api.HubState { return api.HubState{} }))
-	f.inbox = inbox.New(st, log, f.clock.time, ws)
+	f.inbox = inbox.New(st, log, f.clock.Now, ws)
 	f.inbox.Mount(f.srv)
-	f.items = item.New(st, f.inbox, log, ws, f.clock.time, io.Discard)
+	f.items = item.New(st, f.inbox, log, ws, f.clock.Now, io.Discard)
 	f.items.Mount(f.srv)
 	f.holder, f.lander = &holder{log: log}, &lander{}
 	if f.scheduled {
 		f.sched, err = sched.New(sched.Config{Log: log, Store: st, Items: f.items, Inbox: f.inbox, Runner: f.runner,
-			Workspaces: ws, MaxParallel: 3, Interval: 2 * time.Millisecond, Clock: f.clock.time, Logger: io.Discard})
+			Workspaces: ws, MaxParallel: 3, Interval: 2 * time.Millisecond, Clock: f.clock.Now, Logger: io.Discard})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -405,7 +384,7 @@ func (f *fixture) open(t *testing.T) {
 		}
 	}
 	f.svc = takeover.New(takeover.Config{Store: st, Log: log, Items: f.items, Inbox: f.inbox, Changes: f.changes,
-		Versions: f.versions, Hub: f.hub, Holder: f.holder, Clock: f.clock.time, Logger: f.logs, GiveBackTimeout: 50 * time.Millisecond})
+		Versions: f.versions, Hub: f.hub, Holder: f.holder, Clock: f.clock.Now, Logger: f.logs, GiveBackTimeout: 50 * time.Millisecond})
 	f.svc.RegisterMarker()
 	if err := f.svc.RegisterCondition(f.lander); err != nil {
 		t.Fatal(err)

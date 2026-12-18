@@ -16,34 +16,12 @@ import (
 )
 
 func init() {
-	Register(Command{
-		Name:     "workspace",
-		Synopsis: "workspace <command> [arguments]",
-		Summary:  "register and manage the workspaces nightshift works in",
-		Setup: func(*flag.FlagSet) func(*Call, []string) int {
-			return runWorkspace
-		},
-	})
-}
-
-// workspaceCommand is one command of nightshift workspace.
-type workspaceCommand struct {
-	// name is the word after "workspace" that selects the command.
-	name string
-	// synopsis follows "nightshift workspace " in the command's usage.
-	synopsis string
-	// summary is the line that describes the command in the usage of
-	// nightshift workspace.
-	summary string
-	// setup declares the command's flags on fs and returns the function
-	// that runs it with its positional arguments once fs is parsed. Flags
-	// are accepted before and after the positional arguments.
-	setup func(fs *flag.FlagSet) func(c *Call, args []string) int
+	registerGroup("workspace", "register and manage the workspaces nightshift works in", workspaceCommands)
 }
 
 // workspaceCommands are the commands of nightshift workspace, in the order
 // its usage lists them.
-var workspaceCommands = []workspaceCommand{
+var workspaceCommands = []subcommand{
 	{
 		name:     "add",
 		synopsis: "add <slug> --health <command> [--health-timeout <duration>] [--daily-tokens <N>] [--adopt-policy]",
@@ -132,64 +110,6 @@ func workspaceListColumns() []listColumn {
 	listMu.Lock()
 	defer listMu.Unlock()
 	return slices.Clone(listColumns)
-}
-
-func lookupWorkspaceCommand(name string) (workspaceCommand, bool) {
-	for _, wc := range workspaceCommands {
-		if wc.name == name {
-			return wc, true
-		}
-	}
-	return workspaceCommand{}, false
-}
-
-func printWorkspaceUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage: nightshift workspace <command> [arguments] [flags]")
-	fmt.Fprintln(w, "\ncommands:")
-	for _, wc := range workspaceCommands {
-		fmt.Fprintf(w, "  %-10s %s\n", wc.name, wc.summary)
-	}
-}
-
-// runWorkspace selects the command named by args[0] and runs it with the
-// rest, the global flags accepted among them too.
-func runWorkspace(c *Call, args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintln(c.Stderr, "nightshift workspace: no command given")
-		printWorkspaceUsage(c.Stderr)
-		return 2
-	}
-	wc, ok := lookupWorkspaceCommand(args[0])
-	if !ok {
-		fmt.Fprintf(c.Stderr, "nightshift workspace: unknown command %q\n", args[0])
-		printWorkspaceUsage(c.Stderr)
-		return 2
-	}
-
-	fs := flag.NewFlagSet("nightshift workspace "+wc.name, flag.ContinueOnError)
-	fs.SetOutput(c.Stderr)
-	// Empty but for --json, so that only what is given here overrides what
-	// the call resolved from the flags before the command's name.
-	g := globals{json: c.JSON}
-	g.define(fs)
-	run := wc.setup(fs)
-	fs.Usage = func() {
-		fmt.Fprintf(c.Stderr, "usage: nightshift workspace %s\n\n%s\n\nflags:\n", wc.synopsis, wc.summary)
-		fs.PrintDefaults()
-	}
-	positional, err := parseInterleaved(fs, args[1:])
-	if err != nil {
-		return usageExit(err)
-	}
-	if g.addr != "" {
-		c.addr = g.addr
-	}
-	if g.tokenFile != "" {
-		c.tokenPath = g.tokenFile
-	}
-	c.JSON = g.json
-	c.name, c.usage = "workspace "+wc.name, fs.Usage
-	return run(c, positional)
 }
 
 // parseInterleaved parses fs's flags wherever they stand among args and

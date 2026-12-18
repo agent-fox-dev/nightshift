@@ -238,6 +238,13 @@ type Plan struct {
 	Reopened bool
 }
 
+// addPersonFinding adds text to the pending findings as the person's next
+// finding, p<PersonFindings>.
+func (p *Plan) addPersonFinding(text string) {
+	p.PersonFindings++
+	p.Pending = append(p.Pending, Finding{ID: fmt.Sprintf("p%d", p.PersonFindings), Source: SourcePerson, Text: text})
+}
+
 // SessionRunner asks for a session and waits for its end; the scheduler
 // is one.
 type SessionRunner interface {

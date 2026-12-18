@@ -240,7 +240,7 @@ func (s *Service) follow(ctx context.Context, slug string, a hub.LandAttempt, st
 		switch {
 		case errors.As(err, &he):
 			// The hub answered, and lost the attempt: a final answer.
-			return hub.LandAttempt{ID: a.ID, Status: hub.AttemptFailed, Error: refusal(he.ErrorType, he.Code, he.Message)}, nil
+			return hub.LandAttempt{ID: a.ID, Status: hub.AttemptFailed, Error: he.Reason()}, nil
 		case err != nil:
 			return hub.LandAttempt{}, err
 		}
@@ -262,15 +262,6 @@ func errorTypeOf(a hub.LandAttempt) string {
 		return "land_failed"
 	}
 	return ""
-}
-
-// refusal is "<name>: <message>" for an error the hub named either way.
-func refusal(errorType, code, message string) string {
-	name := errorType
-	if name == "" {
-		name = code
-	}
-	return name + ": " + message
 }
 
 // outcome maps the hub's answer to a land of req to an Outcome.

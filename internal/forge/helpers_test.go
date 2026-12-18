@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -20,27 +18,10 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/land"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
-
-// clock is a time the test moves by hand.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) Add(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
 
 // fixture is a writer over a copy of the store template with the real
 // item service and inbox, the fake hub holding the workspace demo with the
@@ -48,7 +29,7 @@ func (c *clock) Add(d time.Duration) {
 type fixture struct {
 	st     *store.Store
 	log    *event.Log
-	clock  *clock
+	clock  *statstest.Clock
 	inbox  *inbox.Inbox
 	items  *item.Service
 	hub    *hubtest.Hub
@@ -66,7 +47,7 @@ type fixture struct {
 func newFixture(t *testing.T, hooked bool) *fixture {
 	t.Helper()
 	st := storetest.Open(t)
-	c := &clock{now: time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)}
+	c := statstest.NewClock(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
 	log, err := event.Open(st, c.Now)
 	if err != nil {
 		t.Fatal(err)
@@ -81,16 +62,7 @@ func newFixture(t *testing.T, hooked bool) *fixture {
 		changes: map[int64]int64{}, landed: map[int64]string{}}
 	ws := impltest.Registered{"demo"}
 	f.inbox = inbox.New(st, log, c.Now, ws)
-	tree := t.TempDir()
-	for path, content := range impltest.Tree(t, impltest.Package{ID: "03", Name: "greeting"}) {
-		file := filepath.Join(tree, filepath.FromSlash(path))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tree := impltest.WriteTree(t, impltest.Tree(t, impltest.Package{ID: "03", Name: "greeting"}))
 	f.items = item.New(st, f.inbox, log, ws, c.Now, io.Discard, item.WithHub(f.client),
 		item.WithCheckout(func(context.Context, string) (string, error) { return tree, nil }))
 	f.w = f.newWriter()

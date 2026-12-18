@@ -169,7 +169,6 @@ func (s *Scheduler) RunSession(ctx context.Context, req Request) (session.RunRes
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		s.running--
 		delete(s.active, r)
 		s.end()
 		stopped := s.stopped
@@ -245,7 +244,7 @@ func (s *Scheduler) startRequests(ctx context.Context, items map[int64]item.Item
 		}
 		return 1
 	})
-	free := s.c.MaxParallel - s.running
+	free := s.c.MaxParallel - len(s.active)
 	checks, scopeChecks := s.checks(), s.scopeChecks()
 	s.mu.Unlock()
 
@@ -285,7 +284,6 @@ func (s *Scheduler) startRequests(ctx context.Context, items map[int64]item.Item
 		case free > 0 && s.begin():
 			free--
 			s.dequeue(r)
-			s.running++
 			s.active[r] = struct{}{}
 			r.started = true
 			close(r.start)
@@ -347,7 +345,7 @@ func (s *Scheduler) checks() []startCheck {
 
 // endedCheck refuses a session of an item that is done or abandoned.
 func endedCheck(_ context.Context, _ *request, it item.Item) (string, error) {
-	if ended(it) {
+	if item.Ended(it.State) {
 		return "", fmt.Errorf("%w: item %d is %s", ErrNotStarted, it.Number, it.State)
 	}
 	return "", nil

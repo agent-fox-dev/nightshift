@@ -21,6 +21,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/keylock"
+	"github.com/agent-fox-dev/nightshift/internal/runes"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
@@ -217,11 +218,10 @@ type Service struct {
 	waits     func(ctx context.Context, it Item) string
 }
 
-// marker is a marker registered with RegisterMarker.
-type marker struct {
-	name string
-	fn   func(ctx context.Context, it Item) bool
-}
+// marker is a marker function registered with RegisterMarker or
+// RegisterMarkerFunc: the name of the marker that holds for an item, ""
+// for none.
+type marker func(ctx context.Context, it Item) string
 
 // New returns the item service kept in st, whose items' threads are
 // kept by in, which appends its events to log, takes the registered
@@ -266,9 +266,22 @@ func (s *Service) RegisterWaits(fn func(ctx context.Context, it Item) string) {
 // true when the item is read; the markers of an item are in the order
 // they were registered.
 func (s *Service) RegisterMarker(name string, fn func(ctx context.Context, it Item) bool) {
+	s.RegisterMarkerFunc(func(ctx context.Context, it Item) string {
+		if fn(ctx, it) {
+			return name
+		}
+		return ""
+	})
+}
+
+// RegisterMarkerFunc makes the name fn gives a marker of every item it
+// gives one for when the item is read, "" giving none: one call names one
+// of a set of markers that share their work, at the place of the
+// registration among the others.
+func (s *Service) RegisterMarkerFunc(fn func(ctx context.Context, it Item) string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.markers = append(s.markers, marker{name, fn})
+	s.markers = append(s.markers, fn)
 }
 
 // Create stores a work item made from n.Text in the registered workspace
@@ -345,10 +358,7 @@ func TitleOf(text string) string {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if r := []rune(line); len(r) > maxTitle {
-			return string(r[:maxTitle])
-		}
-		return line
+		return runes.Cut(line, maxTitle)
 	}
 	return "untitled"
 }
@@ -548,8 +558,8 @@ func (s *Service) decorate(ctx context.Context, it Item) (Item, error) {
 	s.mu.RUnlock()
 	it.Markers = []string{}
 	for _, m := range markers {
-		if m.fn(ctx, it) {
-			it.Markers = append(it.Markers, m.name)
+		if name := m(ctx, it); name != "" {
+			it.Markers = append(it.Markers, name)
 		}
 	}
 	it.WaitsFor = ""

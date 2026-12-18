@@ -11,33 +11,14 @@ import (
 	"time"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
 var day0 = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 
-// clock is a time the test moves by hand.
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func newClock(t time.Time) *clock { return &clock{now: t} }
-
-func (c *clock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *clock) Set(t time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = t
-}
-
-func openLog(t *testing.T, st *store.Store, c *clock) *event.Log {
+func openLog(t *testing.T, st *store.Store, c *statstest.Clock) *event.Log {
 	t.Helper()
 	l, err := event.Open(st, c.Now)
 	if err != nil {
@@ -65,7 +46,7 @@ func seqs(events []event.Event) []int64 {
 
 func TestAppend_GivesGaplessSeqsToConcurrentCallers(t *testing.T) {
 	t.Parallel()
-	l := openLog(t, storetest.Open(t), newClock(day0))
+	l := openLog(t, storetest.Open(t), statstest.NewClock(day0))
 	const callers, each = 8, 50
 
 	type appended struct {
@@ -136,7 +117,7 @@ func TestAppend_GivesGaplessSeqsToConcurrentCallers(t *testing.T) {
 
 func TestPrune_RemovesEventsOlderThanSevenDays(t *testing.T) {
 	t.Parallel()
-	c := newClock(day0)
+	c := statstest.NewClock(day0)
 	l := openLog(t, storetest.Open(t), c)
 	old := appendEvent(t, l, "test.day0")
 	c.Set(day0.AddDate(0, 0, 3))
@@ -171,14 +152,14 @@ func TestLog_KeepsEventsAndSeqAcrossReopen(t *testing.T) {
 	tests := []struct {
 		name string
 		// use appends to the log before the store is closed, moving c.
-		use       func(t *testing.T, l *event.Log, c *clock)
+		use       func(t *testing.T, l *event.Log, c *statstest.Clock)
 		after     int64
 		wantAfter []int64
 		wantNext  int64
 	}{
 		{
 			name: "kept events",
-			use: func(t *testing.T, l *event.Log, c *clock) {
+			use: func(t *testing.T, l *event.Log, c *statstest.Clock) {
 				for range 5 {
 					appendEvent(t, l, "test.kept")
 				}
@@ -189,7 +170,7 @@ func TestLog_KeepsEventsAndSeqAcrossReopen(t *testing.T) {
 		},
 		{
 			name: "every event pruned",
-			use: func(t *testing.T, l *event.Log, c *clock) {
+			use: func(t *testing.T, l *event.Log, c *statstest.Clock) {
 				for range 3 {
 					appendEvent(t, l, "test.pruned")
 				}
@@ -207,7 +188,7 @@ func TestLog_KeepsEventsAndSeqAcrossReopen(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			path := storetest.Path(t)
-			c := newClock(day0)
+			c := statstest.NewClock(day0)
 			st, err := store.Open(path)
 			if err != nil {
 				t.Fatalf("store.Open: %v", err)
@@ -239,7 +220,7 @@ func TestLog_KeepsEventsAndSeqAcrossReopen(t *testing.T) {
 
 func TestAppend_DropsASubscriberThatStopsReading(t *testing.T) {
 	t.Parallel()
-	l := openLog(t, storetest.Open(t), newClock(day0))
+	l := openLog(t, storetest.Open(t), statstest.NewClock(day0))
 	reading, err := l.Subscribe(context.Background(), 0)
 	if err != nil {
 		t.Fatalf("Subscribe: %v", err)
@@ -306,7 +287,7 @@ func TestTx_WritesTheChangeAndItsEventsTogetherOrNeither(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			st := storetest.Open(t)
-			l := openLog(t, st, newClock(day0))
+			l := openLog(t, st, statstest.NewClock(day0))
 			sub := l.SubscribeNow()
 			defer sub.Close()
 
@@ -374,7 +355,7 @@ func TestTx_WritesTheChangeAndItsEventsTogetherOrNeither(t *testing.T) {
 func TestTx_CommitsBesideAWriterOutsideTheLog(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
-	l := openLog(t, st, newClock(day0))
+	l := openLog(t, st, statstest.NewClock(day0))
 	if _, err := st.DB().Exec(`CREATE TABLE elsewhere (n INTEGER)`); err != nil {
 		t.Fatal(err)
 	}

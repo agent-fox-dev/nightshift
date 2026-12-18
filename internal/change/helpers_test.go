@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"slices"
 	"testing"
 	"time"
 
@@ -12,29 +11,11 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/hubtest"
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
-	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
-
-// registered is a workspace source holding the slugs it lists.
-type registered []string
-
-func (r registered) Get(_ context.Context, slug string) (workspace.Workspace, error) {
-	if !slices.Contains(r, slug) {
-		return workspace.Workspace{}, fmt.Errorf("workspace %s: %w", slug, workspace.ErrNotFound)
-	}
-	return workspace.Workspace{Slug: slug}, nil
-}
-
-func (r registered) List(context.Context) ([]workspace.Workspace, error) {
-	out := make([]workspace.Workspace, len(r))
-	for i, slug := range r {
-		out[i] = workspace.Workspace{Slug: slug}
-	}
-	return out, nil
-}
 
 // fixture is a change service over a copy of the store template, with a
 // real item service and inbox, against a fake hub that holds the workspace
@@ -61,7 +42,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws := registered{"demo"}
+	ws := impltest.Registered{"demo"}
 	f.inbox = inbox.New(st, log, time.Now, ws)
 	f.items = item.New(st, f.inbox, log, ws, time.Now, io.Discard)
 	f.svc = change.New(st, log, f.client, f.items, f.inbox)

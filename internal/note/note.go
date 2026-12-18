@@ -349,7 +349,7 @@ func (s *Service) changed(ctx context.Context, _, after item.Item) error {
 // (Recover), and an item that is landing is left to a note's withdrawal.
 func (s *Service) handOver(ctx context.Context, n int64) error {
 	defer s.locks.Lock(n)()
-	pending, err := s.rows(ctx, n, "")
+	pending, err := s.rows(ctx, n)
 	if err != nil {
 		return err
 	}
@@ -453,11 +453,10 @@ type row struct {
 	handedTo, carrier string
 }
 
-// rows is the pending notes of the item n in ascending order of id, those
-// the condition where, which follows the item's, selects.
-func (s *Service) rows(ctx context.Context, n int64, where string) ([]row, error) {
+// rows is the pending notes of the item n in ascending order of id.
+func (s *Service) rows(ctx context.Context, n int64) ([]row, error) {
 	q, err := s.db.QueryContext(ctx, `SELECT id, text, time, handed_to, carrier FROM notes
-		WHERE item = ? AND delivered_session = '' `+where+` ORDER BY id`, n)
+		WHERE item = ? AND delivered_session = '' ORDER BY id`, n)
 	if err != nil {
 		return nil, fmt.Errorf("item %d: reading its notes: %w", n, err)
 	}
@@ -479,7 +478,7 @@ func (s *Service) rows(ctx context.Context, n int64, where string) ([]row, error
 // ascending order of id, which is the order they were given in; none for
 // an unknown item.
 func (s *Service) Pending(ctx context.Context, n int64) ([]Note, error) {
-	rows, err := s.rows(ctx, n, "")
+	rows, err := s.rows(ctx, n)
 	if err != nil {
 		return nil, err
 	}
@@ -526,7 +525,7 @@ func (s *Service) MarkDelivered(ctx context.Context, n, through int64, session s
 	if through < 1 {
 		return nil
 	}
-	pending, err := s.rows(ctx, n, "")
+	pending, err := s.rows(ctx, n)
 	if err != nil || len(pending) == 0 || pending[0].ID > through {
 		return err
 	}

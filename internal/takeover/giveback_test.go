@@ -100,8 +100,8 @@ func (f *fixture) givenBack(t *testing.T, it item.Item, r answer, text string, v
 		t.Errorf("the item's markers are %v after the resume, want none", m)
 	}
 	at, v := f.ended(t, it.Number)
-	if !at.Valid || at.Int64 != f.clock.time().UnixNano() {
-		t.Errorf("the take-over ended at %v, want the clock's %v", at, f.clock.time())
+	if !at.Valid || at.Int64 != f.clock.Now().UnixNano() {
+		t.Errorf("the take-over ended at %v, want the clock's %v", at, f.clock.Now())
 	}
 	switch {
 	case version == 0 && v.Valid:
@@ -119,7 +119,7 @@ func TestGiveBack_ClosesTheDecisionsOfAnItemWithANewerVersionForItsStep(t *testi
 			f := newFixture(t, true)
 			it, d := f.takenOver(t, state, true)
 			f.versions.set(5, nil)
-			f.clock.advance(time.Minute)
+			f.clock.Add(time.Minute)
 			steps, mark := f.steps.get(it.Number), f.newest(t)
 
 			r := f.resume(t, it.Number)
@@ -160,7 +160,7 @@ func TestGiveBack_LetsTheItemGoOnWithTheStepOfItsState(t *testing.T) {
 			f := newFixture(t, true)
 			it, d := f.takenOver(t, c.state, c.decided)
 			f.versions.set(c.version, nil)
-			f.clock.advance(time.Minute)
+			f.clock.Add(time.Minute)
 			steps := f.steps.get(it.Number)
 
 			r := f.resume(t, it.Number)
@@ -196,7 +196,7 @@ func TestGiveBack_EndsTheTakeOverAllTheSameWhenTheVersionCannotBeRead(t *testing
 			} else {
 				f.versions.set(5, errors.New("hub answered 500\nmore"))
 			}
-			f.clock.advance(time.Minute)
+			f.clock.Add(time.Minute)
 
 			r := f.resume(t, it.Number)
 
@@ -214,7 +214,7 @@ func TestGiveBack_StopsWaitingForAHubThatDoesNotAnswerAndHoldsUpNoPause(t *testi
 	it, d := f.takenOver(t, item.StateReviewing, true)
 	other := f.in(t, item.StateImplementing)
 	entered := f.versions.hangs(t)
-	f.clock.advance(time.Minute)
+	f.clock.Add(time.Minute)
 
 	resumed := make(chan answer, 1)
 	go func() { resumed <- f.resume(t, it.Number) }()

@@ -107,7 +107,7 @@ func (s *Service) PublishStep(ctx context.Context, it item.Item) error {
 		// The hub was not asked, or did not take the worker token: that
 		// says nothing of origin.
 		return fmt.Errorf("item %d: %w", it.Number, err)
-	case retried[nameOf(he)]:
+	case retried[he.Name()]:
 		return s.failed(ctx, it, branch, he)
 	}
 	if err := s.setPushes(ctx, it.Workspace, 0, zeroTime); err != nil {
@@ -279,7 +279,7 @@ func (s *Service) failed(ctx context.Context, it item.Item, branch string, he *h
 // origin refused with he, with the decision on the item's thread.
 func (s *Service) refused(ctx context.Context, it item.Item, branch string, he *hub.Error) error {
 	question := fmt.Sprintf("Origin refused the push of %s of %s: %s; retry?", branch, it.Workspace, he.Message)
-	evidence := []inbox.Evidence{{Label: "reason", Text: nameOf(he) + ": " + he.Message}}
+	evidence := []inbox.Evidence{{Label: "reason", Text: he.Reason()}}
 	return s.hold(ctx, it.Workspace, it.Number, it.Thread, question, evidence)
 }
 
@@ -287,15 +287,6 @@ func (s *Service) refused(ctx context.Context, it item.Item, branch string, he *
 func named(err error, name string) bool {
 	var he *hub.Error
 	return errors.As(err, &he) && he.Named(name)
-}
-
-// nameOf is the name of the hub's error answer: its error type, else its
-// code.
-func nameOf(he *hub.Error) string {
-	if he.ErrorType != "" {
-		return he.ErrorType
-	}
-	return he.Code
 }
 
 // PushTip pushes the default branch of the workspace slug to origin once,

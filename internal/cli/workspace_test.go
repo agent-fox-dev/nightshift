@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -514,61 +513,6 @@ func TestWorkspaceCommands_ReportTheDaemonsRefusal(t *testing.T) {
 				assertSameJSON(t, stdout, tt.served)
 			} else if stdout != "" {
 				t.Errorf("stdout = %q, want nothing", stdout)
-			}
-		})
-	}
-}
-
-func TestWorkspaceCommands_RefuseAWrongCommandLine(t *testing.T) {
-	t.Parallel()
-	const workspaceUsage = "usage: nightshift workspace <command>"
-	tests := []struct {
-		args []string
-		// wantUsage is the usage stderr holds: the command's, or that of
-		// nightshift workspace when no command was recognised.
-		wantUsage string
-	}{
-		{[]string{"workspace"}, workspaceUsage},
-		{[]string{"workspace", "frob"}, workspaceUsage},
-		{[]string{"workspace", "add"}, "usage: nightshift workspace add"},
-		{[]string{"workspace", "add", "demo"}, "usage: nightshift workspace add"},
-		{[]string{"workspace", "add", "demo", "--health", "x", "--health-timeout", "soon"}, "usage: nightshift workspace add"},
-		{[]string{"workspace", "add", "demo", "--health", "x", "--daily-tokens", "many"}, "usage: nightshift workspace add"},
-		{[]string{"workspace", "add", "demo", "extra", "--health", "x"}, "usage: nightshift workspace add"},
-		{[]string{"workspace", "protect"}, "usage: nightshift workspace protect"},
-		{[]string{"workspace", "protect", "demo"}, "usage: nightshift workspace protect"},
-		{[]string{"workspace", "protect", "demo", "x/**", "--nope"}, "usage: nightshift workspace protect"},
-		{[]string{"workspace", "unprotect", "demo"}, "usage: nightshift workspace unprotect"},
-		{[]string{"workspace", "unprotect", "demo", "a", "b"}, "usage: nightshift workspace unprotect"},
-		{[]string{"workspace", "set", "demo"}, "usage: nightshift workspace set"},
-		{[]string{"workspace", "show"}, "usage: nightshift workspace show"},
-		{[]string{"workspace", "show", "a", "b"}, "usage: nightshift workspace show"},
-		{[]string{"workspace", "list", "x"}, "usage: nightshift workspace list"},
-		{[]string{"workspace", "remove"}, "usage: nightshift workspace remove"},
-		{[]string{"workspace", "list", "--nope"}, "usage: nightshift workspace list"},
-		{[]string{"workspace", "pause"}, "usage: nightshift workspace pause"},
-		{[]string{"workspace", "pause", "a", "b"}, "usage: nightshift workspace pause"},
-		{[]string{"workspace", "resume"}, "usage: nightshift workspace resume"},
-		{[]string{"workspace", "resume", "a", "b"}, "usage: nightshift workspace resume"},
-	}
-	for _, tt := range tests {
-		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
-			t.Parallel()
-			d := newFakeDaemon(t, http.StatusOK, `{}`)
-
-			code, stdout, stderr := newClient(t).run(append(tt.args, "--addr", d.addr())...)
-
-			if code != 2 {
-				t.Errorf("exit code = %d, want 2", code)
-			}
-			if !strings.Contains(stderr, tt.wantUsage) {
-				t.Errorf("stderr = %q, want it to hold %q", stderr, tt.wantUsage)
-			}
-			if stdout != "" {
-				t.Errorf("stdout = %q, want nothing", stdout)
-			}
-			if got := d.seen(); len(got) != 0 {
-				t.Errorf("the daemon saw %+v, want no request", got)
 			}
 		})
 	}

@@ -60,7 +60,7 @@ func (s *Service) ExtendForks(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if it.State == item.StateDone || it.State == item.StateAbandoned || it.WaitingOn != nil {
+		if item.Ended(it.State) || it.WaitingOn != nil {
 			continue
 		}
 		rec, err := s.changes.Get(ctx, it.Number)
@@ -147,7 +147,7 @@ func (s *Service) RestoreFork(ctx context.Context, n int64) error {
 		if err != nil {
 			return err
 		}
-		if it.State == item.StateDone || it.State == item.StateAbandoned {
+		if item.Ended(it.State) {
 			return nil
 		}
 		if _, err := s.hub.Workspace(ctx, rec.Fork); !removed(err) {

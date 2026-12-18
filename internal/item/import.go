@@ -121,14 +121,7 @@ func fromHub(ctx context.Context, err error) error {
 	case errors.As(err, &he) && he.Status == 401:
 		return unavailable()
 	case errors.As(err, &he):
-		name := he.ErrorType
-		if name == "" {
-			name = he.Code
-		}
-		if name == "" {
-			name = fmt.Sprint(he.Status)
-		}
-		return &failure{is: ErrHub, message: name + ": " + he.Message}
+		return &failure{is: ErrHub, message: he.Reason()}
 	case errors.Is(err, ErrHubUnavailable):
 		return &failure{is: ErrHubUnavailable, message: err.Error()}
 	default:

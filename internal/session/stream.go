@@ -125,6 +125,24 @@ func (st *streamState) take(line []byte) {
 // it comes, so that no line is held in memory whole whatever its length.
 const maxLine = 8 << 20
 
+// openStreams opens, for appending, the files of the session id's standard
+// output and standard error.
+func (s *Service) openStreams(id string) (stream, errFile *os.File, err error) {
+	if err := os.MkdirAll(s.d.Streams, 0o700); err != nil {
+		return nil, nil, err
+	}
+	stream, err = os.OpenFile(s.streamPath(id), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	errFile, err = os.OpenFile(s.stderrPath(id), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		stream.Close()
+		return nil, nil, err
+	}
+	return stream, errFile, nil
+}
+
 // follow appends every line of p's standard output to the session's
 // stream as it arrives and its standard error to the file beside it, both
 // without secrets, and returns, once p has ended, what the output said. It
@@ -135,24 +153,13 @@ func (s *Service) follow(p *Process, id string, secrets []string, observe func(U
 	defer p.Stdout().Close()
 	defer p.Stderr().Close()
 	st := &streamState{messages: map[string]Usage{}}
-	if err := os.MkdirAll(s.d.Streams, 0o700); err != nil {
-		p.End()
-		p.Wait()
-		return nil, err
-	}
-	stream, err := os.OpenFile(s.streamPath(id), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	stream, errFile, err := s.openStreams(id)
 	if err != nil {
 		p.End()
 		p.Wait()
 		return nil, err
 	}
 	defer stream.Close()
-	errFile, err := os.OpenFile(s.stderrPath(id), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		p.End()
-		p.Wait()
-		return nil, err
-	}
 	defer errFile.Close()
 	// A stream that cannot be written, on a full disk, is said once for
 	// the session rather than with every line.

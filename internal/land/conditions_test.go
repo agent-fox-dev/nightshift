@@ -126,7 +126,7 @@ func TestMarkers_NameTheConditionAnItemWaitsFor(t *testing.T) {
 				w.Branches = []hubtest.SyncBranch{{Name: "main", Result: "diverged"}}
 			})
 			f.step(t, n)
-			f.clock.advance(10 * time.Second)
+			f.clock.Add(10 * time.Second)
 			return n
 		}, markers: []string{"origin sync"}, waiting: "origin sync"},
 		{name: "red and the item marked as a repair", set: func(t *testing.T, f *fixture, n int64) int64 {
@@ -222,13 +222,13 @@ func TestStep_AsksTheHubNothingWhileItCannotBeUsed(t *testing.T) {
 				return
 			}
 			before := f.hub.APIRequests()
-			f.clock.advance(59 * time.Second)
+			f.clock.Add(59 * time.Second)
 			f.step(t, n)
 			if asked := f.hub.APIRequests() - before; asked != 0 {
 				t.Errorf("a step 59s after the error sent %d requests, want none", asked)
 			}
 			f.hub.SetError(route, nil)
-			f.clock.advance(2 * time.Second)
+			f.clock.Add(2 * time.Second)
 			f.step(t, n)
 			if got := f.lands(t, n); got != 1 {
 				t.Errorf("a step 61s after the error sent %d land requests, want 1", got)
@@ -256,7 +256,7 @@ func TestStep_LogsARestoreThatFailsAndWaitsForTheHub(t *testing.T) {
 	if got := f.logs.String(); !strings.Contains(got, "the fork's store is locked") {
 		t.Errorf("the log is %q, want the restore's error", got)
 	}
-	f.clock.advance(59 * time.Second)
+	f.clock.Add(59 * time.Second)
 	f.step(t, n)
 	if got := restores(); got != 1 {
 		t.Errorf("a step 59s after the failed restore restored %d times in all, want 1", got)

@@ -19,6 +19,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/keylock"
+	"github.com/agent-fox-dev/nightshift/internal/runes"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 )
 
@@ -140,7 +141,7 @@ func (s *Service) EnsureFork(ctx context.Context, n int64) (Record, error) {
 	if rec.Generation > 1 {
 		name += "-" + strconv.Itoa(rec.Generation)
 	}
-	purpose := cut(fmt.Sprintf("nightshift item %d: %s", n, it.Title), maxPurpose)
+	purpose := runes.Cut(fmt.Sprintf("nightshift item %d: %s", n, it.Title), maxPurpose)
 	var remote *string
 	fork, err := s.hub.CreateFork(ctx, it.Workspace, name, purpose)
 	switch {
@@ -250,7 +251,7 @@ func (s *Service) OpenDraft(ctx context.Context, n int64, title, intent, session
 	}
 	opened, err := s.hub.OpenChange(ctx, rec.Workspace, hub.NewChange{
 		Source: hub.ChangeSource{WorkspaceSlug: rec.Fork, Branch: rec.Branch},
-		Title:  cut(title, maxTitle), Intent: cut(intent, maxIntent), Draft: true, SessionID: sessionID,
+		Title:  runes.Cut(title, maxTitle), Intent: runes.Cut(intent, maxIntent), Draft: true, SessionID: sessionID,
 	})
 	switch {
 	case err == nil:
@@ -353,12 +354,4 @@ func (s *Service) read(ctx context.Context, n int64) (Record, error) {
 // change object carries no URL of a page.
 func (s *Service) changeURL(workspace string, number int64) string {
 	return s.hub.Endpoint() + "/api/v1/workspaces/" + workspace + "/changes/" + strconv.FormatInt(number, 10)
-}
-
-// cut is s cut to its first n characters.
-func cut(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return string(r[:n])
-	}
-	return s
 }

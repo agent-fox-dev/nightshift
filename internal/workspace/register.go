@@ -294,11 +294,7 @@ func (s *Service) hubFailure(ctx context.Context, err error) error {
 	}
 	var he *hub.Error
 	if errors.As(err, &he) {
-		name := he.ErrorType
-		if name == "" {
-			name = he.Code
-		}
-		return refuse("hub answered %d %s: %s", he.Status, name, he.Message)
+		return refuse("hub answered %d %s: %s", he.Status, he.Name(), he.Message)
 	}
 	return fmt.Errorf("%w: %v", ErrHubUnavailable, err)
 }

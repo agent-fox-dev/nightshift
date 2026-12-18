@@ -50,22 +50,52 @@ type Error struct {
 	Details json.RawMessage
 }
 
-// Error is "<status> <name>", the name being the error_type, else the code.
+// Error is "<status> <name>", the name being Name.
 func (e *Error) Error() string {
-	name := e.ErrorType
-	if name == "" {
-		name = e.Code
+	if name := e.Name(); name != "" {
+		return strconv.Itoa(e.Status) + " " + name
 	}
-	if name == "" {
-		return strconv.Itoa(e.Status)
+	return strconv.Itoa(e.Status)
+}
+
+// Name is the error's name: its error_type, else its code, else "".
+func (e *Error) Name() string {
+	if e.ErrorType != "" {
+		return e.ErrorType
 	}
-	return strconv.Itoa(e.Status) + " " + name
+	return e.Code
+}
+
+// Reason is "<name>: <message>", the name being Name, else the status.
+func (e *Error) Reason() string {
+	name := e.Name()
+	if name == "" {
+		name = strconv.Itoa(e.Status)
+	}
+	return name + ": " + e.Message
 }
 
 // Named reports whether the hub named the error name. Parley's envelope
 // carries a name in code and in error_type, and either may hold it.
 func (e *Error) Named(name string) bool {
 	return e.Code == name || e.ErrorType == name
+}
+
+// Final reports whether err is an answer of the hub that asking again
+// does not change: a 4xx other than the ones for a token that is not
+// accepted (401, 403), a request that took too long (408) and too many
+// requests (429). No answer, and a failure of the hub itself, are not
+// final.
+func Final(err error) bool {
+	var he *Error
+	if !errors.As(err, &he) || he.Status < 400 || he.Status >= 500 {
+		return false
+	}
+	switch he.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return false
+	}
+	return true
 }
 
 // Answered reports whether err holds the hub's answer of status that
@@ -141,7 +171,7 @@ type Option func(*Client)
 func New(endpoint, worker, approver string, opts ...Option) *Client {
 	c := &Client{
 		endpoint: strings.TrimRight(endpoint, "/"),
-		http:     &http.Client{},
+		http:     &http.Client{Transport: transport},
 		worker:   worker,
 		approver: approver,
 	}
@@ -224,6 +254,22 @@ func (c *Client) Do(ctx context.Context, cred Credential, req *http.Request) (*h
 	return resp, err
 }
 
+// transport is the clients' connection pool. The default keeps two idle
+// connections to a host, fewer than the steps, the report flush, the
+// sessions and the monitor ask the hub with at once.
+var transport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConnsPerHost = 16
+	return t
+}()
+
+// drain reads what is left of an answer's body, up to a bound, and closes
+// it, so that its connection is kept for the next request.
+func drain(body io.ReadCloser) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 64<<10))
+	body.Close()
+}
+
 func (c *Client) send(req *http.Request) (*http.Response, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -233,7 +279,7 @@ func (c *Client) send(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		defer resp.Body.Close()
+		defer drain(resp.Body)
 		return nil, decodeError(resp)
 	}
 	return resp, nil
@@ -270,7 +316,7 @@ func (c *Client) Ready(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer drain(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return &Error{Status: resp.StatusCode}
 	}
@@ -287,7 +333,7 @@ func (c *Client) Token(ctx context.Context, cred Credential, tokenID string) (To
 	if err != nil {
 		return Token{}, err
 	}
-	defer resp.Body.Close()
+	defer drain(resp.Body)
 	var tok Token
 	if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil {
 		return Token{}, fmt.Errorf("decoding the Token object: %w", err)
@@ -469,7 +515,7 @@ func (c *Client) RevokeToken(ctx context.Context, tokenID string) error {
 	if err != nil {
 		return fmt.Errorf("revoking the token %s: %w", tokenID, err)
 	}
-	resp.Body.Close()
+	drain(resp.Body)
 	return nil
 }
 
@@ -686,7 +732,7 @@ func (c *Client) sendJSON(ctx context.Context, method, path string, body, v any)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer drain(resp.Body)
 	if v == nil {
 		return nil
 	}

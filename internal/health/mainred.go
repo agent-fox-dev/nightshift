@@ -12,6 +12,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/store"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
 
@@ -170,22 +171,9 @@ func (s *Service) Resume(ctx context.Context, d inbox.Decision) error {
 // resumed carries out the answers resume a pause of the item it kept, in
 // the order they were given; the scheduler calls it at the item's resume.
 func (s *Service) resumed(ctx context.Context, it item.Item) error {
-	rows, err := s.cfg.Store.DB().QueryContext(ctx, `SELECT decision FROM health_answers WHERE item = ? AND carried = 0 ORDER BY decision`,
+	ids, err := store.Int64s(ctx, s.cfg.Store.DB(), `SELECT decision FROM health_answers WHERE item = ? AND carried = 0 ORDER BY decision`,
 		it.Number)
 	if err != nil {
-		return err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	for _, id := range ids {

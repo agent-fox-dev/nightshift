@@ -163,7 +163,7 @@ func TestStep_AsksThePersonAfterASecondConflictInARow(t *testing.T) {
 		{name: "a land that failed", between: func(t *testing.T, f *fixture, n int64) {
 			f.landFails(t, n, 1)
 			f.step(t, n)
-			f.clock.advance(61 * time.Second)
+			f.clock.Add(61 * time.Second)
 		}},
 	} {
 		t.Run(r.name, func(t *testing.T) {

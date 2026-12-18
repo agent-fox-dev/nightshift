@@ -165,12 +165,11 @@ type Scheduler struct {
 	// decisions, by kind and option, for the answers a pause held.
 	answers map[answerKey]inbox.Handler
 	// queue is the requests that wait for their start, in the order they
-	// were asked; running counts the sessions started and not ended, and
-	// active holds their requests.
-	queue   []*request
-	running int
-	active  map[*request]struct{}
-	seq     int64
+	// were asked; active holds the requests of the sessions started and
+	// not ended.
+	queue  []*request
+	active map[*request]struct{}
+	seq    int64
 	// limiting makes the checks of the limit per item run one at a time,
 	// so that one session_limit decision opens however often an item asks;
 	// it guards reserved, the requests of each item that passed the check.
@@ -456,7 +455,7 @@ func (s *Scheduler) callSteps(items []item.Item, listed uint64, pending map[int6
 	defer s.mu.Unlock()
 	for _, it := range items {
 		fn := s.stepFns[it.State]
-		if fn == nil || it.WaitingOn != nil || ended(it) || s.heldLocked(it) || s.goneLocked(it.Number) {
+		if fn == nil || it.WaitingOn != nil || item.Ended(it.State) || s.heldLocked(it) || s.goneLocked(it.Number) {
 			continue
 		}
 		if _, ok := pending[it.Number]; ok {

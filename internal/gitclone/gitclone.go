@@ -8,7 +8,6 @@ package gitclone
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -59,7 +58,7 @@ func Sync(ctx context.Context, opts Options) error {
 	if opts.URL == "" || opts.Dir == "" || opts.Commit == "" || opts.Runner == nil {
 		return errors.New("gitclone: the URL, directory, commit and runner are required")
 	}
-	s := &syncer{opts: opts, header: "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x:"+opts.Token))}
+	s := &syncer{opts: opts, header: BasicHeader(opts.Token)}
 	if s.opts.Timeout <= 0 {
 		s.opts.Timeout = DefaultTimeout
 	}
@@ -244,19 +243,12 @@ func (s *syncer) spec(line string) command.Spec {
 		Line:      line,
 		Timeout:   s.opts.Timeout,
 		TailLines: tailLines,
-		Env: []string{
-			"GIT_CONFIG_COUNT=4",
-			"GIT_CONFIG_KEY_0=http.extraHeader",
-			"GIT_CONFIG_VALUE_0=" + s.header,
-			"GIT_CONFIG_KEY_1=credential.helper",
-			"GIT_CONFIG_VALUE_1=",
-			"GIT_CONFIG_KEY_2=core.hooksPath",
-			"GIT_CONFIG_VALUE_2=" + os.DevNull,
-			"GIT_CONFIG_KEY_3=core.fsmonitor",
-			"GIT_CONFIG_VALUE_3=false",
-			"GIT_TERMINAL_PROMPT=0",
-			"GIT_ASKPASS=",
-		},
+		Env: append(Config(
+			[2]string{"http.extraHeader", s.header},
+			[2]string{"credential.helper", ""},
+			[2]string{"core.hooksPath", os.DevNull},
+			[2]string{"core.fsmonitor", "false"},
+		), "GIT_ASKPASS="),
 	}
 }
 
@@ -264,12 +256,7 @@ func (s *syncer) spec(line string) command.Spec {
 // text.
 func (s *syncer) clean(err error) error {
 	text := err.Error()
-	cleaned := text
-	for _, secret := range []string{s.header, strings.TrimPrefix(s.header, "Authorization: Basic "), s.opts.Token} {
-		if secret != "" {
-			cleaned = strings.ReplaceAll(cleaned, secret, "<redacted>")
-		}
-	}
+	cleaned := Redact(text, s.opts.Token)
 	if cleaned == text {
 		return err
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
@@ -406,7 +407,7 @@ func TestRunSession_StartsNothingForAnItemThatIsAbandonedOrDone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			path := storetest.Path(t)
-			f := newFixtureAt(t, path, &clock{now: t0}, 1)
+			f := newFixtureAt(t, path, statstest.NewClock(t0), 1)
 			other := f.in(t, item.StateNew).Number
 			f.ask(t, ctx, other, sched.ClassItem)
 			f.passUntil(t, "the other item's session runs", func() bool { return len(f.runner.started()) == 1 })
@@ -801,7 +802,7 @@ func scopeTokensCounted(t *testing.T, ctx context.Context, f *fixture, _ *limits
 	f.runner.observe = f.sched.ObserveUsage
 	before := f.sched.TokensToday("demo")
 	f.runner.mu.Lock()
-	f.runner.script = []session.RunResult{{Outcome: session.Completed, Tokens: 500}}
+	f.runner.script = []session.RunResult{{Outcome: session.Completed, Usage: session.Usage{OutputTokens: 500}}}
 	f.runner.mu.Unlock()
 	f.runner.endSession(t, 0)
 	if err := f.returns(t, "the scope's session returns", f.askScope(t, ctx, "demo", "rule-1")); err != nil {

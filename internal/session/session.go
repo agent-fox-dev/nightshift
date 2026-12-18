@@ -14,14 +14,15 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/config"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/gitclone"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/runes"
 	"github.com/agent-fox-dev/nightshift/internal/store"
 )
 
@@ -114,9 +115,8 @@ type RunResult struct {
 	// did not complete.
 	Outcome string
 	Reason  string
-	// Tokens is Usage.Tokens().
-	Tokens int64
-	Usage  Usage
+	// Usage is what the session spent; Usage.Tokens() is its count.
+	Usage Usage
 	// StreamPath is the file of the session's standard output.
 	StreamPath string
 	// ResultFile is the document a planner or implementer wrote to its
@@ -758,21 +758,12 @@ func (r *run) reasonOf(err error) string {
 // reason is the first line of text, at most maxReason characters, with
 // the session's token taken out.
 func (r *run) reason(text string) string {
-	if r.token.Secret != "" {
-		for _, secret := range secretForms(r.token.Secret) {
-			text = strings.ReplaceAll(text, secret, "<redacted>")
-		}
-	}
-	return reasonLine(text)
+	return reasonLine(gitclone.Redact(text, r.token.Secret))
 }
 
 // reasonLine is the first line of text, cut at maxReason characters.
 func reasonLine(text string) string {
-	line := firstLine(text)
-	if utf8.RuneCountInString(line) > maxReason {
-		line = string([]rune(line)[:maxReason])
-	}
-	return line
+	return runes.Cut(firstLine(text), maxReason)
 }
 
 // model is the configured model of role.

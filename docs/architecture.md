@@ -17,17 +17,18 @@ exit code. That is how the tests run both programs in-process.
 | Package | What it does |
 |---|---|
 | `internal/config` | loads the TOML configuration: defaults, `~/` expansion, refusal of unknown and missing keys |
-| `internal/store` | the SQLite store (`modernc.org/sqlite`): opens the file and applies each package's numbered migrations |
+| `internal/store` | the SQLite store (`modernc.org/sqlite`): opens the file and applies each package's numbered migrations; `Int64s` reads a column of integers, `FormatTime` and `ParseTime` keep a time as text |
 | `internal/store/storetest` | test helper: a store migrated once per test process and copied per test |
-| `internal/hub` | the client of the Parley hub with the two credentials, and its monitor of reachability and refused tokens |
+| `internal/hub` | the client of the Parley hub with the two credentials, and its monitor of reachability and refused tokens; `Error.Name` and `Error.Reason` name an error answer, `Final` says whether asking again can change it |
 | `internal/hubtest` | test helper: the fake Parley hub every package's tests use |
 | `internal/daemon` | `Run`: the start checks, the composition of the parts, signals and shutdown |
 | `internal/api` | the HTTP API server: the client token, the error body, the status and the event stream |
 | `internal/event` | the event log: gapless `seq`, 7-day retention, subscribers with a bounded buffer, `Follow`, which reads on after a dropped subscriber, and `Tx`, a store transaction whose events commit with it |
-| `internal/keylock` | a lock per item or workspace (`Map`), and one whose wait a context ends (`Ctx`) |
+| `internal/keylock` | a lock per item or workspace (`Map`), and one whose wait a context ends (`Ctx`); a key's lock is kept only while it is held or waited for |
+| `internal/runes` | `Cut`: text cut to a number of characters, never inside one |
 | `internal/cli` | `nightshift`: global flags, the command table, the request function and its exit codes, `nightshift workspace`, `item`, `inbox`, `thread`, `decision`, `decide`, `stats`, `brief` and `watch`; it imports no internal package but `internal/stats/statsfmt` |
 | `internal/command` | runs a shell command line (`sh -c`) in a directory with a timeout, in a process group of its own, keeping the last lines of its output |
-| `internal/gitclone` | brings a clone of a hub repository to a commit, the credential, a token minted for the fetch or the session, passed to git only through its environment |
+| `internal/gitclone` | brings a clone of a hub repository to a commit, the credential, a token minted for the fetch or the session, passed to git only through its environment; `BasicHeader`, `Config` and `Redact` give the plan's and the sessions' git the same credential handling |
 | `internal/policy` | the hub's landing policy: its document, which requirements lack nightshift's three checks, adopting them, the sensitive rules, the next rule name, and reading and writing it on the hub |
 | `internal/workspace` | the registered workspaces: registration through its five checks, settings, state, removal, protection of paths, the health run, and their API routes |
 | `internal/inbox` | the threads with their entries and unread marks, the decisions with the registry of their kinds, the dispatch of answers to their handlers, the reminders, the hub watch, and their API routes |
@@ -1238,7 +1239,7 @@ A later package wires its part in `internal/daemon/run.go` through these:
 | ask for the plan's approval again | `(*plan.Service).Reopen(ctx, item, reason, []plan.Evidence{…})` |
 | a token for one git fetch or push | `(*hub.Client).WithFetchToken(ctx, slug, fn)`, `WithPushToken(ctx, slug, fn)`: minted for the call and revoked when it returns |
 | act on an item's creation or move | `(*item.Service).OnCreated(func(ctx, item.Item) error)`, `OnChange(func(ctx, before, after item.Item) error)` |
-| a marker of an item (`paused`) | `(*item.Service).RegisterMarker(name, func(ctx, item.Item) bool)` |
+| a marker of an item (`paused`) | `(*item.Service).RegisterMarker(name, func(ctx, item.Item) bool)`; `RegisterMarkerFunc(func(ctx, item.Item) string)` names one of a set of markers that share their work |
 | an entry in a thread | `(*inbox.Inbox).Append(ctx, threadID, inbox.Entry{Kind, Text, Unread})`; `WorkspaceThread(ctx, slug)` and `BriefThread(ctx)` give the threads of no item; on `Daemon.Inbox()` |
 | a decision kind and its answers | `(*inbox.Inbox).RegisterKind(inbox.Kind{Name, Options})`, `AddOption(kind, option)`, `OnAnswer(kind, option, handler)`, then `Open(ctx, inbox.OpenRequest{…})` and `Close(ctx, id, reason)` |
 | the step of an item's state | `(*sched.Scheduler).RegisterStep(state, func(ctx, item.Item) error)`, on `Daemon.Scheduler()`; the context ends at a pause and at the stop |

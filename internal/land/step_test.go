@@ -223,14 +223,14 @@ func TestStep_ReadsTheChangeOfAnUnansweredLandAgainOnlyAfterTheWait(t *testing.T
 
 	f.step(t, n)
 	before := f.hub.APIRequests()
-	f.clock.advance(59 * time.Second)
+	f.clock.Add(59 * time.Second)
 	f.step(t, n)
 	if asked := f.hub.APIRequests() - before; asked != 0 {
 		t.Errorf("a step 59s after the failed read sent %d requests, want none", asked)
 	}
 	f.hub.SetError(hubtest.RouteChange, nil)
 	f.hub.SetLanded("demo", f.change(t, n), landedSHA)
-	f.clock.advance(2 * time.Second)
+	f.clock.Add(2 * time.Second)
 	f.step(t, n)
 	if got := f.get(t, n).State; got != item.StateVerifying {
 		t.Errorf("a step 61s after the failed read left the item %s, want verifying", got)
@@ -383,7 +383,7 @@ func TestStep_RetriesAFailedLandAMinuteApartThenAsksThePerson(t *testing.T) {
 			if got, want := lastEntry(f.entries(t, n, "land")), "land of version 2 failed: "+r.reason; got != want {
 				t.Errorf("the last land entry is %q, want %q", got, want)
 			}
-			f.clock.advance(59 * time.Second)
+			f.clock.Add(59 * time.Second)
 			f.step(t, n)
 			if got := f.lands(t, n); got != 1 {
 				t.Errorf("a step 59s later: the hub saw %d land requests, want 1", got)
@@ -392,7 +392,7 @@ func TestStep_RetriesAFailedLandAMinuteApartThenAsksThePerson(t *testing.T) {
 				if got := seen.calls.Load(); got != 0 {
 					t.Fatalf("after %d failed lands OpenSessionFailed was called %d times, want none", i+1, got)
 				}
-				f.clock.advance(61 * time.Second)
+				f.clock.Add(61 * time.Second)
 				f.step(t, n)
 			}
 			if got := f.lands(t, n); got != 6 {
@@ -430,7 +430,7 @@ func TestStep_RetriesAFailedLandAMinuteApartThenAsksThePerson(t *testing.T) {
 
 		f.step(t, n)
 		for range 2 {
-			f.clock.advance(61 * time.Second)
+			f.clock.Add(61 * time.Second)
 			f.step(t, n)
 		}
 		if got := f.get(t, n).State; got != item.StateVerifying {
@@ -591,7 +591,7 @@ func TestStep_ContinuesALandingAfterARestart(t *testing.T) {
 	f.landFails(t, failing, 6)
 	f.step(t, failing)
 	for range 2 {
-		f.clock.advance(61 * time.Second)
+		f.clock.Add(61 * time.Second)
 		f.step(t, failing)
 	}
 	f.hub.ScriptLand("demo", f.change(t, conflicting), conflict, conflict)
@@ -667,7 +667,7 @@ func TestStep_ContinuesALandingAfterARestart(t *testing.T) {
 	}
 	seen := f.recordFailures()
 	for range 3 {
-		f.clock.advance(61 * time.Second)
+		f.clock.Add(61 * time.Second)
 		f.step(t, failing)
 	}
 	if got := seen.calls.Load(); got != 1 || seen.last.Load() == nil || len(*seen.last.Load()) != 6 {
@@ -874,7 +874,7 @@ func TestStep_KeepsTheStoredReleaseAsTheHubHoldsIt(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				f.clock.advance(61 * time.Second)
+				f.clock.Add(61 * time.Second)
 			}
 
 			ctx, end := context.WithCancel(context.Background())

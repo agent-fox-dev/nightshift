@@ -14,6 +14,7 @@ import (
 
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
@@ -363,7 +364,7 @@ func TestCreateLinked_CreatesAnItemUnderItsParent(t *testing.T) {
 func TestRestart_KeepsItemsThreadsAndDecisions(t *testing.T) {
 	t.Parallel()
 	path := storetest.Path(t)
-	c := &clock{now: t0}
+	c := statstest.NewClock(t0)
 	f := openFixture(t, path, c)
 	one := f.create(t, "demo", "first")
 	two := f.create(t, "other", "second")

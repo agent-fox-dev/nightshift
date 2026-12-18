@@ -352,8 +352,7 @@ func (s *Service) AddFinding(ctx context.Context, n int64, text string) error {
 		return &failure{is: ErrNotPlanning, message: fmt.Sprintf("item %d is a %s in %s: its plan takes no finding", n, it.Kind, it.State)}
 	}
 	_, err = s.update(ctx, it, func(_ *event.Tx, p *Plan) error {
-		p.PersonFindings++
-		p.Pending = append(p.Pending, Finding{ID: fmt.Sprintf("p%d", p.PersonFindings), Source: SourcePerson, Text: text})
+		p.addPersonFinding(text)
 		return nil
 	})
 	return err

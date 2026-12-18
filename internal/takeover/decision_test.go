@@ -175,11 +175,11 @@ func TestRegisterOption_RefusesTheFirstKindNotDeclared(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t, false)
 			st := storetest.Open(t)
-			log, err := event.Open(st, f.clock.time)
+			log, err := event.Open(st, f.clock.Now)
 			if err != nil {
 				t.Fatal(err)
 			}
-			in := inbox.New(st, log, f.clock.time, impltest.Registered{"demo"})
+			in := inbox.New(st, log, f.clock.Now, impltest.Registered{"demo"})
 			for _, name := range tt.declared {
 				if err := in.RegisterKind(declared(t, name)); err != nil {
 					t.Fatal(err)
@@ -411,7 +411,7 @@ func TestTakeOverOption_TriesAgainWhileTheVersionCannotBeRead(t *testing.T) {
 				t.Fatalf("the decision_effect_failed entries are %+v, want one ending %q", failed, tt.want)
 			}
 			for range 2 {
-				f.clock.advance(inbox.DefaultRetryInterval)
+				f.clock.Add(inbox.DefaultRetryInterval)
 				f.dispatch(t)
 			}
 			if got := f.entriesOf(t, it.Thread, "decision_effect_failed"); len(got) != 1 {
@@ -434,12 +434,12 @@ func TestTakeOverOption_TriesAgainWhileTheVersionCannotBeRead(t *testing.T) {
 
 			f.hub.down.Store(false)
 			f.versions.set(3, nil)
-			f.clock.advance(inbox.DefaultRetryInterval - time.Nanosecond)
+			f.clock.Add(inbox.DefaultRetryInterval - time.Nanosecond)
 			f.dispatch(t)
 			if got := f.takeOvers(t); got != 0 {
 				t.Fatalf("the store holds %d take-overs before the retry interval passed, want none", got)
 			}
-			f.clock.advance(time.Nanosecond)
+			f.clock.Add(time.Nanosecond)
 			f.dispatch(t)
 
 			if p := f.pending(t); p != 0 {

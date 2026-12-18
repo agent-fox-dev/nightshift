@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/agent-fox-dev/nightshift/internal/event"
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/runes"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 )
 
@@ -120,7 +120,7 @@ func (s *Service) reportCheck(ctx context.Context, n, change int64, version int,
 		return fmt.Errorf("item %d: the check %s of version %d of the change %d: %w, which is version %d of the change %d", n, name,
 			version, change, ErrStale, ch.Version, ch.Number)
 	}
-	r := Report{Change: ch.Number, Version: ch.Version, Name: name, Status: status, Summary: cutRunes(summary, summaryLength)}
+	r := Report{Change: ch.Number, Version: ch.Version, Name: name, Status: status, Summary: runes.Cut(summary, summaryLength)}
 	if err := s.log.Tx(ctx, func(tx *event.Tx) error { return storeReport(ctx, tx, n, r) }); err != nil {
 		return err
 	}
@@ -188,22 +188,6 @@ func (s *Service) reporting(ctx context.Context, n int64) error {
 	return nil
 }
 
-// refused reports whether err is an answer of the hub that asking again
-// does not change: a 4xx other than the ones for a token that is not
-// accepted (401, 403), a request that took too long (408) and too many
-// requests (429).
-func refused(err error) bool {
-	var he *hub.Error
-	if !errors.As(err, &he) || he.Status < 400 || he.Status >= 500 {
-		return false
-	}
-	switch he.Status {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
-		return false
-	}
-	return true
-}
-
 // refusal is what a step of the item n does with the error err of a call
 // to the hub it makes at every pass. An answer that asking again does not
 // change is taken to the person once, as a session_failed decision with
@@ -213,7 +197,7 @@ func refused(err error) bool {
 // item is open already, the person is asked by it. Any other error is
 // returned, and the call made again at the item's next step (ADR 07).
 func (s *Service) refusal(ctx context.Context, n int64, err error) error {
-	if !refused(err) {
+	if !hub.Final(err) {
 		return err
 	}
 	open, oerr := s.inbox.OpenDecisions(ctx, n)

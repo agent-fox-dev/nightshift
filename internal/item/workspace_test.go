@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/agent-fox-dev/nightshift/internal/item"
+	"github.com/agent-fox-dev/nightshift/internal/stats/statstest"
 	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 	"github.com/agent-fox-dev/nightshift/internal/workspace"
 )
@@ -192,7 +193,7 @@ func (r *removedOnFirstRead) List(context.Context) ([]workspace.Workspace, error
 func TestCreate_RefusesAnItemOfAWorkspaceRemovedMeanwhile(t *testing.T) {
 	t.Parallel()
 	ws := &removedOnFirstRead{}
-	f := buildFixture(t, storetest.Open(t), &clock{now: t0}, ws)
+	f := buildFixture(t, storetest.Open(t), statstest.NewClock(t0), ws)
 	ws.remove = func() {
 		if err := f.items.RemoveWorkspace(context.Background(), "demo"); err != nil {
 			t.Errorf("RemoveWorkspace: %v", err)

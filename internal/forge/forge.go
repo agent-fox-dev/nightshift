@@ -440,14 +440,7 @@ func errorText(err error) string {
 	if !errors.As(err, &he) {
 		return err.Error()
 	}
-	name := he.ErrorType
-	if name == "" {
-		name = he.Code
-	}
-	if name == "" {
-		name = strconv.Itoa(he.Status)
-	}
-	return name + ": " + he.Message
+	return he.Reason()
 }
 
 // RemoveWorkspace removes the writes of the items of the workspace slug,

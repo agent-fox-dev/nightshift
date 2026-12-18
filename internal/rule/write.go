@@ -12,6 +12,7 @@ import (
 
 	"github.com/agent-fox-dev/nightshift/internal/hub"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
+	"github.com/agent-fox-dev/nightshift/internal/runes"
 	"github.com/agent-fox-dev/nightshift/internal/sched"
 	"github.com/agent-fox-dev/nightshift/internal/session"
 )
@@ -353,8 +354,8 @@ func (s *Service) propose(ctx context.Context, r Rule, file, text string) error 
 	if number == 0 {
 		ch, err := s.c.Hub.OpenChange(ctx, r.Workspace, hub.NewChange{
 			Source: hub.ChangeSource{WorkspaceSlug: r.Fork, Branch: r.branch()},
-			Title:  "Rule: " + cut(r.Question, maxTitle),
-			Intent: cut(fmt.Sprintf("Recorded from decision %d: %s", r.Decision, r.Question), maxIntent),
+			Title:  "Rule: " + runes.Cut(r.Question, maxTitle),
+			Intent: runes.Cut(fmt.Sprintf("Recorded from decision %d: %s", r.Decision, r.Question), maxIntent),
 		})
 		var he *hub.Error
 		switch {
@@ -431,12 +432,4 @@ func (s *Service) opened(ctx context.Context, th int64, ref string) (inbox.Decis
 		}
 		cursor = page.Next
 	}
-}
-
-// cut is s cut to n Unicode code points.
-func cut(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return string(r[:n])
-	}
-	return s
 }

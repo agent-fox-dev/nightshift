@@ -537,20 +537,8 @@ func (s *Service) hold(ctx context.Context, n, decision int64) error {
 // held is the decisions of the item n whose answers are kept, in the
 // order the answers were kept.
 func (s *Service) held(ctx context.Context, n int64) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT decision FROM impl_held_answers WHERE item = ? ORDER BY seq`, n)
+	out, err := store.Int64s(ctx, s.db, `SELECT decision FROM impl_held_answers WHERE item = ? ORDER BY seq`, n)
 	if err != nil {
-		return nil, fmt.Errorf("item %d: reading its kept answers: %w", n, err)
-	}
-	defer rows.Close()
-	var out []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("item %d: reading its kept answers: %w", n, err)
-		}
-		out = append(out, id)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("item %d: reading its kept answers: %w", n, err)
 	}
 	return out, nil

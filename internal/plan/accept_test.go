@@ -18,6 +18,7 @@ import (
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/nightshift/internal/plan"
 	"github.com/agent-fox-dev/nightshift/internal/session"
+	"github.com/agent-fox-dev/nightshift/internal/store/storetest"
 )
 
 // greetingDir is the directory of the planner's package in the tree.
@@ -472,7 +473,7 @@ func TestStepPlanning_MakesNoSecondItemOfAPartAfterAStop(t *testing.T) {
 		{"name": "rate_limit", "summary": "Limit greetings", "text": ""}]`))
 	// The daemon stops after it made the item of the first part and before
 	// the plan recorded it.
-	recorded := a.stopAt(t, "UPDATE OF parts ON plans", `NEW.parts LIKE '%"item":%'`)
+	recorded := storetest.StopAt(t, a.store, "UPDATE OF parts ON plans", `NEW.parts LIKE '%"item":%'`)
 	if err := a.step(t, it.Number); err == nil {
 		t.Fatal("StepPlanning = nil while the store refuses the plan's record of a part's item, want the store's error")
 	}

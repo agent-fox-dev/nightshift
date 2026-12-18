@@ -2,7 +2,6 @@ package plan
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/agent-fox-dev/nightshift/internal/command"
 	"github.com/agent-fox-dev/nightshift/internal/event"
+	"github.com/agent-fox-dev/nightshift/internal/gitclone"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/item"
 	"github.com/agent-fox-dev/spec/afspec"
@@ -237,20 +237,13 @@ func (s *Service) activatedOn(ctx context.Context, clone string, p Plan, name st
 // to sign a commit with and no prompt that could wait for a person. A
 // failure is an error with git's last line, without the token.
 func (s *Service) git(ctx context.Context, clone, line, token string, env ...string) error {
-	header := ""
-	if token != "" {
-		header = "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x:"+token))
-	}
 	settings := [][2]string{
 		{"credential.helper", ""}, {"core.hooksPath", os.DevNull}, {"core.fsmonitor", "false"}, {"commit.gpgsign", "false"},
 	}
-	if header != "" {
-		settings = append(settings, [2]string{"http.extraHeader", header})
+	if token != "" {
+		settings = append(settings, [2]string{"http.extraHeader", gitclone.BasicHeader(token)})
 	}
-	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(settings)), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=")
-	for i, kv := range settings {
-		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, kv[1]))
-	}
+	env = append(append(env, gitclone.Config(settings...)...), "GIT_ASKPASS=")
 	res, err := s.runner.Run(ctx, command.Spec{Dir: clone, Line: line, Timeout: activateTimeout, TailLines: 20, Env: env})
 	if err != nil {
 		return err
@@ -265,12 +258,7 @@ func (s *Service) git(ctx context.Context, clone, line, token string, env ...str
 	if len(res.Tail) > 0 {
 		last += ": " + res.Tail[len(res.Tail)-1]
 	}
-	if token != "" {
-		for _, secret := range []string{header, strings.TrimPrefix(header, "Authorization: Basic "), token} {
-			last = strings.ReplaceAll(last, secret, "<redacted>")
-		}
-	}
-	return errors.New("git " + last)
+	return errors.New("git " + gitclone.Redact(last, token))
 }
 
 // activationFailed records that the package of it could not be activated

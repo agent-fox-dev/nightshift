@@ -164,7 +164,7 @@ func (c *Client) ChangeDiff(ctx context.Context, slug string, number int64, vers
 	if err != nil {
 		return "", false, fmt.Errorf("reading the diff of version %d of the change %d of %s: %w", version, number, slug, err)
 	}
-	defer resp.Body.Close()
+	defer drain(resp.Body)
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDiff+1))
 	if err != nil {
 		return "", false, fmt.Errorf("reading the diff of version %d of the change %d of %s: %w", version, number, slug, err)
@@ -279,10 +279,7 @@ func (c *Client) Land(ctx context.Context, slug string, number int64, body LandB
 	var he *Error
 	switch {
 	case errors.As(err, &he):
-		answer := LandAnswer{Status: he.Status, ErrorType: he.ErrorType, Message: he.Message}
-		if answer.ErrorType == "" {
-			answer.ErrorType = he.Code
-		}
+		answer := LandAnswer{Status: he.Status, ErrorType: he.Name(), Message: he.Message}
 		// A refusal that carries no attempt has details of another shape,
 		// or none; it is still the hub's answer.
 		_ = json.Unmarshal(he.Details, &answer.Attempt)
@@ -290,7 +287,7 @@ func (c *Client) Land(ctx context.Context, slug string, number int64, body LandB
 	case err != nil:
 		return LandAnswer{}, fmt.Errorf("landing the change %d of %s: %w", number, slug, err)
 	}
-	defer resp.Body.Close()
+	defer drain(resp.Body)
 	answer := LandAnswer{Status: resp.StatusCode}
 	if err := json.NewDecoder(resp.Body).Decode(&answer.Attempt); err != nil {
 		return LandAnswer{}, fmt.Errorf("landing the change %d of %s: decoding the attempt: %w", number, slug, err)
@@ -340,6 +337,6 @@ func (c *Client) Verdict(ctx context.Context, slug string, number int64, verdict
 	if err != nil {
 		return fmt.Errorf("recording the verdict %s on version %d of the change %d of %s: %w", verdict, version, number, slug, err)
 	}
-	resp.Body.Close()
+	drain(resp.Body)
 	return nil
 }

@@ -256,13 +256,13 @@ func TestStep_WaitsAMinuteAfterASyncThatDoesNotPass(t *testing.T) {
 				t.Errorf("the step sent %d land requests, want none", got)
 			}
 
-			f.clock.advance(59 * time.Second)
+			f.clock.Add(59 * time.Second)
 			f.step(t, b)
 			if got := f.syncs("demo"); got != 1 {
 				t.Errorf("after a step of another item 59s later the hub saw %d syncs, want 1", got)
 			}
 
-			f.clock.advance(2 * time.Second)
+			f.clock.Add(2 * time.Second)
 			f.syncAnswers("up_to_date")
 			refusing.Store(false)
 			f.step(t, a)

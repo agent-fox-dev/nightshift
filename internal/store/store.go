@@ -73,6 +73,10 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The scheduler's steps, the passes and the API ask at once; a
+	// connection given back is kept rather than opened again, with its
+	// pragmas, at the next burst.
+	db.SetMaxIdleConns(16)
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)

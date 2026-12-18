@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -278,24 +277,13 @@ func (s *Service) send(ctx context.Context, id, kind string, rep report) error {
 }
 
 // retry reports whether a report the hub did not take is kept and sent
-// again: when the hub gave no answer, failed itself, or refused in a way
-// that says nothing about the report, as it refuses the worker token (401),
-// what the token may do (403), a slow request (408) or too many (429). A
-// complete or a revocation dropped on such an answer would leave the hub's
-// session active, or the session's token live until it expires. Any other
-// refusal says that the report is done or can never be taken, as 404, 409
-// or a request the hub finds invalid, and ends its tries.
-func retry(err error) bool {
-	var he *hub.Error
-	if !errors.As(err, &he) {
-		return true
-	}
-	switch he.Status {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
-		return true
-	}
-	return he.Status >= 500
-}
+// again: when the hub's answer is not final (hub.Final), as no answer, a
+// failure of the hub or a refusal of the worker token. A complete or a
+// revocation dropped on such an answer would leave the hub's session
+// active, or the session's token live until it expires. A final refusal
+// says that the report is done or can never be taken, as 404, 409 or a
+// request the hub finds invalid, and ends its tries.
+func retry(err error) bool { return !hub.Final(err) }
 
 // notActive reports whether the hub answered that the session has ended,
 // which ends the tries of its usage report.

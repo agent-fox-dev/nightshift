@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-fox-dev/nightshift/internal/impl/impltest"
 	"github.com/agent-fox-dev/nightshift/internal/inbox"
 	"github.com/agent-fox-dev/nightshift/internal/notify"
 )
@@ -75,7 +76,7 @@ func TestHubWatch_NotesAnOutageOnceItHasLastedTheThreshold(t *testing.T) {
 	f := newFixture(t)
 	hub := &hubState{}
 	rec := &notified{}
-	w := inbox.NewHubWatch(hub, registered{"demo", "other"}, f.inbox, rec, f.clock.Now)
+	w := inbox.NewHubWatch(hub, impltest.Registered{"demo", "other"}, f.inbox, rec, f.clock.Now)
 	since := func(at time.Time) string { return "hub unreachable since " + at.Format(time.RFC3339) }
 	t1 := t0.Add(time.Hour)
 
@@ -118,7 +119,7 @@ func TestHubWatch_NotesAnOutageOnceItHasLastedTheThreshold(t *testing.T) {
 	// still told.
 	g := newFixture(t)
 	alone := &notified{}
-	none := inbox.NewHubWatch(&hubState{since: t0}, registered{}, g.inbox, alone, g.clock.Now)
+	none := inbox.NewHubWatch(&hubState{since: t0}, impltest.Registered{}, g.inbox, alone, g.clock.Now)
 	g.check(t, none, t0.Add(15*time.Minute))
 	if page, err := g.inbox.Threads(context.Background(), inbox.Query{}); err != nil || len(page.Threads) != 0 {
 		t.Errorf("without a workspace the inbox holds %+v (%v), want no thread", page.Threads, err)
@@ -133,7 +134,7 @@ func TestHubWatch_WritesEachNewCredentialErrorToEveryWorkspace(t *testing.T) {
 	f := newFixture(t)
 	hub := &hubState{}
 	rec := &notified{}
-	w := inbox.NewHubWatch(hub, registered{"demo", "other"}, f.inbox, rec, f.clock.Now)
+	w := inbox.NewHubWatch(hub, impltest.Registered{"demo", "other"}, f.inbox, rec, f.clock.Now)
 	const worker, approver = "worker token: 401 unauthenticated", "approver token: 401 unauthenticated"
 
 	steps := []struct {
@@ -170,7 +171,7 @@ func TestHubWatch_RunChecksAtEveryIntervalUntilStopped(t *testing.T) {
 	f := newFixture(t)
 	hub := &hubState{}
 	rec := &notified{}
-	w := inbox.NewHubWatch(hub, registered{"demo", "other"}, f.inbox, rec, f.clock.Now,
+	w := inbox.NewHubWatch(hub, impltest.Registered{"demo", "other"}, f.inbox, rec, f.clock.Now,
 		inbox.WithOutageThreshold(time.Minute), inbox.WithWatchInterval(10*time.Millisecond))
 	f.clock.Set(t0.Add(time.Minute))
 	ctx, cancel := context.WithCancel(context.Background())
